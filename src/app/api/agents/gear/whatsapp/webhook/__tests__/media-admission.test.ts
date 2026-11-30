@@ -86,6 +86,7 @@ function deferred<T>() {
 describe('registered WhatsApp durable media admission', () => {
   it.each([
     { contentType: 'image/png', textBeforeMedia: false },
+    { contentType: 'image/webp', textBeforeMedia: false },
     { contentType: 'audio/ogg', textBeforeMedia: false },
     { contentType: 'image/png', textBeforeMedia: true },
   ])('starts both independent turns with slow media: $contentType / text before media=$textBeforeMedia', async ({ contentType, textBeforeMedia }) => {

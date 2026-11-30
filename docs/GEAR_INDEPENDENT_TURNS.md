@@ -100,6 +100,16 @@ is introduced.
 
 ## Verification and rollout
 
+Tool discovery must expose JSON Schema, never an SDK/Zod validator instance.
+The router converts search/describe schemas without executing the tool or
+changing its native validation. Named `generate_audio` discovery prioritizes
+that tool; broad discovery can still return mixed schemas safely. The offline
+workflow-schema regression reproduces the production `.steps[0].toolResults[0].result.tools[8].parameters`
+serialization failure using the installed Workflow serializer and verifies the
+corrected mixed results round-trip. This test does not synthesize paid audio.
+WebP admission and quoted-image regressions cover the format in the latest
+failed webhook; the immutable-message SQL regression remains required.
+
 Offline checks cover concurrent admitted messages, delayed attachments, native
 tool execution after a newer action, cancellation, stale-generation denial,
 action-specific recovery and WhatsApp/email final delivery. Workflow compiler

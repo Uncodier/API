@@ -17,7 +17,8 @@ export function convertHtmlToMarkdown(html: string): string {
   // Helper function to process nodes
   function processNode(node: any): string {
     if (node.type === 'text') {
-      return node.data.trim().replace(/\s+/g, ' ');
+      // Spaces at inline boundaries belong to the surrounding sentence.
+      return node.data.replace(/\s+/g, ' ');
     }
 
     if (node.type === 'tag') {

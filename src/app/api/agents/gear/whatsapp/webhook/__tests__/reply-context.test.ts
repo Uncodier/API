@@ -81,6 +81,19 @@ function versioned(types = ['image/png']) {
   return { log, assets, action, media, items, rows };
 }
 
+it('resolves an immutable WebP message to the exact uploaded asset and vision input', async () => {
+  const { rows } = versioned(['image/webp']);
+  rows[0].metadata.storage_path = paths[0].replace(/png$/, 'webp');
+  const url = resolvedUrl(rows[0].metadata.storage_path);
+  const quote = await resolveQuote();
+  expect(quote).not.toContain('[WhatsApp quoted media unavailable]');
+  const parts = buildAssistantUserContent(`Describe that image\n${quote}`, [
+    { id: ids[0], url, fileType: 'image/webp', messageSid: sid },
+  ]);
+  expect(parts.at(-2).text).toContain('"reply_target":true');
+  expect(parts.at(-1).image_url.url).toBe(url);
+});
+
 it('pairs exact scoped image and voice rows by ID and provider slot, never by row order or stored URL', async () => {
   const { items, rows, assets } = versioned(['image/png', 'audio/ogg']);
   rows.reverse();

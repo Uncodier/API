@@ -40,6 +40,7 @@ export type RoutedTool = {
 };
 
 import { categoryOf } from './tool-categories';
+import { publicInputSchema } from '@/lib/tools/public-input-schema';
 export { TOOL_CATEGORIES, type ToolCategory } from './tool-categories';
 
 function shortDescription(desc: string | undefined, max = 180): string {
@@ -114,7 +115,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
   const description = [
     'Discover and invoke specialized tools (media, messaging, CRM, commerce, social, content, infra, research, ui) without every schema being loaded upfront.',
     '',
-    'USAGE (strict order):',
+    'Choose the action you need; discovery does not execute a tool:',
     '  1. action="list" [+ optional category filter] → returns [{ name, description, category }] for every routed tool.',
     '  2. action="search" with query="<your intent>" → returns the top tools matching your natural language query using semantic vector search. Includes parameters schema so you can call directly.',
     '  3. action="describe" with name=<tool_name> → returns the full description, parameters JSON schema, and expected_use hint. Use this if you only used action="list".',
@@ -133,7 +134,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
         action: {
           type: 'string',
           enum: ['list', 'search', 'describe', 'call'],
-          description: 'What to do. Use "list" or "search" first to discover tools, "describe" to inspect a specific tool, "call" to execute it.',
+          description: 'If the tool is known, use "describe" for its schema or "call" to execute it. Use "list" or "search" for discovery only.',
         },
         name: {
           type: 'string',
@@ -203,6 +204,20 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
 
         const words = [...new Set(q.toLowerCase().split(/\s+/).filter(w => w.length > 2))];
         const eligible = args.category ? toolIndex.filter(t => t.category === args.category) : toolIndex;
+        // A named tool plus explanatory prose ("generate_audio text to speech")
+        // is a lookup, not a request for tools sharing incidental words like "text".
+        const tokens = new Set(q.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
+        const named = eligible.filter(t => q.toLowerCase() === t.name.toLowerCase() ||
+          (t.name.includes('_') && tokens.has(t.name.toLowerCase())));
+        const describeMatch = (tool: typeof toolIndex[number]) => {
+          const full = byName.get(tool.name)!;
+          return { ...tool, description: full.description || tool.description, parameters: publicInputSchema(full.parameters) };
+        };
+        if (named.length) {
+          const tools = named.slice(0, 10).map(describeMatch);
+          return { success: true, query: q, count: tools.length, tools,
+            hint: 'Call the named tool only if the request requires it. Discovery did not execute it.' };
+        }
         const scores = eligible.map(tool => {
           const text = `${tool.name} ${byName.get(tool.name)?.description || tool.description} ${tool.category}`.toLowerCase();
           const keywords = words.filter(word => text.includes(word)).length;
@@ -232,10 +247,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           console.warn('[ToolsRouter] Vector search unavailable; using keyword search.');
         }
         const matches = eligible.map((tool, i) => ({ tool, score: scores[i] })).filter(x => x.score > 0)
-          .sort((a, b) => b.score - a.score).slice(0, 10).map(({ tool }) => {
-            const fullTool = byName.get(tool.name);
-            return { ...tool, description: fullTool?.description || tool.description, parameters: fullTool?.parameters };
-          });
+          .sort((a, b) => b.score - a.score).slice(0, 10).map(({ tool }) => describeMatch(tool));
         return { success: true, query: q, count: matches.length, tools: matches,
           hint: matches.length ? 'Use action="call" with name and arguments matching the returned schema.'
             : 'No matches found. Try another query or use action="list".' };
@@ -259,7 +271,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           name: tool.name,
           category: categoryOf(tool.name),
           description: tool.description,
-          parameters: tool.parameters,
+          parameters: publicInputSchema(tool.parameters),
           expected_use:
             'Pass the returned "parameters" schema when calling `tools action="call" name="' +
             tool.name +

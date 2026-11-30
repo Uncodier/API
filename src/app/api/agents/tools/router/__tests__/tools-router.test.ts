@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { describe, expect, it, jest } from '@jest/globals';
 jest.mock('@/lib/services/embeddings-service', () => ({ EmbeddingsService: {} }));
 jest.mock('../screen-access', () => ({
@@ -12,6 +13,22 @@ import {
 } from '../assistantProtocol';
 
 describe('tools router webSearch forwarding', () => {
+  it('can checkpoint mixed audio search results and describe a Zod tool without exporting its parser', async () => {
+    const execute = jest.fn(async () => ({ success: true }));
+    const router = toolsRouterTool([
+      { name: 'generate_audio', description: 'Generate audio from text', parameters: { type: 'object', properties: {} }, execute },
+      { name: 'url_to_markdown', description: 'Extract text', parameters: z.object({ url: z.string().url() }), execute },
+    ]);
+    const search = structuredClone(await router.execute({ action: 'search', query: 'generate_audio text to speech' }));
+    const described = structuredClone(await router.execute({ action: 'describe', name: 'url_to_markdown' }));
+    expect(search.tools.map((tool: {name: string}) => tool.name)).toEqual(['generate_audio']);
+    expect(described.parameters).toMatchObject({ type: 'object', properties: { url: { type: 'string', format: 'uri' } }, required: ['url'] });
+    const broad = structuredClone(await router.execute({ action: 'search', query: 'text' }));
+    expect(broad.tools.find((tool: {name: string}) => tool.name === 'url_to_markdown').parameters).toEqual(described.parameters);
+    expect(execute).not.toHaveBeenCalled();
+    expect(await router.execute({ action: 'call', name: 'generate_audio', args: {} })).toMatchObject({ success: true });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
   it('treats webSearch as first-class / always-on', () => {
     expect(isAlwaysOnToolName('webSearch')).toBe(true);
   });

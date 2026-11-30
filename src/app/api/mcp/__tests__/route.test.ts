@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { NextRequest } from 'next/server';
 import * as argumentContract from '@/lib/tools/argument-contract';
+import * as publicSchema from '@/lib/tools/public-input-schema';
 import * as routingPolicy from '@/app/api/agents/tools/router/tool-routing-policy';
 import * as searchContext from '@/app/api/agents/tools/router/search-context';
 import * as connectorObservation from '@/lib/connectors/connector-observation';
@@ -63,6 +64,7 @@ function catalog() {
   dependencies['@/lib/services/harness-diagnostics/tools'] = { refreshHarnessToolManifest: (tools: unknown) => tools };
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      '@/lib/tools/public-input-schema': publicSchema,
       './tool-categories': loadRuntimeModule('src/app/api/agents/tools/router/tool-categories.ts', {}),
       './tool-routing-policy': routingPolicy,
       './search-context': searchContext,
