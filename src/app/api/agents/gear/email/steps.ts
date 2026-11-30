@@ -5,6 +5,8 @@ import { AIAgentExecutor, type Tool } from '@/lib/custom-automation/ai-agent-exe
 import { createAccountTool, verifyAccountTool } from '../whatsapp/tools';
 import { instanceProjectTool } from '@/app/api/agents/tools/instance_project/assistantProtocol';
 import { withExecutionRouting } from '@/lib/services/ai/customer-routing';
+import { canDeliverGearResponse } from '../delivery-guard';
+import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery-schema';
 import { AgentMailSendService } from '@/lib/services/email/AgentMailSendService';
 
 export async function processUnregisteredUserEmailStep(
@@ -194,16 +196,18 @@ export async function processUnregisteredUserEmailStep(
 export async function sendEmailResponse(
   userEmail: string,
   message: string,
-  siteId: string
+  siteId: string,
+  scope?: AssistantRecoveryScope
 ) {
   'use step';
-  
+
+  if (!await canDeliverGearResponse(siteId, scope)) return false;
   console.log(`[GearAgent] Sending response to Email: ${userEmail}`);
 
   try {
     const result = await AgentMailSendService.sendViaAgentMail({
       email: userEmail,
-      subject: 'Re: Mensaje a Gear',
+      subject: 'Re: Message to Gear',
       message: message,
       site_id: siteId,
       username: 'gear',
@@ -224,6 +228,8 @@ export async function sendEmailResponse(
   }
 }
 
+sendEmailResponse.maxRetries = 0;
+
 export async function sendEmailError(
   userEmail: string,
   siteId: string
@@ -241,3 +247,5 @@ export async function sendEmailError(
     return false;
   }
 }
+
+sendEmailError.maxRetries = 0;

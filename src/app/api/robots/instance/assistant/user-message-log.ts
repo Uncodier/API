@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { ASSISTANT_FAILURE_MESSAGE } from '@/lib/services/robot-instance/assistant-failure-policy';
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
+import { isIndependentGearAction } from '@/lib/services/robot-instance/gear-action-policy';
 
 const DUPLICATE_WINDOW_MS = 60_000;
 
@@ -81,6 +82,17 @@ export async function markRemoteInstanceError(params: {
   userMessageLogId?: string | null;
   expectedGeneration?: number;
 }): Promise<void> {
+  let independent = false;
+  if (params.userMessageLogId) {
+    let query = supabaseAdmin.from('instance_logs').select('details')
+      .eq('id', params.userMessageLogId).eq('instance_id', params.instanceId)
+      .eq('site_id', params.siteId)
+      .eq('log_type', 'user_action').eq('trusted_user_action', true);
+    if (params.userId) query = query.eq('user_id', params.userId);
+    const { data: action, error } = await query.single();
+    if (error || !action) throw new Error('Failed to verify the failed user action');
+    independent = Boolean(params.userId) && isIndependentGearAction(action.details);
+  }
   // Fence late failures before writing either the instance status or its error log.
   if (params.expectedGeneration !== undefined && params.userMessageLogId &&
       !await setUserMessageStatus(params.userMessageLogId, 'failed', params.expectedGeneration)) return;
@@ -99,6 +111,7 @@ export async function markRemoteInstanceError(params: {
     details: {
       error: redactRuntimeSecrets(params.errorMessage).slice(0, 2000),
       source: 'assistant_retry_exhausted',
+      ...(params.userMessageLogId ? { user_message_log_id: params.userMessageLogId } : {}),
     },
     instance_id: params.instanceId,
     site_id: params.siteId,
@@ -106,7 +119,7 @@ export async function markRemoteInstanceError(params: {
   });
   // A denied status update must not suppress the error log, or vice versa.
   const [updated, logged, userLog] = await Promise.allSettled([
-    update(), insert(), params.userMessageLogId && params.expectedGeneration === undefined
+    independent ? Promise.resolve({ error: null }) : update(), insert(), params.userMessageLogId && params.expectedGeneration === undefined
       ? setUserMessageStatus(params.userMessageLogId, 'failed') : Promise.resolve(),
   ]);
   const updateError = updated.status === 'rejected' ? updated.reason : updated.value.error;

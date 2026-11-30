@@ -2,6 +2,7 @@
 
 import { runAssistantWorkflow } from '@/app/api/robots/instance/assistant/workflow';
 import { sendWhatsAppResponse, sendWhatsAppTypingIndicator } from './steps';
+import { hasDeliverableGearResult } from '../delivery-result';
 import type { ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 
 interface GearAgentWorkflowInput {
@@ -37,7 +38,7 @@ export async function runGearAgentWorkflow({
   console.log(`[GearAgent] Starting workflow for user ${userId} (${userPhone}) on instance ${instanceId}`);
 
   try {
-    // Si tenemos el messageSid, enviamos el estado de "escribiendo"
+    // Show typing only for the original inbound message.
     if (messageSid) {
       await sendWhatsAppTypingIndicator(messageSid, siteId);
     }
@@ -63,29 +64,25 @@ export async function runGearAgentWorkflow({
       // Never rediscover a webhook action by text: a repeated message may match
       // an older completed action instead of the one admitted for this workflow.
       { ...(userMessageLogId ? { userMessageLogId } : {}),
+        executionMode: 'direct',
         executionRouting: executionRouting ?? { payer: 'platform', siteId } }
     );
 
     console.log(`[GearAgent] Assistant execution completed. Response length: ${result.assistant_response?.length || 0}`);
 
-    const executionStatus = 'execution_status' in result ? result.execution_status : undefined;
-    const safetyStop = result.success === false || [
-      'paused', 'stopped', 'cancelled', 'superseded', 'already_completed', 'continuing', 'exhausted',
-    ].includes(executionStatus ?? '');
-    if (safetyStop) {
-      // Recovery diagnostics remain in the result, never as abandoned-worker replies.
-      console.warn('[GearAgent] Suppressed unsuccessful or inactive execution reply');
-    } else if (result.assistant_response) {
+    let delivered = false;
+    if (hasDeliverableGearResult(result)) {
       // The send step rechecks the persisted action after assistant completion.
-      const sent = await sendWhatsAppResponse(userPhone, result.assistant_response, siteId, undefined,
+      delivered = await sendWhatsAppResponse(userPhone, result.assistant_response!, siteId, undefined,
         userMessageLogId ? { instanceId, siteId, userId, userMessageLogId } : undefined);
-      if (!sent) console.warn('[GearAgent] Reply was suppressed or could not be delivered; no automatic resend');
+      if (!delivered) console.warn('[GearAgent] Reply was suppressed or could not be delivered; no automatic resend');
     } else {
-      console.warn(`[GearAgent] No assistant response generated`);
+      console.warn('[GearAgent] No terminal successful response to deliver');
     }
 
     return {
       success: result.success !== false,
+      delivery_success: delivered,
       ...('execution_status' in result ? { execution_status: result.execution_status } : {}),
       assistant_response: result.assistant_response,
       instance_id: instanceId

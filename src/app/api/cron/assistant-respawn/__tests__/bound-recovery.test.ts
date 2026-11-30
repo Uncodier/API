@@ -6,6 +6,9 @@ const spawn = jest.fn<AsyncMock>();
 const evaluate = jest.fn();
 const count = jest.fn<AsyncMock>();
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
+jest.unstable_mockModule('@/lib/status/cron-observation', () => ({
+  withCronObservation: (_name: string, handler: unknown) => handler,
+}));
 jest.unstable_mockModule('@/lib/services/robot-instance/assistant-respawn', () => ({
   LOOKBACK_MS: 1800000, countRecentRespawns: count, evaluateInstanceStall: evaluate, spawnSilentContinueWorkflow: spawn,
 }));
@@ -13,10 +16,10 @@ let GET: typeof import('../route').GET;
 beforeAll(async () => { ({ GET } = await import('../route')); });
 
 const action = { id: 'user-log', site_id: 'site', user_id: 'user',
-  details: { status: 'running', assistant_recovery: { version: 1 } } };
+  status: 'running', version: 1 };
 function query(result: unknown, list = false) {
   const q: Record<string, jest.Mock> = {};
-  for (const method of ['select', 'eq', 'in', 'gte', 'order']) q[method] = jest.fn(() => q);
+  for (const method of ['select', 'eq', 'in', 'gte', 'order', 'lt', 'lte', 'is', 'or']) q[method] = jest.fn(() => q);
   q.limit = list ? jest.fn(async () => result) : jest.fn(() => q);
   q.maybeSingle = jest.fn(async () => result);
   return q;
@@ -24,8 +27,10 @@ function query(result: unknown, list = false) {
 function setup(customAction: unknown = action, metadata: unknown = null) {
   const latest = query({ data: customAction, error: null });
   from.mockReturnValueOnce(query({ data: [{ instance_id: 'instance' }], error: null }, true))
-    .mockReturnValueOnce(query({ data: [{ log_type: 'tool_call', site_id: 'untrusted-tail-site', user_id: 'untrusted-tail-user' }], error: null }, true))
+    .mockReturnValueOnce(query({ data: [], error: null }, true))
+    .mockReturnValueOnce(query({ data: [], error: null }, true))
     .mockReturnValueOnce(latest)
+    .mockReturnValueOnce(query({ data: [{ log_type: 'tool_call', site_id: 'untrusted-tail-site', user_id: 'untrusted-tail-user' }], error: null }, true))
     .mockReturnValueOnce(query({ data: metadata ? { metadata } : null, error: null }));
   return latest;
 }
@@ -50,15 +55,15 @@ describe('bound assistant recovery cron', () => {
     const response = await GET(request());
     expect(latest.eq).toHaveBeenCalledWith('trusted_user_action', true);
     expect(latest.eq).toHaveBeenCalledWith('log_type', 'user_action');
-    expect(spawn).toHaveBeenCalledWith({ instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'user-log' });
+    expect(spawn).toHaveBeenCalledWith({ instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'user-log' }, { allowStaleInFlight: true });
     expect(await response.json()).toMatchObject({ results: [{ status: 'respawned' }] });
   });
   it.each(['stopped', 'cancelled', 'completed', 'failed', 'paused'])('does not resume a %s action', async (status) => {
-    setup({ ...action, details: { ...action.details, status } });
+    setup({ ...action, status });
     expect(await (await GET(request())).json()).toMatchObject({ results: [{ status: 'skipped_no_active_checkpoint' }] });
     expect(spawn).not.toHaveBeenCalled();
   });
-  it.each([null, { ...action, details: { status: 'running' } }, { ...action, user_id: null }])(
+  it.each([null, { ...action, version: null }, { ...action, user_id: null }])(
     'does not guess context for legacy or missing actions: %j', async (row) => {
       setup(row); await GET(request()); expect(spawn).not.toHaveBeenCalled();
     },

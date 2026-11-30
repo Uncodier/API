@@ -16,6 +16,8 @@ Documents are ordered below by relevance and freshness. A dated checkpoint recor
 
 ## Current architecture
 
+- [Gear independent channel turns](GEAR_INDEPENDENT_TURNS.md) — per-message ownership, shared context, continuation delivery, offline checks and deployment boundaries.
+
 - [Requirement scheduler admission and stage history](REQUIREMENT_ADMISSION_AND_WORKSPACE_RECOVERY.md#diagnosing-a-slow-scheduler-tick) — bounded cron receipts, atomic claim timings, and failure interpretation.
 
 - [Provider-direct Robots execution](CONNECTOR_PROVIDER_DIRECT.md) — shared discovery/dispatch, per-account policy, private delivery and rollout gates.

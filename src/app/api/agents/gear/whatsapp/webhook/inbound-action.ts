@@ -27,11 +27,14 @@ function scopedAction(scope: InboundActionScope) {
     .eq('details->>message_sid', scope.messageSid);
 }
 
-/** Same durable latest-action rule as assistant-recovery, not a distributed lock. */
+/** Independent Gear turns retain exact ownership; legacy turns remain newest-only. */
 export async function isCurrentWhatsAppAction(scope: InboundActionScope): Promise<boolean> {
   const { data: action, error: actionError } = await scopedAction(scope).maybeSingle();
   if (actionError) throw new Error('Failed to read WhatsApp action ownership');
   if (!action || action.details?.status !== 'running' || action.details?.assistant_recovery) return false;
+  // This ingress-only check receives the freshly admitted server action ID.
+  // Recovery/delivery require the protected Gear snapshot, which does not exist yet.
+  if (action.details.gear_independent_turn === true) return true;
   // Another authorized instance member's action also supersedes this turn.
   const { data, error } = await supabaseAdmin.from('instance_logs').select('id')
     .eq('instance_id', scope.instanceId).eq('site_id', scope.siteId)
@@ -57,7 +60,7 @@ export async function finalizeWhatsAppAction(
     const details = data.details;
     if (Object.hasOwn(details, 'assistant_recovery')) return false;
     const observed = JSON.stringify(details);
-    if (observed.length > 16_000) return false;
+    if (observed.length > 16_000) throw new Error('Gear action details exceed finalization budget');
     const { data: saved, error: saveError } = await supabaseAdmin.from('instance_logs')
       .update({ message, details: { ...details, ...(media ? { whatsapp_media: media } : {}) } })
       .eq('id', scope.userMessageLogId).eq('instance_id', scope.instanceId)
@@ -68,7 +71,7 @@ export async function finalizeWhatsAppAction(
     if (saveError) throw new Error('Failed to finalize admitted WhatsApp message');
     if (saved?.id === scope.userMessageLogId) return true;
   }
-  return false;
+  throw new Error('Concurrent Gear finalization; retry preparation');
 }
 
 /** A later turn may proceed, but unavailable media is never substitute evidence. */

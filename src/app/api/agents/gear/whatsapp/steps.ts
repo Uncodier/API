@@ -3,8 +3,7 @@
 import { WhatsAppSendService } from '@/lib/services/whatsapp/WhatsAppSendService';
 import { formatMarkdownForWhatsApp } from '@/lib/utils/whatsapp-formatter';
 import { tryPrepareLongReplyAudio } from '@/lib/services/channels/long-reply-audio';
-import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { executeAssistant } from '@/lib/services/robot-instance/assistant-executor';
+import { canDeliverGearResponse } from '../delivery-guard';
 
 import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery-schema';
 
@@ -159,37 +158,6 @@ function chunkMessage(text: string, maxLength = 1500): string[] {
   return chunks;
 }
 
-async function canSendWhatsAppResponse(siteId: string, scope?: AssistantRecoveryScope): Promise<boolean> {
-  // Only omission preserves already-queued legacy and lobby sends. A supplied but
-  // incomplete/foreign scope must fail closed, never fall back to an unscoped send.
-  if (scope === undefined) return true;
-  if (!scope || scope.siteId !== siteId ||
-      [scope.instanceId, scope.siteId, scope.userId, scope.userMessageLogId]
-        .some(value => typeof value !== 'string' || !value.trim() || value.length > 200) ||
-      (scope.generation !== undefined && (!Number.isSafeInteger(scope.generation) || scope.generation < 0))) return false;
-  try {
-    // Do not filter by user: input from another authorized member also supersedes
-    // this action. Check ownership on the latest instance/site row instead.
-    const { data, error } = await supabaseAdmin.from('instance_logs')
-      .select('id,instance_id,site_id,user_id,log_type,trusted_user_action,details')
-      .eq('instance_id', scope.instanceId).eq('site_id', scope.siteId)
-      .eq('log_type', 'user_action').eq('trusted_user_action', true)
-      .order('created_at', { ascending: false }).order('id', { ascending: false })
-      .limit(1).maybeSingle();
-    if (error || !data || data.id !== scope.userMessageLogId || data.user_id !== scope.userId ||
-        data.instance_id !== scope.instanceId || data.site_id !== scope.siteId ||
-        data.log_type !== 'user_action' || data.trusted_user_action !== true ||
-        !['running', 'completed'].includes(data.details?.status)) return false;
-    // Completion precedes delivery; assertAssistantRecoveryActive requires running
-    // and cannot be reused here. Still fence a newly claimed recovery generation.
-    const recovery = data.details?.assistant_recovery;
-    return !recovery || (!recovery.lease_token && recovery.respawnCount === (scope.generation ?? 0));
-  } catch {
-    console.warn('[GearAgent] Outbound action eligibility unavailable; reply suppressed');
-    return false;
-  }
-}
-
 export async function sendWhatsAppResponse(
   userPhone: string,
   message: string,
@@ -199,7 +167,7 @@ export async function sendWhatsAppResponse(
 ) {
   'use step';
 
-  if (!await canSendWhatsAppResponse(siteId, scope)) return false;
+  if (!await canDeliverGearResponse(siteId, scope)) return false;
   
   let formattedMessage = formatMarkdownForWhatsApp(message);
   let finalMediaUrls = [...(mediaUrls || [])];
@@ -287,7 +255,7 @@ export async function sendWhatsAppResponse(
           });
         }
         
-        if (!await canSendWhatsAppResponse(siteId, scope)) return false;
+        if (!await canDeliverGearResponse(siteId, scope)) return false;
         const response = await fetch(apiUrl, {
           method: 'POST',
           headers: {
@@ -317,7 +285,7 @@ export async function sendWhatsAppResponse(
       // an attempted custom send with an uncertain or rejected outcome.
       console.log(`[GearAgent] Using platform WhatsAppSendService for chunk ${i + 1}`);
       try {
-        if (!await canSendWhatsAppResponse(siteId, scope)) return false;
+        if (!await canDeliverGearResponse(siteId, scope)) return false;
         const delivery = await WhatsAppSendService.sendMessage({
           phone_number: userPhone,
           message: chunk,

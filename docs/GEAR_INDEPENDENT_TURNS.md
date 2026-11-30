@@ -1,0 +1,113 @@
+# Gear independent channel turns
+
+Local implementation checkpoint, 2026-11-30. Deployment and live channel
+acceptance are separate gates; this change does not replay historical tasks.
+
+## Failure mechanism
+
+Gear previously reused the shared assistant's latest-action ownership rule.
+Admitting a newer WhatsApp/email message made the earlier worker fail its next
+model/tool/checkpoint guard. A status question could therefore interrupt a write
+request after discovery but before its native tool call. Some early returns left
+the older action marked running. A discovery result is not an operation receipt.
+
+Separately, recovery started the generic assistant workflow, bypassing the Gear
+wrapper responsible for sending the final answer back to the channel. Preserving
+the phone/email in model context alone did not preserve final-result delivery.
+
+`HOST_DISABLED` on provider discovery is not evidence that a returned native
+tool is denied. This repair does not enable connectors or broaden their grants.
+
+## Ownership contract
+
+- New registered channel messages carry an exact trusted action ID and the
+  server admission marker `gear_independent_turn`. Email no longer rediscovers
+  an action by matching text.
+- New action IDs are derived from the authenticated provider event identity,
+  with separate channel namespaces. Repeated text in distinct events remains
+  independent; retrying the same event cannot insert another action. A service-only
+  ingress receipt binds the event to its payload and actor, then to its resolved
+  project and admitted action. A single attempt owns preparation. A handled failure
+  before `start()` releases that attempt for retry; completed media preparation is
+  reused. An unconfirmed media operation is never repeated or treated as evidence.
+  Admission of the action and recording its ID share a database transaction.
+- The receipt moves to `dispatching` before calling `start()`. After invocation,
+  a lost acknowledgement cannot reopen preparation. `completed` records that
+  ingress finished, not that the user's business task finished. Concurrent owners,
+  changes of scope, and historical actions without this receipt cannot trigger a
+  second start. A dead owner is not reclaimed by timeout: a hard crash or ambiguous
+  dispatch still requires reconciliation. Historical random-ID actions are not
+  retroactively deduplicated.
+- Independence requires both the marker and the protected recovery execution
+  identity `agentType: gear`, `executionMode: direct`. A metadata flag alone
+  cannot change ownership on another assistant host.
+- Actions retain the conversation instance/history, but have independent status,
+  checkpoints, tool observations, recovery generations and final deliveries.
+  A newer message is not cancellation. Explicit stop/cancellation and tenant,
+  actor, lease, generation and revision checks remain enforced.
+- Direct turns do not automatically execute an unrelated active instance plan.
+  Channel admission does not reopen/reset a requirement merely because a message
+  arrived. Managed work keeps its own authorization and scheduling boundaries.
+- A follow-up status question must not repeat a pending mutation from history.
+  Independent workflow ownership is not a database transaction protocol for two
+  distinct requests that modify the same business object; native tool safeguards
+  continue to apply.
+
+## Recovery and delivery
+
+Gear continuation uses a channel-aware workflow with the claimed original
+arguments and generation. An original wrapper returning `continuing` sends no
+partial answer; the terminal continuation owns delivery. Send guards check the
+exact action, not the most recent message. Legacy unmarked actions retain their
+old supersession behavior rather than being silently restarted.
+
+Independent stale-turn recovery uses its own checkpoint activity and guarded
+tool observations. A sibling's recent conversation activity is neither this
+worker's heartbeat nor proof that its mutation completed. Recovery retains
+uncertain effects as evidence; it does not automatically replay the tool.
+
+The independent observer selects scalar candidate metadata, not transcripts or
+tool payloads. It passes the observed revision to the recovery claim. The claim
+reloads that action, checks its revision and age even between model turns, and
+conditionally writes against the same revision. A checkpoint written before or
+during the claim invalidates the old scan; the active worker keeps ownership.
+Workflow-directed continuation from the current owner is not a cron takeover
+and does not wait for the maintenance inactivity threshold.
+
+Delivery outcomes remain distinct from execution outcomes. Provider acceptance
+is not confirmed user receipt. Ambiguous or partial sends are not automatically
+replayed through another provider. No exactly-once external delivery guarantee
+is introduced.
+
+## Verification and rollout
+
+Offline checks cover concurrent admitted messages, delayed attachments, native
+tool execution after a newer action, cancellation, stale-generation denial,
+action-specific recovery and WhatsApp/email final delivery. Workflow compiler
+tests compile the three Gear entries in memory using the installed plugins;
+they are not a production build or deployment.
+
+Apply the forward-only [ingress receipt migration](../supabase/migrations/20261130200000_gear_ingress_receipts.sql)
+through the approved database release process **before deploying** the new ingress.
+It adds the restricted `gear_ingress_receipts` table and `admit_gear_ingress_action`
+function; there is no fallback to the old reservation if the schema is missing.
+Deploy ingress, shared recovery, cron and channel wrappers together. Verify in
+an approved disposable channel that two overlapping requests each finish and
+deliver their own result, including a forced safe continuation. Do not replay
+the historical purchase merely because its action says running: reconcile the
+business record and any uncertain effects first. Existing database admission,
+credit, resource and managed-requirement locks remain authoritative.
+
+The recovery observer is bounded to recent eligible actions; it is not an
+unbounded queue drain. Missing or invalid activity/checkpoints, exhausted
+recovery budgets and uncertain outstanding leases require reconciliation, not
+an invented fresh execution. A site-wide credit exhaustion can still pause the
+shared instance. Independent messages do not grant concurrent ownership of a
+managed requirement, sandbox or shared business record.
+
+Context preparation still reads shared requirement/file bindings. Conflicting
+bindings can fail a turn before model execution; this repair does not bypass
+that resource guard. If a worker disappears after pristine checkpoint admission
+but before the first model guard, there is no timestamped turn transcript to
+claim safely. That case remains an explicit operator-reconciliation boundary,
+not a promise that every stranded task is automatically recoverable.

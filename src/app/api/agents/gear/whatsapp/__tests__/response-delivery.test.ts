@@ -47,9 +47,30 @@ const deliver = (text = 'Respuesta actual', owner: AssistantRecoveryScope | unde
   send('+15555550100', text, 'site', undefined, owner);
 
 describe('WhatsApp outbound ownership and side effects', () => {
+  it('reads an independent action by exact ID without newest-only filtering', async () => {
+    latest.details.gear_independent_turn = true;
+    latest.details.assistant_recovery.execution = { agentType: 'gear', executionMode: 'direct' };
+    expect(await deliver()).toBe(true);
+    expect(query.eq).toHaveBeenCalledWith('id', scope.userMessageLogId);
+    expect(query.eq).toHaveBeenCalledWith('user_id', scope.userId);
+    expect(query.order).not.toHaveBeenCalled();
+    expect(query.maybeSingle).toHaveBeenCalledTimes(2);
+  });
+
+  it('fences independent replies after a new recovery generation is claimed during audio preparation', async () => {
+    latest.details.gear_independent_turn = true;
+    latest.details.assistant_recovery.execution = { agentType: 'gear', executionMode: 'direct' };
+    audio.mockImplementationOnce(async () => {
+      latest.details.assistant_recovery = { respawnCount: 1, lease_token: 'pending' };
+      return null;
+    });
+    expect(await deliver()).toBe(false);
+    expect(platform).not.toHaveBeenCalled();
+  });
+
   it('sends the latest completed action and checks scope again immediately before delivery', async () => {
     expect(await deliver()).toBe(true);
-    expect(query.maybeSingle).toHaveBeenCalledTimes(2);
+    expect(query.maybeSingle).toHaveBeenCalledTimes(4);
     expect(query.eq.mock.calls.slice(0, 4)).toEqual([
       ['instance_id', 'instance'], ['site_id', 'site'], ['log_type', 'user_action'], ['trusted_user_action', true],
     ]);
@@ -132,7 +153,7 @@ describe('WhatsApp outbound ownership and side effects', () => {
     else fetchMock.mockResolvedValueOnce(new Response('{}', { status: outcome === 'success' ? 201 : 500 }));
     expect(await deliver()).toBe(outcome === 'success');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(query.maybeSingle).toHaveBeenCalledTimes(2);
+    expect(query.maybeSingle).toHaveBeenCalledTimes(4);
     expect(platform).not.toHaveBeenCalled();
   });
 });

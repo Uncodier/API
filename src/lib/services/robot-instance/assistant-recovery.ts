@@ -7,6 +7,7 @@ import { protectConnectorCheckpoint } from './connector-recovery-checkpoint';
 import { IN_FLIGHT_STALL_MS } from './assistant-respawn-policy';
 import { MAX_PROVIDER_RETRY_DELAY_MS } from '@/lib/services/ai/provider-retry-policy';
 import { isWorkflowManagedPlan } from '@/lib/services/workflow-robot/plan-ownership';
+import { isIndependentGearAction } from './gear-action-policy';
 import {
   assertRecoveryScope, canonicalRecoveryJson, cloneRecoveryJson, isRecord,
   MAX_RECOVERY_RESPAWNS, parseRecoveryCheckpoint, parseRecoveryExecution,
@@ -31,7 +32,10 @@ function scopedAction(scope: AssistantRecoveryScope) {
     .eq('log_type', 'user_action').eq('trusted_user_action', true);
 }
 
-async function assertLatest(scope: AssistantRecoveryScope): Promise<void> {
+async function assertLatest(scope: AssistantRecoveryScope, details: Record<string, unknown>): Promise<void> {
+  // Gear turns share history, not ownership. The exact trusted action, status and
+  // generation checks still fence cancellation, duplicate workers and stale claims.
+  if (isIndependentGearAction(details)) return;
   // Deliberately not user-filtered: a new action from another tenant member supersedes this one.
   const { data, error } = await supabaseAdmin.from('instance_logs').select('id')
     .eq('instance_id', scope.instanceId).eq('site_id', scope.siteId)
@@ -41,7 +45,7 @@ async function assertLatest(scope: AssistantRecoveryScope): Promise<void> {
   if (!data?.length || data[0].id !== scope.userMessageLogId) throw new RecoveryError('inactive');
 }
 
-async function readAction(scope: AssistantRecoveryScope, initializing = false): Promise<Action> {
+async function readAction(scope: AssistantRecoveryScope, initializing = false, admission?: AssistantRecoveryExecution): Promise<Action> {
   assertRecoveryScope(scope);
   const { data, error } = await scopedAction(scope).maybeSingle();
   if (error) throw new RecoveryError('conflict');
@@ -54,7 +58,11 @@ async function readAction(scope: AssistantRecoveryScope, initializing = false): 
   if (details.status !== 'running' && !(initializing && !Object.hasOwn(details, 'status'))) {
     throw new RecoveryError('inactive');
   }
-  await assertLatest(scope);
+  // Before a checkpoint exists, only the server workflow's Gear/direct admission
+  // may bind independence. A mutable metadata flag cannot authorize another host.
+  const admissionDetails = initializing && admission && !Object.hasOwn(details, 'assistant_recovery')
+    ? { ...details, assistant_recovery: { execution: admission } } : details;
+  await assertLatest(scope, admissionDetails);
   return { details, createdAt: data.created_at, message: data.message };
 }
 
@@ -83,7 +91,7 @@ function assertOwner(scope: AssistantRecoveryScope, snapshot: AssistantRecoveryS
 async function compareAndSwap(scope: AssistantRecoveryScope, action: Action, snapshot: AssistantRecoverySnapshot): Promise<AssistantRecoverySnapshot> {
   const next = { ...snapshot, revision: randomUUID() };
   const details = { ...action.details, status: 'running', assistant_recovery: next };
-  await assertLatest(scope);
+  await assertLatest(scope, details);
   let query = supabaseAdmin.from('instance_logs').update({ details })
     .eq('id', scope.userMessageLogId).eq('instance_id', scope.instanceId)
     .eq('site_id', scope.siteId).eq('user_id', scope.userId)
@@ -122,8 +130,8 @@ async function safeRecovery<T>(operation: () => Promise<T>): Promise<T> {
 
 export async function initializeAssistantRecovery(scope: AssistantRecoveryScope, execution: AssistantRecoveryExecution): Promise<void> {
   return safeRecovery(async () => {
-    const action = await readAction(scope, true);
     const frozenExecution = parseRecoveryExecution(execution);
+    const action = await readAction(scope, true, frozenExecution);
     const nodeFingerprint = frozenExecution.instanceNodeId
       ? await captureRecoveryNodeFingerprint(scope, frozenExecution.instanceNodeId) : undefined;
     const snapshot: AssistantRecoverySnapshot = {
@@ -242,6 +250,17 @@ export async function runAssistantRecoveryTool<T>(
 async function interruptedContext(scope: AssistantRecoveryScope, active: ActiveRecovery): Promise<string> {
   const since = active.snapshot.inFlightSince ?? active.createdAt;
   if (!since || !Number.isFinite(Date.parse(since))) throw new RecoveryError('in_flight');
+  if (isIndependentGearAction(active.details)) {
+    // Concurrent conversation logs are context, not this worker's heartbeat or
+    // execution receipts. Every guarded effect records its own durable observation.
+    const activity = [since, active.snapshot.lastActivityAt,
+      ...(active.snapshot.toolObservations ?? []).map(tool => tool.observedAt)]
+      .filter((value): value is string => value !== undefined).map(value => Date.parse(value));
+    if (activity.some(time => !Number.isFinite(time)) || Date.now() - Math.max(...activity) < IN_FLIGHT_STALL_MS) {
+      throw new RecoveryError('in_flight');
+    }
+    return buildInterruptedRecoveryContext(active.snapshot.toolObservations ?? [], []);
+  }
   const [latest, tools] = await Promise.all([
     supabaseAdmin.from('instance_logs').select('created_at,details')
       .eq('instance_id', scope.instanceId).eq('site_id', scope.siteId).gte('created_at', since)
@@ -269,15 +288,32 @@ function guardRecordAskResume(active: ActiveRecovery) {
   }
 }
 
-export async function claimAssistantRecovery(scope: AssistantRecoveryScope, options?: {
+export interface AssistantRecoveryClaimOptions {
   allowStaleInFlight: boolean; conversationOnly?: boolean;
-}): Promise<{
+  /** Revision observed by the independent Gear maintenance scan (not a workflow retry). */
+  expectedRevision?: string;
+}
+
+export async function claimAssistantRecovery(scope: AssistantRecoveryScope, options?: AssistantRecoveryClaimOptions): Promise<{
   snapshot: AssistantRecoverySnapshot;
   resumeToken: string;
 }> {
   return safeRecovery(async () => {
     const active = await readRecovery(scope);
     if (active.snapshot.lease_token) throw new RecoveryError('conflict');
+    if (options?.expectedRevision !== undefined && options.expectedRevision !== active.snapshot.revision) {
+      throw new RecoveryError('conflict');
+    }
+    if (options?.allowStaleInFlight && isIndependentGearAction(active.details)) {
+      // The observer selected this revision before reading the full transcript.
+      // Never take a fresh checkpoint, even when the worker has finished its
+      // model turn (inFlight=false). The write CAS covers progress after this read.
+      if (!options.expectedRevision) throw new RecoveryError('conflict');
+      const lastActivity = Date.parse(active.snapshot.lastActivityAt ?? '');
+      if (!Number.isFinite(lastActivity) || Date.now() - lastActivity < IN_FLIGHT_STALL_MS) {
+        throw new RecoveryError('in_flight');
+      }
+    }
     guardRecordAskResume(active);
     // A workflow-directed retry pins its generation through the claim CAS.
     if (scope.generation !== undefined) assertOwner(scope, active.snapshot);

@@ -1,18 +1,20 @@
+import { saveAgentProjectSession } from '@/lib/services/channels/agent-project-session';
+import { resolveGearInstance } from '../../ingress-instance';
 import { getAvailableAgentProjects, resolveAgentProjectSession, AGENT_PROJECT_SELECTION_PROMPT, AGENT_NO_PROJECTS_PROMPT } from '@/lib/services/channels/agent-project-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
 import { runGearAgentWorkflow, runUnregisteredGearAgentWorkflow } from '../workflow';
 import { admitAssistantRouting } from '@/app/api/robots/instance/assistant/execution-routing';
-import { resetRequirementOnUserAction } from '@/lib/services/requirement-cron-reset';
-import { insertUserActionLog } from '@/app/api/robots/instance/assistant/user-message-log';
+import { claimGearIngress, type GearIngress } from '../../ingress-receipt';
+import { gearProviderActionId } from './provider-action-id';
 
 import { normalizePhoneForSearch, normalizePhoneForStorage } from '@/lib/utils/phone-normalizer';
 import type { TwilioMediaDownload } from '@/lib/services/twilio/TwilioMediaTaskService';
 import { fetchAudioBuffer, transcribeAudioBuffer } from '@/lib/services/ai/transcribeAudio';
 import { resolveWhatsAppReplyContext } from './reply-context';
 import { finalizeWhatsAppAction, isCurrentWhatsAppAction, unresolvedWhatsAppMediaContext } from './inbound-action';
-import { pendingWhatsAppMedia, pendingWhatsAppMessage, prepareRegisteredWhatsAppMedia } from './inbound-media';
+import { pendingWhatsAppMedia, pendingWhatsAppMessage, prepareRegisteredWhatsAppMedia, unavailableWhatsAppMedia } from './inbound-media';
 import {
   authenticateGearWebhook,
   finishGearWebhookClaim,
@@ -30,6 +32,7 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   let webhookClaim: GearWebhookClaim | null = null;
+  let receipt: GearIngress | null = null;
   try {
     console.log('📩 Webhook de Twilio WhatsApp (Gear) recibido');
     const authentication = await authenticateGearWebhook(request);
@@ -44,6 +47,7 @@ export async function POST(request: NextRequest) {
     
     let messageContent = webhookData.Body || '';
     const messageSid = webhookData.MessageSid;
+    const actionId = gearProviderActionId('whatsapp', messageSid);
     const businessAccountId = webhookData.AccountSid || process.env.GEAR_TWILIO_ACCOUNT_SID;
     
     // Procesar contenido multimedia y adjuntos de Twilio
@@ -89,7 +93,7 @@ export async function POST(request: NextRequest) {
       .rpc('get_user_by_phone', { phone_variants: phoneVariants });
 
     if (userError) {
-      console.error('❌ Error buscando usuario por teléfono vía RPC:', userError);
+      throw new Error('Gear actor lookup unavailable');
     }
 
     const user = users && users.length > 0 ? {
@@ -98,6 +102,12 @@ export async function POST(request: NextRequest) {
       phone: users[0].phone || users[0].raw_user_meta_data?.phone
     } : null;
 
+    receipt = await claimGearIngress(actionId, [user?.id, rawPhoneNumber, businessPhoneNumber,
+      businessAccountId, messageContent, mediaDownloads, webhookData.OriginalRepliedMessageSid, profileName]);
+    if (!receipt) {
+      await finishGearWebhookClaim(webhookClaim, 'completed');
+      return NextResponse.json({ success: true, duplicate: true });
+    }
     let siteId: string | null = null;
     let userId: string | null = null;
     let instanceId: string | null = null;
@@ -124,6 +134,7 @@ export async function POST(request: NextRequest) {
       if (resolvedSession.unavailableSession) console.log('[Gear] Previous project access unavailable; resolving another project');
 
       // Si no hay sesión remota, determinamos basado en sus sitios disponibles
+      await receipt.bindSite(siteId ?? (availableSites.length === 1 ? availableSites[0].id : null), instanceId);
       if (!siteId && availableSites.length > 0) {
         if (availableSites.length === 1) {
           siteId = availableSites[0].id;
@@ -131,12 +142,7 @@ export async function POST(request: NextRequest) {
           
           // Guardar automáticamente en remote_sessions
           // Si recién le asignamos su único sitio, limpiamos la instancia por si acaso había basura.
-          await supabaseAdmin.from('remote_sessions').upsert({
-            phone_number: phoneNumber,
-            user_id: userId,
-            site_id: siteId,
-            instance_id: null
-          }, { onConflict: 'phone_number' });
+          await saveAgentProjectSession(phoneNumber, userId, siteId, null);
           
         } else if (availableSites.length > 1) {
           // El usuario tiene varios sitios, debe elegir uno.
@@ -214,7 +220,7 @@ export async function POST(request: NextRequest) {
         }
       }
       console.log(`🚀 Iniciando unregistered GearAgent workflow (o Lobby) para ${phoneNumber}...`);
-      await start(runUnregisteredGearAgentWorkflow, [{
+      const input = {
         message: messageContent,
         messageSid,
         siteId,
@@ -223,130 +229,29 @@ export async function POST(request: NextRequest) {
         systemPrompt: systemPromptOverride,
         userId: userId, // Pasamos el userId por si necesita usar tools de usuario registrado
         profileName // Pasamos el profileName por si lo necesita para crear el lead
-      }]);
+      };
+      await receipt.dispatch(() => start(runUnregisteredGearAgentWorkflow, [input]));
       console.log('✅ Unregistered/Lobby Workflow iniciado');
       await finishGearWebhookClaim(webhookClaim, 'completed');
       return NextResponse.json({ success: true }, { status: 200 });
     }
 
-    // 4. Si hay usuario, crear/recuperar instancia y disparar el Workflow normal
-    // instanceId ya podría estar definido desde remote_sessions
-    
-    // Necesitamos que cada visitante de un mismo sitio tenga su propia instancia
-    // para que las conversaciones no se mezclen. Por lo tanto, agregamos el phoneNumber
-    // para aislar la instancia.
-    
-    const instanceIdentifier = `Gear Assistant - ${phoneNumber}`;
-    
-    if (!instanceId) {
-      // Fallback: Buscar instancia existente por nombre
-      const { data: instances } = await supabaseAdmin
-        .from('remote_instances')
-        .select('id')
-        .eq('site_id', siteId)
-        .eq('user_id', userId)
-        .eq('name', instanceIdentifier)
-        .neq('status', 'destroyed') // Find existing active instances (running, uninstantiated, etc.)
-        .neq('status', 'deleted')
-        .order('created_at', { ascending: false })
-        .limit(1);
-        
-      if (instances && instances.length > 0) {
-        instanceId = instances[0].id;
-        console.log(`✅ Usando instancia existente (fallback por nombre) para ${phoneNumber}: ${instanceId}`);
-        
-        // Actualizar la sesión para no tener que buscar por nombre la próxima vez
-        await supabaseAdmin.from('remote_sessions').upsert({
-          phone_number: phoneNumber,
-          user_id: userId,
-          site_id: siteId,
-          instance_id: instanceId
-        }, { onConflict: 'phone_number' });
-        
-      } else {
-        console.log(`🆕 Creando nueva instancia de Gear para el teléfono ${phoneNumber}`);
-        const { data: newInstance } = await supabaseAdmin
-          .from('remote_instances')
-          .insert({
-            site_id: siteId,
-            user_id: userId,
-            name: instanceIdentifier,
-            instance_type: 'ubuntu',
-            status: 'uninstantiated',
-            created_by: userId
-          })
-          .select('id')
-          .single();
-          
-        if (newInstance) {
-          instanceId = newInstance.id;
-          console.log(`✅ Nueva instancia creada: ${instanceId}`);
-          
-          // Guardar el instance_id en la sesión para futuras consultas
-          await supabaseAdmin.from('remote_sessions').upsert({
-            phone_number: phoneNumber,
-            user_id: userId,
-            site_id: siteId,
-            instance_id: instanceId
-          }, { onConflict: 'phone_number' });
-        }
-      }
-    } else {
-      console.log(`✅ Usando instancia de remote_sessions para ${phoneNumber}: ${instanceId}`);
-      
-      // Opcional: Podrías validar que la instancia exista y no esté eliminada/destruida.
-      const { data: instStatus } = await supabaseAdmin
-        .from('remote_instances')
-        .select('status')
-        .eq('id', instanceId)
-        .single();
-        
-      if (!instStatus || instStatus.status === 'destroyed' || instStatus.status === 'deleted') {
-         console.log(`⚠️ La instancia guardada estaba destruida o no existe. Creando una nueva...`);
-         const { data: newInstance } = await supabaseAdmin
-          .from('remote_instances')
-          .insert({
-            site_id: siteId,
-            user_id: userId,
-            name: instanceIdentifier,
-            instance_type: 'ubuntu',
-            status: 'uninstantiated',
-            created_by: userId
-          })
-          .select('id')
-          .single();
-          
-        if (newInstance) {
-          instanceId = newInstance.id;
-          console.log(`✅ Nueva instancia creada tras reemplazo: ${instanceId}`);
-          
-          await supabaseAdmin.from('remote_sessions').upsert({
-            phone_number: phoneNumber,
-            user_id: userId,
-            site_id: siteId,
-            instance_id: instanceId
-          }, { onConflict: 'phone_number' });
-        }
-      }
-    }
-    
-    if (!instanceId) {
-      console.error('❌ No se pudo obtener/crear una instancia');
-      throw new Error('No instance is available for the Gear WhatsApp message');
-    }
+    instanceId = await resolveGearInstance(siteId, userId, phoneNumber, `Gear Assistant - ${phoneNumber}`,
+      instanceId, receipt.admittedInstance);
 
     const quotedSid = webhookData.OriginalRepliedMessageSid;
     // Admit before ALL downloads/uploads/transcription and quote resolution. This
     // row's created_at/id defines ordering; slow media must never become a new turn.
     let mediaState = mediaDownloads.length ? pendingWhatsAppMedia(mediaDownloads) : undefined;
-    const userAction = await insertUserActionLog({
+    const executionRouting = await admitAssistantRouting(siteId);
+    const userAction = await receipt.admit({
       instanceId,
       siteId,
       userId,
       message: mediaState ? pendingWhatsAppMessage(messageContent, mediaDownloads, messageSid) : messageContent,
-      skipDuplicateCheck: true,
       details: {
         prompt_source: 'whatsapp_webhook',
+        gear_independent_turn: true,
         message_sid: messageSid,
         ...(quotedSid ? { quoted_message_sid: quotedSid } : {}),
         ...(mediaState ? { whatsapp_media: mediaState } : {}),
@@ -356,26 +261,21 @@ export async function POST(request: NextRequest) {
     console.log(`📝 Log de mensaje de usuario insertado en instance_logs para instancia ${instanceId}`);
     
     const scope = { instanceId, siteId, userId, userMessageLogId: userAction.id, messageSid };
-    // Do not defer requirement recovery until media completion: an older slow
-    // action must not reopen effects after a newer message has taken ownership.
-    if (await isCurrentWhatsAppAction(scope)) {
-      await resetRequirementOnUserAction(instanceId, userAction.id);
-    }
-
-    // Even a superseded attachment may finish enriching its historical row. It
-    // never gets a new admission or restarts the requirement/workflow afterward.
+    // Independent admission must not tag/reopen the instance's latest requirement.
+    // Slow media enriches this exact action; later messages do not supersede it.
     if (mediaState) {
-      const prepared = await prepareRegisteredWhatsAppMedia({
-        instanceId, siteId, userId, messageSid, message: messageContent, media: mediaDownloads,
+      const prepared = await receipt.media(() => prepareRegisteredWhatsAppMedia({
+        ...scope, messageSid, message: messageContent, media: mediaDownloads,
         accountSid: businessAccountId || process.env.GEAR_TWILIO_ACCOUNT_SID,
         authToken: process.env.GEAR_TWILIO_AUTH_TOKEN,
-      });
+      }), () => unavailableWhatsAppMedia(messageContent, mediaDownloads, messageSid));
       messageContent = prepared.message;
       mediaState = prepared.media;
     }
     const replyContext = await resolveWhatsAppReplyContext(instanceId, siteId, userId, quotedSid);
     if (replyContext) messageContent += `\n\n${replyContext}`;
     if (!await finalizeWhatsAppAction(scope, messageContent, mediaState)) {
+      await receipt.completeWithoutStart();
       await finishGearWebhookClaim(webhookClaim, 'completed');
       return NextResponse.json({ success: true, superseded: true }, { status: 200 });
     }
@@ -384,6 +284,7 @@ export async function POST(request: NextRequest) {
     // This is a recheck, not cross-row serialization. Workflow recovery and send
     // steps also recheck the exact persisted owner before performing their effects.
     if (!await isCurrentWhatsAppAction(scope)) {
+      await receipt.completeWithoutStart();
       await finishGearWebhookClaim(webhookClaim, 'completed');
       return NextResponse.json({ success: true, superseded: true }, { status: 200 });
     }
@@ -391,8 +292,8 @@ export async function POST(request: NextRequest) {
     // Trigger Workflow normal
     console.log(`🚀 Iniciando workflow GearAgent normal para ${phoneNumber}...`);
     
-    await start(runGearAgentWorkflow, [{
-      executionRouting: await admitAssistantRouting(siteId),
+    const input = {
+      executionRouting,
       instanceId,
       message: messageContent,
       messageSid,
@@ -403,12 +304,14 @@ export async function POST(request: NextRequest) {
       customTools: [],
       useSdkTools: false, 
       systemPrompt: systemPromptOverride
-    }]);
+    };
+    await receipt.dispatch(() => start(runGearAgentWorkflow, [input]));
     
     console.log('✅ Workflow iniciado');
     await finishGearWebhookClaim(webhookClaim, 'completed');
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (error: any) {
+    await receipt?.release().catch(() => console.error('Gear preparation release unavailable'));
     if (webhookClaim) {
       await finishGearWebhookClaim(
         webhookClaim,
@@ -419,6 +322,11 @@ export async function POST(request: NextRequest) {
       });
     }
     console.error('❌ Error al procesar webhook de Twilio WhatsApp (Gear):', error);
+    if (error?.code === 'GEAR_BUSY') return NextResponse.json({ success: false, error: 'GEAR_PREPARATION_BUSY' }, { status: 503, headers: { 'Retry-After': '5' } });
+    if (error?.code === 'GEAR_CONFLICT') {
+      // Never infer completion or restart an incumbent after an ambiguous start.
+      return NextResponse.json({ success: false, error: 'GEAR_MESSAGE_REQUIRES_RECONCILIATION' }, { status: 409 });
+    }
     
     if (error?.name === 'InsufficientCreditsError' || error?.message?.includes('Insufficient credits')) {
       console.warn('⚠️ WhatsApp message processing aborted due to insufficient credits');

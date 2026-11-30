@@ -8,6 +8,9 @@ describe('assistant workflow build boundary', () => {
   it.each([
     './src/app/api/cron/maintenance/workflow.ts',
     './src/app/api/agents/tools/update_repo/workflow.ts',
+    './src/app/api/agents/gear/whatsapp/workflow.ts',
+    './src/app/api/agents/gear/email/workflow.ts',
+    './src/app/api/agents/gear/continuation-workflow.ts',
   ])('keeps trusted routing/storage outside the deterministic %s bundle', entry => {
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
       import { build } from 'esbuild';

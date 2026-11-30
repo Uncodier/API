@@ -67,6 +67,47 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'in_flight' });
   });
 
+  it('recovers a stalled independent Gear action without importing its active sibling receipts', async () => {
+    Object.assign(database.action().details, { gear_independent_turn: true, prompt_source: 'whatsapp_webhook' });
+    await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
+    await recovery.markAssistantRecoveryInFlight(scope, messages); expire();
+    database.snapshot().toolObservations = [{ name: 'purchases', args: '{"action":"create"}',
+      outcome: 'unknown', observedAt: new Date(now - IN_FLIGHT_STALL_MS).toISOString() }];
+    database.tables.instance_logs.push({ ...database.action(), id: 'newer', created_at: new Date(now).toISOString() },
+      toolLog({ created_at: new Date(now).toISOString(), tool_result: { id: 'sibling-purchase' } }));
+    const { snapshot } = await recovery.claimAssistantRecovery(scope, { ...staleOptions, expectedRevision: database.snapshot().revision });
+    expect(snapshot.interruptionContext).toContain('purchases');
+    expect(snapshot.interruptionContext).not.toContain('sibling-purchase');
+    expect(snapshot.interruptionContext).not.toContain('draft-1');
+    expect(snapshot.respawnCount).toBe(1);
+  });
+
+  it('does not reclaim independent Gear work with a fresh own effect observation', async () => {
+    Object.assign(database.action().details, { gear_independent_turn: true, prompt_source: 'email_webhook' });
+    await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
+    await recovery.markAssistantRecoveryInFlight(scope, messages); expire();
+    database.snapshot().toolObservations = [{ name: 'purchases', args: '{}',
+      outcome: 'unknown', observedAt: new Date(now - 1000).toISOString() }];
+    await expect(recovery.claimAssistantRecovery(scope, { ...staleOptions, expectedRevision: database.snapshot().revision }))
+      .rejects.toMatchObject({ code: 'in_flight' });
+  });
+
+  it('requires a pinned stale revision even after the Gear worker clears inFlight', async () => {
+    database.action().details.gear_independent_turn = true;
+    await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
+    await recovery.markAssistantRecoveryInFlight(scope, messages); expire();
+    const earlier = database.snapshot().revision;
+    await recovery.checkpointAssistantRecovery(scope, { messages });
+    database.snapshot().lastActivityAt = new Date(now - 1000).toISOString();
+    const pinned = { ...staleOptions, expectedRevision: database.snapshot().revision };
+    await expect(recovery.claimAssistantRecovery(scope, { ...pinned, expectedRevision: earlier })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(recovery.claimAssistantRecovery(scope, pinned)).rejects.toMatchObject({ code: 'in_flight' });
+    database.snapshot().lastActivityAt = new Date(now - IN_FLIGHT_STALL_MS).toISOString();
+    await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'conflict' });
+    expect(database.snapshot().respawnCount).toBe(0);
+    expect((await recovery.claimAssistantRecovery(scope, pinned)).snapshot.respawnCount).toBe(1);
+  });
+
   it('counts a recent streaming update on an old log as activity', async () => {
     await ready(); expire();
     database.tables.instance_logs.push(toolLog({ log_type: 'thinking',

@@ -1,6 +1,8 @@
+import { ingressFixture } from './ingress-fixture';
 import { describe, expect, it, jest } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
+import { gearProviderActionId } from '../provider-action-id';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 const accessPath = '@/lib/services/channels/agent-project-access';
@@ -72,8 +74,12 @@ function setup(allowed: string[], sessionSite = 'suspended', sessionUser = 'user
   const start = jest.fn<AsyncMock>().mockResolvedValue({ runId: 'run' });
   const registered = jest.fn();
   const lobby = jest.fn();
-  const insert = jest.fn<AsyncMock>().mockResolvedValue({ id: 'action' });
+  const insert = jest.fn<AsyncMock>().mockImplementation(async p => ({ id: p.actionId }));
+  let event = 0;
   const common = {
+    ...ingressFixture(db, insert, sessionStore),
+    './provider-action-id': { gearProviderActionId },
+    '../whatsapp/webhook/provider-action-id': { gearProviderActionId },
     '@/app/api/robots/instance/assistant/execution-routing': { admitAssistantRouting: async (siteId: string) => ({ payer: 'platform', siteId }) },
     '@/lib/database/supabase-client': { supabaseAdmin: db }, [accessPath]: access, [sessionPath]: sessionStore,
     'workflow/api': { start },
@@ -93,7 +99,7 @@ function setup(allowed: string[], sessionSite = 'suspended', sessionUser = 'user
     './inbound-action': { isCurrentWhatsAppAction: async () => true, finalizeWhatsAppAction: async () => true,
       unresolvedWhatsAppMediaContext: async () => '' },
     './twilio-webhook-auth': { authenticateGearWebhook: async () => ({ ok: true, claim: {}, webhookData: {
-      From: 'whatsapp:+15555550100', To: 'whatsapp:+15555550101', MessageSid: 'sid', Body: 'Hola', NumMedia: '0',
+      From: 'whatsapp:+15555550100', To: 'whatsapp:+15555550101', MessageSid: `sid-${++event}`, Body: 'Hola', NumMedia: '0',
     } }), finishGearWebhookClaim: async () => {} },
   });
   const tools = loadRuntimeModule<typeof import('@/app/api/agents/tools/instance_project/assistantProtocol')>(
@@ -105,7 +111,7 @@ function setup(allowed: string[], sessionSite = 'suspended', sessionUser = 'user
     failSession: () => { sessionError = { code: 'unavailable' }; },
     clearSessions: () => sessions.clear(),
     run: async (channel: string) => channel === 'email'
-      ? email.handleGearEmailWebhook({ body: 'Hola', message_id: 'sid' }, 'user@example.invalid')
+      ? email.handleGearEmailWebhook({ body: 'Hola', message_id: `sid-${++event}` }, 'user@example.invalid')
       : whatsapp.POST(new NextRequest('https://example.invalid/webhook', { method: 'POST' })),
   };
 }

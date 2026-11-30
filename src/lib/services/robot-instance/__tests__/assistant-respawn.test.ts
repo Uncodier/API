@@ -12,6 +12,9 @@ import {
 import { start } from 'workflow/api';
 import { runAssistantWorkflow } from '@/app/api/robots/instance/assistant/workflow';
 import { claimAssistantRecovery } from '../assistant-recovery';
+import { runGearContinuationWorkflow } from '@/app/api/agents/gear/continuation-workflow';
+
+jest.mock('@/app/api/agents/gear/continuation-workflow', () => ({ runGearContinuationWorkflow: jest.fn() }));
 
 jest.mock('../assistant-recovery', () => ({ claimAssistantRecovery: jest.fn() }));
 
@@ -143,6 +146,7 @@ describe('Assistant Respawn', () => {
   });
 
   it('passes silentContinue in the workflow options slot', async () => {
+    jest.clearAllMocks();
     (claimAssistantRecovery as jest.Mock).mockResolvedValue({ resumeToken: 'resume-token', snapshot: {
       respawnCount: 1, execution: { customTools: [], useSdkTools: false, instanceNodeId: 'original-node', executionMode: 'direct',
         contextString: '{"publish_destinations":["tiktok"]}',
@@ -165,5 +169,23 @@ describe('Assistant Respawn', () => {
     expect(args[13]).toMatchObject({ silentContinue: true, userMessageLogId: 'user-log', resumeToken: 'resume-token' });
     expect(args[13]).toMatchObject({ executionMode: 'direct' });
     expect(mockedStart.mock.calls[0][0]).toBe(runAssistantWorkflow);
+  });
+
+  it.each(['+15555550123', 'member@example.test'])('retains channel delivery for Gear continuation to %s', async userPhone => {
+    jest.clearAllMocks();
+    (claimAssistantRecovery as jest.Mock).mockResolvedValue({ resumeToken: 'claimed-token', snapshot: {
+      respawnCount: 2, execution: { agentType: 'gear', customTools: [], useSdkTools: false,
+        userPhone, executionMode: 'direct', executionRouting: { payer: 'platform', siteId: 'site-1' } },
+    } });
+    await spawnSilentContinueWorkflow({ instanceId: 'instance-1', siteId: 'site-1',
+      userId: 'user-1', userMessageLogId: 'original-action' });
+    expect(start).toHaveBeenCalledTimes(1);
+    const [workflow, [args, generation]] = (start as jest.Mock).mock.calls[0];
+    expect(workflow).toBe(runGearContinuationWorkflow);
+    expect(generation).toBe(2);
+    expect(args[7]).toBe('gear');
+    expect(args[8]).toBe(userPhone);
+    expect(args[13]).toMatchObject({ silentContinue: true, userMessageLogId: 'original-action',
+      resumeToken: 'claimed-token', executionMode: 'direct' });
   });
 });

@@ -1,7 +1,8 @@
 'use workflow';
 
 import { runAssistantWorkflow } from '@/app/api/robots/instance/assistant/workflow';
-import { sendEmailResponse, sendEmailError } from './steps';
+import { sendEmailResponse } from './steps';
+import { hasDeliverableGearResult } from '../delivery-result';
 import type { ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 
 interface GearEmailWorkflowInput {
@@ -9,6 +10,8 @@ interface GearEmailWorkflowInput {
   instanceId: string;
   message: string;
   messageSid?: string;
+  /** Exact server-persisted action; optional only for already queued workflows. */
+  userMessageLogId?: string;
   siteId: string;
   userId: string;
   userEmail: string;
@@ -22,6 +25,7 @@ export async function runGearEmailWorkflow({
   instanceId,
   message,
   messageSid,
+  userMessageLogId,
   siteId,
   userId,
   userEmail,
@@ -46,20 +50,24 @@ export async function runGearEmailWorkflow({
       'gear',
       userEmail,
       undefined, undefined, undefined, undefined,
-      { executionRouting: executionRouting ?? { payer: 'platform', siteId } }
+      { ...(userMessageLogId ? { userMessageLogId } : {}), executionMode: 'direct',
+        executionRouting: executionRouting ?? { payer: 'platform', siteId } }
     );
 
     console.log(`[GearAgent] Assistant execution completed. Response length: ${result.assistant_response?.length || 0}`);
 
-    if (result.assistant_response) {
-      // Send the response back to Email via step
-      await sendEmailResponse(userEmail, result.assistant_response, siteId);
+    let delivered = false;
+    if (hasDeliverableGearResult(result)) {
+      delivered = await sendEmailResponse(userEmail, result.assistant_response!, siteId,
+        userMessageLogId ? { instanceId, siteId, userId, userMessageLogId } : undefined);
     } else {
-      console.warn(`[GearAgent] No assistant response generated`);
+      console.warn('[GearAgent] No terminal successful response to deliver');
     }
 
     return {
-      success: true,
+      success: result.success !== false,
+      delivery_success: delivered,
+      ...('execution_status' in result ? { execution_status: result.execution_status } : {}),
       assistant_response: result.assistant_response,
       instance_id: instanceId
     };
@@ -67,9 +75,7 @@ export async function runGearEmailWorkflow({
   } catch (error: any) {
     console.error(`[GearAgent] Email Workflow failed:`, error);
     
-    // Attempt to send error message to user via step
-    await sendEmailError(userEmail, siteId);
-
+    // Never append a generic message after an internal error or ambiguous send.
     throw error;
   }
 }
@@ -129,7 +135,6 @@ export async function runUnregisteredGearEmailWorkflow({
     };
   } catch (error: any) {
     console.error(`[GearAgent] Unregistered email workflow failed:`, error);
-    await sendEmailError(userEmail, siteId);
     throw error;
   }
 }

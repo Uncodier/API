@@ -8,6 +8,9 @@ const spawnSilentContinueWorkflow = jest.fn<typeof import('@/lib/services/robot-
 // Exercise the real policy and ownership predicate, but never import DB/workflow implementations.
 const evaluateInstanceStall = jest.fn(policy.evaluateInstanceStall);
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
+jest.unstable_mockModule('@/lib/status/cron-observation', () => ({
+  withCronObservation: (_name: string, handler: unknown) => handler,
+}));
 jest.unstable_mockModule('@/lib/services/robot-instance/assistant-respawn', () => ({
   ...policy, countRecentRespawns, evaluateInstanceStall, spawnSilentContinueWorkflow,
 }));
@@ -28,9 +31,11 @@ const ok = (data: unknown): QueryResult => ({ data, error: null });
 function query(result: QueryResult, single = false) {
   return {
     select: jest.fn().mockReturnThis(),
-    eq: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(), regexMatch: jest.fn().mockReturnThis(),
     in: jest.fn().mockReturnThis(),
     gte: jest.fn().mockReturnThis(),
+    lt: jest.fn().mockReturnThis(), lte: jest.fn().mockReturnThis(),
+    is: jest.fn().mockReturnThis(), or: jest.fn().mockReturnThis(),
     order: jest.fn().mockReturnThis(),
     limit: single ? jest.fn().mockReturnThis() : jest.fn(async () => result),
     maybeSingle: jest.fn(async () => result),
@@ -52,6 +57,7 @@ function candidates({
   return {
     recent: enqueue('instance_logs', recent),
     stranded: enqueue('instance_logs', stranded),
+    independent: enqueue('instance_logs', ok([])),
   };
 }
 
@@ -61,22 +67,20 @@ function activeAction({
   return {
     id: 'trusted-user-log', site_id: 'trusted-site', user_id: 'trusted-user',
     created_at: ago(2 * 60 * MINUTE),
-    details: { status, assistant_recovery: { version: 1, inFlight, lastActivityAt } },
+    status, version: 1, in_flight: inFlight, activity: lastActivityAt,
   };
 }
 
 function toolLog(age = 16 * MINUTE) {
   return {
-    log_type: 'tool_call', message: 'Tool execution started', created_at: ago(age),
-    // Tail identities must never supply the scope used to authorize recovery.
-    site_id: 'untrusted-tail-site', user_id: 'untrusted-tail-user', details: {},
+    id: 'log', log_type: 'tool_call', created_at: ago(age), source: null as string | null, last_activity_at: null as string | null,
   };
 }
 
 function checkpoint(action: unknown = activeAction(), logs = [toolLog()]) {
   return {
-    logs: enqueue('instance_logs', ok(logs)),
     action: enqueue('instance_logs', ok(action), true),
+    logs: enqueue('instance_logs', ok(logs)),
   };
 }
 
@@ -169,7 +173,7 @@ describe('assistant respawn cron route (offline)', () => {
     const response = await GET(request());
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ message: 'Processed 0 active instances', results: [] });
-    expect(from).toHaveBeenCalledTimes(2);
+    expect(from).toHaveBeenCalledTimes(3);
     expect(countRecentRespawns).not.toHaveBeenCalled();
     expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
   });
@@ -216,7 +220,36 @@ describe('assistant respawn cron route (offline)', () => {
     expect(spawnSilentContinueWorkflow).toHaveBeenNthCalledWith(2, {
       instanceId: 'stranded-instance', siteId: 'trusted-site', userId: 'trusted-user', userMessageLogId: 'trusted-user-log',
     }, { allowStaleInFlight: true });
-    expect(from).toHaveBeenCalledTimes(8);
+    expect(from).toHaveBeenCalledTimes(9);
+  });
+
+  it('skips a latest independent Gear action before reading any instance tail', async () => {
+    candidates();
+    const latest = enqueue('instance_logs', ok({ ...activeAction(), gear_marker: true, agent_type: 'gear', mode: 'direct' }), true);
+    const response = await GET(request());
+    expect(await response.json()).toMatchObject({ results: [] });
+    const fields = String(latest.select.mock.calls[0][0]).replace(/\s/g, '').split(',');
+    expect(fields.sort()).toEqual([
+      'id', 'site_id', 'user_id', 'status:details->>status', 'gear_marker:details->gear_independent_turn',
+      'version:details->assistant_recovery->version', 'in_flight:details->assistant_recovery->inFlight',
+      'activity:details->assistant_recovery->>lastActivityAt', 'kind:details->assistant_recovery->>inFlightKind',
+      'conversation_only:details->assistant_recovery->conversationOnly', 'node_id:details->assistant_recovery->execution->>instanceNodeId',
+      'agent_type:details->assistant_recovery->execution->>agentType', 'mode:details->assistant_recovery->execution->>executionMode',
+    ].sort());
+    expect(from).toHaveBeenCalledTimes(4);
+    expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('preserves generic agent reply presence (%s) without reading message or details', async (nonblank) => {
+    candidates();
+    const { logs } = checkpoint(activeAction({ inFlight: false }), [{ ...toolLog(), log_type: 'agent_action' }]);
+    const probe = enqueue('instance_logs', ok(nonblank ? { id: 'log' } : null), true);
+    if (!nonblank) enqueue('instance_plans', ok(null), true);
+    await expectResult(await GET(request()), nonblank ? 'healthy_or_fresh' : 'respawned');
+    expect(logs.select).toHaveBeenCalledWith('id,log_type,created_at,source:details->>source,last_activity_at:details->>last_activity_at');
+    expect(probe.select).toHaveBeenCalledWith('id');
+    expect(probe.eq).toHaveBeenCalledWith('id', 'log');
+    expect(probe.regexMatch).toHaveBeenCalledWith('message', expect.any(String));
   });
 
   it('still recovers a stranded turn beyond LOOKBACK even when the recent-log query is empty', async () => {
@@ -250,8 +283,8 @@ describe('assistant respawn cron route (offline)', () => {
     expectPlanQuery(plan);
     expect(countRecentRespawns).toHaveBeenCalledWith(INSTANCE_ID);
     expect(evaluateInstanceStall).toHaveBeenCalledWith({
-      logs, nowMs: NOW, recentRespawnCount: 0, inFlight: true,
-      lastActivityAt: action.details.assistant_recovery.lastActivityAt,
+      logs: logs.map(({ log_type, created_at, source, last_activity_at }) => ({ log_type, created_at, details: { source: source ?? undefined, last_activity_at: last_activity_at ?? undefined } })), nowMs: NOW, recentRespawnCount: 0, inFlight: true,
+      lastActivityAt: action.activity,
     });
     expect(evaluateInstanceStall.mock.results[0].value).toBe('respawn');
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledTimes(1);
@@ -271,24 +304,24 @@ describe('assistant respawn cron route (offline)', () => {
     await expectResult(await GET(request()), 'healthy_or_fresh');
     expect(evaluateInstanceStall).toHaveBeenCalledTimes(1);
     expect(evaluateInstanceStall.mock.results[0].value).toBe('healthy_or_fresh');
-    expect(from).toHaveBeenCalledTimes(4); // No plan lookup or workflow admission.
+    expect(from).toHaveBeenCalledTimes(5); // No plan lookup or workflow admission.
     expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
   });
 
   it('does not spawn for a 16-minute-old log with a fresh streaming heartbeat', async () => {
     candidates();
     const action = activeAction({ lastActivityAt: ago(16 * MINUTE) });
-    const logs = [{ ...toolLog(16 * MINUTE), details: { last_activity_at: ago(MINUTE) } }];
+    const logs = [{ ...toolLog(16 * MINUTE), last_activity_at: ago(MINUTE) }];
     checkpoint(action, logs);
 
     await expectResult(await GET(request()), 'healthy_or_fresh');
     expect(evaluateInstanceStall).toHaveBeenCalledTimes(1);
     expect(evaluateInstanceStall).toHaveBeenCalledWith({
-      logs, nowMs: NOW, recentRespawnCount: 0, inFlight: true,
-      lastActivityAt: action.details.assistant_recovery.lastActivityAt,
+      logs: logs.map(({ log_type, created_at, source, last_activity_at }) => ({ log_type, created_at, details: { source: source ?? undefined, last_activity_at: last_activity_at ?? undefined } })), nowMs: NOW, recentRespawnCount: 0, inFlight: true,
+      lastActivityAt: action.activity,
     });
     expect(evaluateInstanceStall.mock.results[0].value).toBe('healthy_or_fresh');
-    expect(from).toHaveBeenCalledTimes(4); // The heartbeat prevents even a plan lookup.
+    expect(from).toHaveBeenCalledTimes(5); // The heartbeat prevents even a plan lookup.
     expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
   });
 
@@ -322,7 +355,7 @@ describe('assistant respawn cron route (offline)', () => {
   it('resumes a known conversational turn alongside a requirement plan in conversation-only mode', async () => {
     candidates();
     const action = activeAction();
-    Object.assign(action.details.assistant_recovery, { inFlightKind: 'turn', execution: { customTools: [], useSdkTools: false } });
+    Object.assign(action, { kind: 'turn' });
     checkpoint(action);
     enqueue('instance_plans', ok({ metadata: { requirement_id: 'requirement-1' } }), true);
     await expectResult(await GET(request()), 'respawned');
@@ -333,7 +366,7 @@ describe('assistant respawn cron route (offline)', () => {
 
   it('retains conversation-only recovery after the first resumed turn saved its checkpoint', async () => {
     candidates(); const action = activeAction({ inFlight: false });
-    Object.assign(action.details.assistant_recovery, { conversationOnly: true });
+    Object.assign(action, { conversation_only: true });
     checkpoint(action);
     enqueue('instance_plans', ok({ metadata: { requirement_id: 'requirement-1' } }), true);
     await expectResult(await GET(request()), 'respawned');
@@ -343,13 +376,13 @@ describe('assistant respawn cron route (offline)', () => {
   });
 
   it.each([
-    { snapshot: { inFlightKind: 'plan' }, metadata: { requirement_id: 'requirement-1' } },
-    { snapshot: { inFlightKind: 'turn', execution: { instanceNodeId: 'node' } }, metadata: { requirement_id: 'requirement-1' } },
-    { snapshot: { inFlightKind: 'turn' }, metadata: { workflow_run: true, requirement_id: 'requirement-1' } },
-    { snapshot: { inFlightKind: 'turn' }, metadata: { workflow_template: true } },
+    { snapshot: { kind: 'plan' }, metadata: { requirement_id: 'requirement-1' } },
+    { snapshot: { kind: 'turn', node_id: 'node' }, metadata: { requirement_id: 'requirement-1' } },
+    { snapshot: { kind: 'turn' }, metadata: { workflow_run: true, requirement_id: 'requirement-1' } },
+    { snapshot: { kind: 'turn' }, metadata: { workflow_template: true } },
   ])('does not misclassify managed execution as conversation: %j', async ({ snapshot, metadata }) => {
     candidates(); const action = activeAction();
-    Object.assign(action.details.assistant_recovery, snapshot);
+    Object.assign(action, snapshot);
     checkpoint(action); enqueue('instance_plans', ok({ metadata }), true);
     await expectResult(await GET(request()), 'skipped_workflow_managed');
     expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
@@ -377,7 +410,7 @@ describe('assistant respawn cron route (offline)', () => {
     const response = await GET(request());
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: error.message });
-    expect(from).toHaveBeenCalledTimes(2);
+    expect(from).toHaveBeenCalledTimes(3);
     expect(countRecentRespawns).not.toHaveBeenCalled();
     expect(evaluateInstanceStall).not.toHaveBeenCalled();
     expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
@@ -385,7 +418,6 @@ describe('assistant respawn cron route (offline)', () => {
 
   it('skips recovery when the latest trusted action lookup fails', async () => {
     candidates();
-    enqueue('instance_logs', ok([toolLog()]));
     enqueue('instance_logs', { data: activeAction(), error: { message: 'Action lookup unavailable' } }, true);
 
     await expectResult(await GET(request()), 'skipped_no_active_checkpoint');
@@ -406,6 +438,6 @@ describe('assistant respawn cron route (offline)', () => {
       instanceId: INSTANCE_ID, siteId: 'trusted-site', userId: 'trusted-user', userMessageLogId: 'trusted-user-log',
     }, { allowStaleInFlight: true });
     expect(countRecentRespawns).toHaveBeenCalledTimes(1);
-    expect(from).toHaveBeenCalledTimes(5);
+    expect(from).toHaveBeenCalledTimes(6);
   });
 });

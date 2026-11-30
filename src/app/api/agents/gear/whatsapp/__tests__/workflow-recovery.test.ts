@@ -15,7 +15,7 @@ jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
   supabaseAdmin: { from: (table: string) => database.from(table) },
 }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/assistant-turn', () => ({ processAssistantTurn: model }));
-jest.unstable_mockModule('@/app/api/robots/instance/assistant/steps', () => ({ prepareAssistantContext: prepare }));
+jest.unstable_mockModule('@/app/api/robots/instance/assistant/steps', () => ({ prepareAssistantContext: prepare, bindDirectPromptAgentStep: jest.fn() }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/plan-steps', () => ({
   getAssistantPlanOwnershipStep: jest.fn(),
   getActiveInstancePlan: async () => null,
@@ -72,7 +72,7 @@ describe('Gear WhatsApp assistant recovery binding', () => {
     expect(prepare).toHaveBeenCalledWith(
       scope.instanceId, message, scope.siteId, scope.userId, [], false,
       undefined, 'gear', input.userPhone, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, { payer: 'platform', siteId: scope.siteId },
+      undefined, 'direct', { payer: 'platform', siteId: scope.siteId },
     );
     expect(database.snapshot().execution).toMatchObject({ agentType: 'gear', userPhone: input.userPhone });
     expect(database.snapshot().messages).toContainEqual({ role: 'assistant', content: 'Estado consultado' });
@@ -122,10 +122,10 @@ describe('Gear WhatsApp assistant recovery binding', () => {
     expect(send).toHaveBeenCalledWith(input.userPhone, 'Estado consultado', input.siteId, undefined, undefined);
   });
 
-  it('keeps the original internal error without sending a generic error reply', async () => {
+  it('preserves a failed execution without sending a generic error reply', async () => {
     const error = new Error('Provider unavailable');
     model.mockRejectedValueOnce(error);
-    await expect(run(input)).rejects.toBe(error);
+    expect(await run(input)).toMatchObject({ success: false, execution_status: 'failed' });
     expect(send).not.toHaveBeenCalled();
     expect(sendError).not.toHaveBeenCalled();
   });

@@ -24,6 +24,7 @@ import { resolveAssistantHistoryModel } from './history-model';
 import { assertNodeContextHasNode } from './node-context-boundary';
 import { DIRECT_EXECUTION_INSTRUCTION, type AssistantExecutionMode } from './execution-mode';
 import { canReadProcurementWorkflowInstanceAsActor } from '@/lib/services/workflow-robot/procurement-access';
+import { GEAR_INDEPENDENT_TURN_INSTRUCTION } from './gear-turn-instruction';
 
 async function prepareContext(
   instanceId: string,
@@ -421,6 +422,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     BOOKING_ROUTING_INSTRUCTION,
     EXPENSES_VS_PURCHASES_INSTRUCTION,
     agentType === 'gear' ? GEAR_PROJECT_SWITCH_INSTRUCTION : '',
+    agentType === 'gear' && directExecution ? GEAR_INDEPENDENT_TURN_INSTRUCTION : '',
     EXTERNAL_API_INTEGRATION_INSTRUCTION,
     renameInstruction,
   ].filter(Boolean).join('\n');

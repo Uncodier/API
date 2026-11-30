@@ -124,6 +124,68 @@ describe('trusted action lifecycle and CAS', () => {
     expect(database.snapshot().inFlight).toBe(false);
   });
 
+  it.each(['whatsapp_webhook', 'email_webhook'])('keeps %s turns independent through native effects and recovery', async prompt_source => {
+    Object.assign(database.action().details, { gear_independent_turn: true, prompt_source });
+    const gearExecution = { ...execution, agentType: 'gear', executionMode: 'direct' as const };
+    await recovery.initializeAssistantRecovery(scope, gearExecution);
+    await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
+    const secondScope = { ...scope, userMessageLogId: 'second-action' };
+    database.tables.instance_logs.push({ ...database.action(), id: secondScope.userMessageLogId,
+      created_at: '2026-10-01T00:00:00Z', details: { status: 'running', gear_independent_turn: true, prompt_source } });
+    await recovery.initializeAssistantRecovery(secondScope, gearExecution);
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    await recovery.markAssistantRecoveryInFlight(secondScope, [{ role: 'user', content: 'Check progress' }]);
+    const purchase = jest.fn(async () => ({ success: true, id: 'purchase-once' }));
+    await expect(recovery.runAssistantRecoveryTool(scope, 'purchases', { action: 'create' }, purchase))
+      .resolves.toEqual({ success: true, id: 'purchase-once' });
+    await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
+    const claim = await recovery.claimAssistantRecovery(scope);
+    await recovery.loadAssistantRecovery(scope, claim.resumeToken);
+    await recovery.assertAssistantRecoveryActive({ ...scope, generation: 1 });
+    await recovery.assertAssistantRecoveryActive(secondScope);
+    expect(purchase).toHaveBeenCalledTimes(1);
+    expect(database.tables.instance_logs[1].details.assistant_recovery).toMatchObject({ respawnCount: 0, inFlight: true });
+    await expect(recovery.runAssistantRecoveryTool(scope, 'purchases', {}, purchase)).rejects.toMatchObject({ code: 'conflict' });
+    expect(purchase).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['cancelled', 'stopped', 'completed', 'paused'])('independent Gear still honors %s without effects', async status => {
+    Object.assign(database.action().details, { gear_independent_turn: true, prompt_source: 'whatsapp_webhook' });
+    await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    database.action().details.status = status;
+    const effect = jest.fn(async () => ({}));
+    await expect(recovery.runAssistantRecoveryTool(scope, 'purchases', {}, effect)).rejects.toMatchObject({ code: 'inactive' });
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { gear_independent_turn: 'true' },
+    { prompt_source: 'whatsapp_webhook' },
+    { gear_independent_turn: false, prompt_source: 'assistant_workflow' },
+  ])('does not broaden legacy or unrelated hosts from partial metadata %j', async details => {
+    Object.assign(database.action().details, details);
+    await ready();
+    database.tables.instance_logs.push({ ...database.action(), id: 'newer', created_at: '2026-10-01T00:00:00Z' });
+    await expect(recovery.assertAssistantRecoveryActive(scope)).rejects.toMatchObject({ code: 'inactive' });
+  });
+
+  it('does not let a raw Gear marker bypass newest-only ownership on another host', async () => {
+    await ready();
+    database.action().details.gear_independent_turn = true;
+    database.tables.instance_logs.push({ ...database.action(), id: 'newer', created_at: '2026-10-01T00:00:00Z' });
+    await expect(recovery.assertAssistantRecoveryActive(scope)).rejects.toMatchObject({ code: 'inactive' });
+  });
+
+  it('admits the older Gear action after delayed startup without granting other hosts independence', async () => {
+    database.action().details.gear_independent_turn = true;
+    database.tables.instance_logs.push({ ...database.action(), id: 'newer', created_at: '2026-10-01T00:00:00Z' });
+    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toMatchObject({ code: 'inactive' });
+    await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    expect(database.snapshot()).toMatchObject({ execution: { agentType: 'gear', executionMode: 'direct' }, inFlight: true });
+  });
+
   it('does not discard a concurrent revision-aware update or retry over it', async () => {
     await ready();
     database.beforeUpdate = () => {

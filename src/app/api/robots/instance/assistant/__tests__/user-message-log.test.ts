@@ -90,6 +90,46 @@ describe('insertUserActionLog', () => {
 });
 
 describe('markRemoteInstanceError', () => {
+  it('keeps a verified independent Gear failure action-local and correlates its error', async () => {
+    const details = { gear_independent_turn: true, status: 'failed', assistant_recovery: {
+      execution: { agentType: 'gear', executionMode: 'direct' }, respawnCount: 0, revision: 'r1',
+    } };
+    const action = createChain({ data: { details }, error: null });
+    const logged = createChain({ error: null });
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(action).mockReturnValueOnce(action).mockReturnValueOnce(logged);
+    await markRemoteInstanceError({ instanceId: 'instance', siteId: 'site', userId: 'user',
+      userMessageLogId: 'own-action', expectedGeneration: 0, errorMessage: 'failed' });
+    expect(supabaseAdmin.from).not.toHaveBeenCalledWith('remote_instances');
+    for (const pair of [['instance_id', 'instance'], ['site_id', 'site'], ['user_id', 'user'],
+      ['trusted_user_action', true]]) expect(action.eq).toHaveBeenCalledWith(...pair);
+    expect(logged.insert).toHaveBeenCalledWith(expect.objectContaining({ details: expect.objectContaining({
+      user_message_log_id: 'own-action', source: 'assistant_retry_exhausted',
+    }) }));
+  });
+
+  it('does not bypass instance failure handling for a forged marker on a non-Gear snapshot', async () => {
+    const details = { gear_independent_turn: true, status: 'failed', assistant_recovery: {
+      execution: { agentType: 'assistant', executionMode: 'direct' }, respawnCount: 0,
+    } };
+    const action = createChain({ data: { details }, error: null });
+    const updated = createChain({ error: null });
+    const logged = createChain({ error: null });
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(action).mockReturnValueOnce(action)
+      .mockReturnValueOnce(updated).mockReturnValueOnce(logged);
+    await markRemoteInstanceError({ instanceId: 'instance', siteId: 'site', userId: 'user',
+      userMessageLogId: 'own-action', expectedGeneration: 0, errorMessage: 'failed' });
+    expect(updated.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
+  });
+
+  it('fails closed without a matching trusted action', async () => {
+    const action = createChain({ data: null, error: null });
+    (supabaseAdmin.from as jest.Mock).mockReturnValue(action);
+    await expect(markRemoteInstanceError({ instanceId: 'instance', siteId: 'site', userId: 'user',
+      userMessageLogId: 'foreign-action', expectedGeneration: 0, errorMessage: 'failed' })).rejects.toThrow('verify');
+    expect(action.update).not.toHaveBeenCalled();
+    expect(action.insert).not.toHaveBeenCalled();
+  });
+
   it('keeps technical paths out of public text and redacts diagnostic credentials', async () => {
     const credential = randomBytes(24).toString('hex');
     const update = createChain({ error: null });
@@ -191,12 +231,12 @@ describe('setUserMessageStatus', () => {
     const lookup = createChain({ data: { details }, error: null });
     const instance = createChain({ error: { message: 'temporary write failure' } });
     const logged = createChain({ error: null });
-    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(lookup).mockReturnValueOnce(instance).mockReturnValueOnce(logged);
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(lookup).mockReturnValueOnce(lookup).mockReturnValueOnce(instance).mockReturnValueOnce(logged);
     const params = { instanceId: 'instance', siteId: 'site', errorMessage: 'provider failed',
       userMessageLogId: 'user-log', expectedGeneration: 0 };
     await expect(markRemoteInstanceError(params)).rejects.toThrow('Failed to mark robot');
     const saved = createChain({ error: null });
-    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(lookup).mockReturnValueOnce(saved).mockReturnValueOnce(logged);
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(lookup).mockReturnValueOnce(lookup).mockReturnValueOnce(saved).mockReturnValueOnce(logged);
     await markRemoteInstanceError(params);
     expect(saved.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
     expect(lookup.update).not.toHaveBeenCalled();
@@ -243,7 +283,7 @@ describe('setUserMessageStatus', () => {
     const errorLog = createChain({ error: null });
     const userLog = createChain({ data: { details: { request_id: 'request-1', status: 'running' } }, error: null });
     const userUpdate = createChain({ error: null });
-    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(instance).mockReturnValueOnce(errorLog)
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(userLog).mockReturnValueOnce(instance).mockReturnValueOnce(errorLog)
       .mockReturnValueOnce(userLog).mockReturnValueOnce(userUpdate);
     await expect(markRemoteInstanceError({ instanceId: 'instance', siteId: 'site',
       errorMessage: 'failed', userMessageLogId: 'user-log' })).rejects.toThrow('Failed to mark robot');

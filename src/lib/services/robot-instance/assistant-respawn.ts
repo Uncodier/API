@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { claimAssistantRecovery, type AssistantRecoveryScope } from './assistant-recovery';
+import { claimAssistantRecovery, type AssistantRecoveryClaimOptions, type AssistantRecoveryScope } from './assistant-recovery';
 import type { AssistantSkillSelection } from '@/app/api/robots/instance/assistant/skill-selection';
 import { LOOKBACK_MS, MAX_RESPAWNS, SILENT_CONTINUE_PROMPT } from './assistant-respawn-policy';
 
@@ -52,7 +52,7 @@ export async function insertRespawnLog(instanceId: string, siteId: string, userI
 }
 
 export async function spawnSilentContinueWorkflow(
-  scope: AssistantRecoveryScope, options?: { allowStaleInFlight: boolean; conversationOnly?: boolean },
+  scope: AssistantRecoveryScope, options?: AssistantRecoveryClaimOptions,
 ): Promise<boolean> {
   // A stale turn resumes the agent with evidence, never by replaying a tool call.
   // Original scope, context binding and atomic ownership remain mandatory.
@@ -86,7 +86,14 @@ export async function spawnSilentContinueWorkflow(
       ...(execution.executionMode ? { executionMode: execution.executionMode } : {}) },
   ];
   try {
-    await start(runAssistantWorkflow, workflowArgs);
+    if (execution.agentType === 'gear') {
+      // A continuation must retain its channel delivery owner, not only the model
+      // context. The prior wrapper suppresses continuing/partial responses.
+      const { runGearContinuationWorkflow } = await import('@/app/api/agents/gear/continuation-workflow');
+      await start(runGearContinuationWorkflow, [workflowArgs, snapshot.respawnCount]);
+    } else {
+      await start(runAssistantWorkflow, workflowArgs);
+    }
     await insertRespawnLog(scope.instanceId, scope.siteId, scope.userId, {
       userMessageLogId: scope.userMessageLogId, instanceNodeId: execution.instanceNodeId,
       generation: snapshot.respawnCount,

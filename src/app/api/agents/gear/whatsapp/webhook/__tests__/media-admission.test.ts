@@ -1,7 +1,10 @@
+import { ingressFixture } from './ingress-fixture';
 import { describe, expect, it, jest } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
+import { isIndependentGearAction } from '@/lib/services/robot-instance/gear-action-policy';
+import { gearProviderActionId } from '../provider-action-id';
 
 type Row = Record<string, any>;
 type AsyncMock = (...args: any[]) => Promise<any>;
@@ -43,7 +46,8 @@ function database(rows: Row[] = []) {
       q.then = (resolve: any, reject: any) => Promise.resolve().then(() => {
         if (table !== 'instance_logs') return { data: staticRows[table], error: null };
         if (insert) {
-          const row = { ...insert, id: `action-${rows.length + 1}`, created_at: rows.length + 1 };
+          if (rows.some(row => row.id === insert!.id)) return { data: null, error: { code: '23505' } };
+          const row = { ...insert, id: insert.id ?? `action-${rows.length + 1}`, created_at: rows.length + 1 };
           rows.push(row);
           return { data: clone(single ? row : [row]), error: null };
         }
@@ -81,20 +85,20 @@ function deferred<T>() {
 
 describe('registered WhatsApp durable media admission', () => {
   it.each([
-    { contentType: 'image/png', supersededBeforeFirstGuard: false },
-    { contentType: 'audio/ogg', supersededBeforeFirstGuard: false },
-    { contentType: 'image/png', supersededBeforeFirstGuard: true },
-  ])('admits slow media before text without late restart: $contentType / early supersession=$supersededBeforeFirstGuard', async ({ contentType, supersededBeforeFirstGuard }) => {
+    { contentType: 'image/png', textBeforeMedia: false },
+    { contentType: 'audio/ogg', textBeforeMedia: false },
+    { contentType: 'image/png', textBeforeMedia: true },
+  ])('starts both independent turns with slow media: $contentType / text before media=$textBeforeMedia', async ({ contentType, textBeforeMedia }) => {
     const h = database();
     const helpers = actionHelpers(h.db);
     const entered = deferred<void>();
     const release = deferred<void>();
     const admitted = deferred<void>();
-    const initialGuard = deferred<void>();
+    const startMedia = deferred<void>();
     const mediaUrl = 'https://media.example.invalid/original';
     const finalUrl = 'https://assets.example.invalid/uploaded';
     const service = jest.fn<AsyncMock>().mockImplementation(async () => {
-      expect(h.rows).toHaveLength(supersededBeforeFirstGuard ? 2 : 1);
+      expect(h.rows).toHaveLength(textBeforeMedia ? 2 : 1);
       expect(h.rows[0].details.whatsapp_media.status).toBe('pending');
       expect(h.rows[0].message).not.toContain(mediaUrl);
       expect(h.rows[0].message).toContain('Do not guess or substitute');
@@ -109,6 +113,7 @@ describe('registered WhatsApp durable media admission', () => {
     const userLogs = loadRuntimeModule<typeof import('@/app/api/robots/instance/assistant/user-message-log')>(
       'src/app/api/robots/instance/assistant/user-message-log.ts', {
         '@/lib/database/supabase-client': { supabaseAdmin: h.db },
+        '@/lib/services/robot-instance/gear-action-policy': { isIndependentGearAction },
         '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE: 'Assistant unavailable' },
         '@/app/api/cron/shared/runtime-log-context': { redactRuntimeSecrets: () => '[redacted diagnostic]' },
       },
@@ -123,12 +128,18 @@ describe('registered WhatsApp durable media admission', () => {
       } });
     const reset = jest.fn<AsyncMock>().mockResolvedValue(undefined);
     const start = jest.fn<AsyncMock>().mockImplementation(async (_workflow, [input]) => {
-      // Snapshot used by later text is explicitly pending; no hidden wait or substitute asset.
-      expect(input.systemPrompt).toContain('"image-sid": pending');
-      expect(input.systemPrompt).toContain('Do not infer their contents or substitute another recent image/asset');
+      if (input.messageSid === 'text-sid') {
+        // Later text can start independently but must not guess pending media.
+        expect(input.systemPrompt).toContain('"image-sid": pending');
+        expect(input.systemPrompt).toContain('Do not infer their contents or substitute another recent image/asset');
+      } else {
+        expect(input.message).toContain(finalUrl);
+        expect(input.systemPrompt).not.toContain('"image-sid": pending');
+      }
       return { runId: 'run' };
     });
     const route = loadRuntimeModule<typeof import('../route')>('src/app/api/agents/gear/whatsapp/webhook/route.ts', {
+      './provider-action-id': { gearProviderActionId },
       '@/app/api/robots/instance/assistant/execution-routing': { admitAssistantRouting: async (siteId: string) => ({ payer: 'platform', siteId }) },
       'next/server': { NextResponse }, '@/lib/database/supabase-client': { supabaseAdmin: h.db },
       '@/lib/services/channels/agent-project-access': {
@@ -137,14 +148,14 @@ describe('registered WhatsApp durable media admission', () => {
       },
       'workflow/api': { start }, '../workflow': { runGearAgentWorkflow: jest.fn(), runUnregisteredGearAgentWorkflow: jest.fn() },
       '@/lib/services/requirement-cron-reset': { resetRequirementOnUserAction: reset },
-      '@/app/api/robots/instance/assistant/user-message-log': { ...userLogs, insertUserActionLog: async (params: any) => {
+      ...ingressFixture(h.db, async (params: any) => {
         const result = await userLogs.insertUserActionLog(params);
-        if (params.details.message_sid === 'image-sid' && supersededBeforeFirstGuard) {
+        if (params.details.message_sid === 'image-sid' && textBeforeMedia) {
           admitted.resolve();
-          await initialGuard.promise;
+          await startMedia.promise;
         }
         return result;
-      } },
+      }),
       '@/lib/utils/phone-normalizer': { normalizePhoneForStorage: (p: string) => p, normalizePhoneForSearch: (p: string) => [p] },
       '@/lib/services/ai/transcribeAudio': {},
       './twilio-webhook-auth': { authenticateGearWebhook, finishGearWebhookClaim: jest.fn<AsyncMock>().mockResolvedValue(undefined) },
@@ -156,13 +167,14 @@ describe('registered WhatsApp durable media admission', () => {
     });
     const request = () => new NextRequest('https://example.invalid/webhook', { method: 'POST' });
     const oldRequest = route.POST(request());
-    await (supersededBeforeFirstGuard ? admitted.promise : entered.promise);
+    await (textBeforeMedia ? admitted.promise : entered.promise);
     expect((await route.POST(request())).status).toBe(200);
-    if (supersededBeforeFirstGuard) {
-      initialGuard.resolve();
+    if (textBeforeMedia) {
+      startMedia.resolve();
       await entered.promise;
     }
     expect(h.rows.map(row => row.details.message_sid)).toEqual(['image-sid', 'text-sid']);
+    expect(h.rows.every(row => row.details.gear_independent_turn === true)).toBe(true);
     const oldCreatedAt = h.rows[0].created_at;
     release.resolve();
     expect((await oldRequest).status).toBe(200);
@@ -172,11 +184,36 @@ describe('registered WhatsApp durable media admission', () => {
     expect(h.rows[0].details.whatsapp_media.status).toBe('ready');
     expect(h.rows[0].message).toContain(finalUrl);
     if (contentType.startsWith('audio/')) expect(h.rows[0].message).toContain('Use the blue version');
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(start.mock.calls[0][1][0].userMessageLogId).toBe('action-2');
-    expect(reset.mock.calls).toEqual(supersededBeforeFirstGuard
-      ? [['instance', 'action-2']] : [['instance', 'action-1'], ['instance', 'action-2']]);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start.mock.calls[0][1][0].userMessageLogId).toBe(gearProviderActionId('whatsapp', 'text-sid'));
+    expect(start.mock.calls[1][1][0].userMessageLogId).toBe(gearProviderActionId('whatsapp', 'image-sid'));
+    expect(reset).not.toHaveBeenCalled();
     expect(service).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, false, 'true', true])('bypasses newest-only only with the durable boolean marker: %s', async marker => {
+    const h = database([actionRow({ gear_independent_turn: marker }), {
+      ...actionRow(), id: 'newer', created_at: 2, user_id: 'other-member',
+    }]);
+    expect(await actionHelpers(h.db).isCurrentWhatsAppAction(scope)).toBe(marker === true);
+  });
+
+  it.each(['cancelled', 'stopped', 'completed', 'failed', 'paused'])('does not start an independent %s action', async status => {
+    const h = database([actionRow({ gear_independent_turn: true, status })]);
+    expect(await actionHelpers(h.db).isCurrentWhatsAppAction(scope)).toBe(false);
+  });
+
+  it('does not restart an independent action already owned by recovery', async () => {
+    const h = database([actionRow({ gear_independent_turn: true, assistant_recovery: { revision: 'existing' } })]);
+    expect(await actionHelpers(h.db).isCurrentWhatsAppAction(scope)).toBe(false);
+  });
+
+  it.each(['id', 'site_id', 'instance_id', 'user_id', 'trusted_user_action', 'log_type', 'message_sid'])('keeps exact independent admission identity: %s', async key => {
+    const row = actionRow({ gear_independent_turn: true });
+    if (key === 'message_sid') row.details.message_sid = 'foreign';
+    else (row as Row)[key] = key === 'trusted_user_action' ? false : 'foreign';
+    const h = database([row]);
+    expect(await actionHelpers(h.db).isCurrentWhatsAppAction(scope)).toBe(false);
   });
 
   it('CAS retries without dropping concurrent cancellation/requirement tags', async () => {

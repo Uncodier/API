@@ -12,6 +12,16 @@ export function pendingWhatsAppMessage(message: string, media: TwilioMediaDownlo
   return message + '\n[WhatsApp media pending: contents are not available yet. Do not guess or substitute another image/asset.]';
 }
 
+/** No upload checkpoint: preserve attachment identity without repeating provider effects. */
+export function unavailableWhatsAppMedia(message: string, media: TwilioMediaDownload[], messageSid: string) {
+  const items = media.map((item, index) => {
+    message = message.split(item.url).join(`[media unavailable: ${messageSid}, attachment ${index + 1}]`);
+    return { index, contentType: item.contentType, status: 'failed' as const };
+  });
+  return { message: message + '\n[WhatsApp media preparation unconfirmed. Do not infer the contents, substitute another asset, or perform dependent actions.]',
+    media: { status: 'failed' as const, items } };
+}
+
 /** Only called after the registered message has been durably admitted. */
 export async function prepareRegisteredWhatsAppMedia(params: {
   instanceId: string; siteId: string; userId: string; messageSid: string;
