@@ -2,7 +2,23 @@
 
 ## Contract
 
-### Gear: regional voice selection (`generate_audio`)
+### Gear: multilingual speech per message (`generate_audio`)
+
+Gear chooses the spoken text from the user's explicit request, then the current
+conversation/transcript, lead preference and site language. It preserves regional
+wording and script, and selects the requested or previously established voice
+profile. The language tag describes the **text**, not a provider region or a
+verified native accent. A change of language never selects another account.
+WhatsApp uses MP3; email does not force that format.
+
+Gear does not require `AZURE_SPEECH_REGION` or `AZURE_SPEECH_KEY` and does not
+query the regional voice catalog. It uses the existing multilingual Azure OpenAI
+TTS deployment (`AZURE_TTS_ENDPOINT` / `AZURE_TTS_API_KEY`) for platform speech,
+or the already-pinned customer speech route. `metadata.native_accent_verified`
+is false. An unavailable platform speech configuration fails before billing or
+synthesis, without claiming an unknown provider outcome or automatically retrying.
+
+### Native regional voices for other callers
 
 Set `AZURE_SPEECH_REGION` and `AZURE_SPEECH_KEY` for the same Speech-enabled
 Azure resource on the tool and audio API hosts. This is **not** the Azure OpenAI
@@ -10,7 +26,7 @@ TTS key. Deploy both hosts together. The resource region (e.g. `eastus`) selects
 the Azure endpoint, **not** the accent. `language` selects the spoken locale.
 Pass a BCP-47 tag such as `pt-PT`, `pt-BR`, `fr-CA` or `iu-Cans-CA`; don't
 strip the region or script. A short voice name such as `nova` or `onyx` is a
-profile preference within that locale. Gear consults the resource's voice
+profile preference within that locale. The native adapter consults the resource's voice
 catalog; it does not maintain a fixed list of countries. Send each continuous
 turn in one call, with text already written in the requested language.
 
@@ -18,7 +34,7 @@ Regional synthesis supports MP3, WAV, PCM and Opus. A requested region or script
 must be satisfied: a missing voice, unsupported format, explicit OpenAI deployment,
 missing regional configuration or incompatible pinned customer route does not
 silently fall back to another accent or account. With a base language alone
-and the regional service configured, Gear selects a catalog locale for that
+and the regional service configured, the native adapter selects a catalog locale for that
 language (`es` retains the Mexican default). With `auto`/omitted language,
 or a base language on the legacy multilingual route, pronunciation follows the
 text and no regional accent is guaranteed. Inspect the tool result's

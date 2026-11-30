@@ -71,6 +71,15 @@ function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin: true,
 }
 
 describe('assistant private execution context wiring', () => {
+  it.each([
+    ['gear', '+15555550100', true, true], ['gear', 'member@example.test', true, false],
+    [undefined, undefined, false, false],
+  ] as const)('selects the speech policy at the host for %s / %s', (agent, address, multilingualText, forceWhatsAppCompatible) => {
+    const generateAudioTool = jest.fn(() => ({ name: 'generate_audio' }));
+    catalog(undefined, { '@/app/api/agents/tools/generateAudio/assistantProtocol': { generateAudioTool } })
+      .getAssistantToolDefinitions(siteId, undefined, instanceId, [], agent, address);
+    expect(generateAudioTool).toHaveBeenCalledWith(siteId, instanceId, { multilingualText, forceWhatsAppCompatible });
+  });
   it('routes native scheduling create with the host action and bound site', async () => {
     const userId = randomUUID();
     const source = { siteId, userId, instanceId, actionId: randomUUID() };

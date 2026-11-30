@@ -108,6 +108,34 @@ describe('generate audio tool with direct Azure speech (offline)', () => {
       .toEqual({ text: 'Hola', provider: 'azure', voice: 'nova', format: 'mp3', model: 'speech-deployment' });
   });
 
+  it.each([
+    ['pt-BR', 'Seu ônibus chegou.', false], ['fr-CA', 'Le dépanneur est ouvert.', true],
+    ['zh-Hant-TW', '公車來了。', false], ['auto', 'Guten Morgen.', true],
+  ])('uses multilingual text for Gear %s without a regional voice lookup', async (language, text, regionalConfigured) => {
+    if (regionalConfigured) {
+      process.env.AZURE_SPEECH_REGION = 'eastus';
+      process.env.AZURE_SPEECH_KEY = randomBytes(32).toString('hex');
+    }
+    const tool = generateAudioTool('site-test', undefined, { multilingualText: true, forceWhatsAppCompatible: true });
+    const result = await tool.execute({ text: String(text), language: String(language), voice: 'nova', format: 'wav' });
+    expect(result).toMatchObject({ success: true, metadata: { requested_language: language, language,
+      voice: 'nova', native_accent_verified: false, pronunciation_mode: 'multilingual_text' } });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const [url, request] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(url).toBe('https://api.example.invalid/api/ai/audio');
+    expect(JSON.parse(request.body)).toEqual({ text, voice: 'nova', provider: 'azure', format: 'mp3', model: 'tts-hd' });
+    expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['invalid locale', 'missing TTS config'])('reports %s as a confirmed pre-dispatch failure for Gear', async scenario => {
+    if (scenario === 'missing TTS config') delete process.env.AZURE_TTS_API_KEY;
+    const result = await generateAudioTool('site-test', undefined, { multilingualText: true })
+      .execute({ text: 'Hola', language: scenario === 'invalid locale' ? 'es--MX' : 'es-MX' });
+    expect(result).toMatchObject({ success: false, executed: false, effectStarted: false, code: 'SPEECH_PREFLIGHT_FAILED' });
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  });
+
   it('forwards configured Azure deployment and voice defaults without exposing resource credentials', async () => {
     process.env.AZURE_TTS_DEPLOYMENT = 'configured-speech';
     process.env.AZURE_TTS_VOICE = 'shimmer';

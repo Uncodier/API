@@ -14,7 +14,7 @@ import type { TwilioMediaDownload } from '@/lib/services/twilio/TwilioMediaTaskS
 import { fetchAudioBuffer, transcribeAudioBuffer } from '@/lib/services/ai/transcribeAudio';
 import { resolveWhatsAppReplyContext } from './reply-context';
 import { finalizeWhatsAppAction, isCurrentWhatsAppAction, unresolvedWhatsAppMediaContext } from './inbound-action';
-import { pendingWhatsAppMedia, pendingWhatsAppMessage, prepareRegisteredWhatsAppMedia, unavailableWhatsAppMedia } from './inbound-media';
+import { admittedWhatsAppMessage, pendingWhatsAppMedia, prepareRegisteredWhatsAppMedia, unavailableWhatsAppMedia } from './inbound-media';
 import {
   authenticateGearWebhook,
   finishGearWebhookClaim,
@@ -248,7 +248,7 @@ export async function POST(request: NextRequest) {
       instanceId,
       siteId,
       userId,
-      message: mediaState ? pendingWhatsAppMessage(messageContent, mediaDownloads, messageSid) : messageContent,
+      message: mediaState ? admittedWhatsAppMessage(messageContent, mediaDownloads, messageSid) : messageContent,
       details: {
         prompt_source: 'whatsapp_webhook',
         gear_independent_turn: true,
@@ -274,7 +274,7 @@ export async function POST(request: NextRequest) {
     }
     const replyContext = await resolveWhatsAppReplyContext(instanceId, siteId, userId, quotedSid);
     if (replyContext) messageContent += `\n\n${replyContext}`;
-    if (!await finalizeWhatsAppAction(scope, messageContent, mediaState)) {
+    if (!await finalizeWhatsAppAction(scope, mediaState)) {
       await receipt.completeWithoutStart();
       await finishGearWebhookClaim(webhookClaim, 'completed');
       return NextResponse.json({ success: true, superseded: true }, { status: 200 });

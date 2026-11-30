@@ -55,6 +55,25 @@ tool is denied. This repair does not enable connectors or broaden their grants.
 
 ## Recovery and delivery
 
+### WhatsApp attachments and immutable mention text
+
+Admission saves the caption with stable attachment markers, not a provider URL
+or a permanent claim that an attachment is pending. After upload/transcription,
+the webhook updates only the scoped action's media metadata. It passes the
+prepared message, including the current voice transcription or quoted context,
+to the workflow under the same action ID. It never rewrites the mention-bound
+`instance_logs.message`, even with the service role. Existing receipt ownership,
+cancellation checks and conditional metadata writes still apply.
+
+New media metadata references the exact uploaded asset per attachment index.
+A later quote resolves the original message and validates its assets under the
+same user, site, instance and WhatsApp message. Voice quotes carry a bounded
+transcript excerpt as reference data, not a new instruction. Missing or
+unverifiable media is not replaced with the most recent image. This application
+repair requires no new migration and does not replay previously failed messages.
+
+### Continuation delivery
+
 Gear continuation uses a channel-aware workflow with the claimed original
 arguments and generation. An original wrapper returning `continuing` sends no
 partial answer; the terminal continuation owns delivery. Send guards check the

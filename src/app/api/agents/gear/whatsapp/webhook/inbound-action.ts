@@ -9,12 +9,16 @@ export interface InboundActionScope {
 }
 
 export interface WhatsAppMediaState {
+  reference_version?: 1;
   status: 'pending' | 'ready' | 'partial' | 'failed';
   items: Array<{
     index: number;
     contentType?: string;
     status: 'pending' | 'ready' | 'failed';
     transcription?: 'ready' | 'failed';
+    asset_id?: string;
+    transcript?: string;
+    transcript_truncated?: true;
   }>;
 }
 
@@ -51,7 +55,7 @@ export async function isCurrentWhatsAppAction(scope: InboundActionScope): Promis
  * Once recovery has frozen the turn, fail closed rather than rewrite its input.
  */
 export async function finalizeWhatsAppAction(
-  scope: InboundActionScope, message: string, media?: WhatsAppMediaState,
+  scope: InboundActionScope, media?: WhatsAppMediaState,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { data, error } = await scopedAction(scope).maybeSingle();
@@ -59,10 +63,13 @@ export async function finalizeWhatsAppAction(
     if (!data || !data.details || typeof data.details !== 'object' || Array.isArray(data.details)) return false;
     const details = data.details;
     if (Object.hasOwn(details, 'assistant_recovery')) return false;
+    if (!media) return true; // A text-only reply may have quote context but no attachment state to persist.
     const observed = JSON.stringify(details);
     if (observed.length > 16_000) throw new Error('Gear action details exceed finalization budget');
     const { data: saved, error: saveError } = await supabaseAdmin.from('instance_logs')
-      .update({ message, details: { ...details, ...(media ? { whatsapp_media: media } : {}) } })
+      // The mention ACL binds the original message to its author, even for service-role writes.
+      // The enriched prompt belongs to the workflow input, not this immutable column.
+      .update({ details: { ...details, whatsapp_media: media } })
       .eq('id', scope.userMessageLogId).eq('instance_id', scope.instanceId)
       .eq('site_id', scope.siteId).eq('user_id', scope.userId)
       .eq('log_type', 'user_action').eq('trusted_user_action', true)

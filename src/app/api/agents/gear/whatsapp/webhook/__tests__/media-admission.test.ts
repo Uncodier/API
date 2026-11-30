@@ -101,10 +101,10 @@ describe('registered WhatsApp durable media admission', () => {
       expect(h.rows).toHaveLength(textBeforeMedia ? 2 : 1);
       expect(h.rows[0].details.whatsapp_media.status).toBe('pending');
       expect(h.rows[0].message).not.toContain(mediaUrl);
-      expect(h.rows[0].message).toContain('Do not guess or substitute');
+      expect(h.rows[0].message).toContain('[WhatsApp attachment 1, message image-sid]');
       entered.resolve();
       await release.promise;
-      return { success: true, files: [{ originalUrl: mediaUrl, url: finalUrl,
+      return { success: true, files: [{ originalUrl: mediaUrl, url: finalUrl, assetId: 'this-file',
         ...(contentType.startsWith('audio/') ? { transcription: 'Use the blue version' } : {}) }] };
     });
     const media = loadRuntimeModule<typeof import('../inbound-media')>('src/app/api/agents/gear/whatsapp/webhook/inbound-media.ts', {
@@ -134,6 +134,7 @@ describe('registered WhatsApp durable media admission', () => {
         expect(input.systemPrompt).toContain('Do not infer their contents or substitute another recent image/asset');
       } else {
         expect(input.message).toContain(finalUrl);
+        if (contentType.startsWith('audio/')) expect(input.message).toContain('Use the blue version');
         expect(input.systemPrompt).not.toContain('"image-sid": pending');
       }
       return { runId: 'run' };
@@ -176,14 +177,16 @@ describe('registered WhatsApp durable media admission', () => {
     expect(h.rows.map(row => row.details.message_sid)).toEqual(['image-sid', 'text-sid']);
     expect(h.rows.every(row => row.details.gear_independent_turn === true)).toBe(true);
     const oldCreatedAt = h.rows[0].created_at;
+    const admittedText = h.rows[0].message;
     release.resolve();
     expect((await oldRequest).status).toBe(200);
     expect(h.rows).toHaveLength(2);
     expect(h.rows[0].created_at).toBe(oldCreatedAt);
     expect(h.rows[0].details.status).toBe('running');
     expect(h.rows[0].details.whatsapp_media.status).toBe('ready');
-    expect(h.rows[0].message).toContain(finalUrl);
-    if (contentType.startsWith('audio/')) expect(h.rows[0].message).toContain('Use the blue version');
+    expect(h.rows[0].message).toBe(admittedText);
+    expect(h.rows[0].details.whatsapp_media).toMatchObject({ reference_version: 1, items: [{ index: 0, asset_id: 'this-file' }] });
+    if (contentType.startsWith('audio/')) expect(h.rows[0].details.whatsapp_media.items[0].transcript).toBe('Use the blue version');
     expect(start).toHaveBeenCalledTimes(2);
     expect(start.mock.calls[0][1][0].userMessageLogId).toBe(gearProviderActionId('whatsapp', 'text-sid'));
     expect(start.mock.calls[1][1][0].userMessageLogId).toBe(gearProviderActionId('whatsapp', 'image-sid'));
@@ -219,7 +222,7 @@ describe('registered WhatsApp durable media admission', () => {
   it('CAS retries without dropping concurrent cancellation/requirement tags', async () => {
     const h = database([actionRow()]);
     h.beforeUpdate(() => { Object.assign(h.rows[0].details, { status: 'stopped', requirement_id: 'requirement' }); });
-    expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope, 'ready', { status: 'ready', items: [] })).toBe(true);
+    expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope, { status: 'ready', items: [] })).toBe(true);
     expect(h.rows[0].details).toEqual(expect.objectContaining({ status: 'stopped', requirement_id: 'requirement' }));
     expect(h.writes).toHaveLength(1);
     expect(h.filters).toEqual(expect.arrayContaining([
@@ -232,7 +235,7 @@ describe('registered WhatsApp durable media admission', () => {
     const h = database([actionRow()]);
     const recovery = { revision: 'new-revision', respawnCount: 1, lease_token: randomBytes(16).toString('hex') };
     h.beforeUpdate(() => { h.rows[0].details.assistant_recovery = recovery; });
-    expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope, 'ready')).toBe(false);
+    expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope, { status: 'ready', items: [] })).toBe(false);
     expect(h.rows[0].details.assistant_recovery).toEqual(recovery);
     expect(h.rows[0].message).toBe('pending');
     expect(h.writes).toHaveLength(0);
@@ -242,7 +245,7 @@ describe('registered WhatsApp durable media admission', () => {
     const row: Row = actionRow();
     row[key] = key === 'trusted_user_action' ? false : 'foreign';
     const h = database([row]);
-    expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope, 'ready')).toBe(false);
+    expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope)).toBe(false);
     expect(h.writes).toHaveLength(0);
   });
 
@@ -275,7 +278,7 @@ describe('registered media availability evidence', () => {
     const h = prepare(async () => ({ success: true, files: [{ originalUrl: 'https://media.example.invalid/second',
       url: 'https://assets.example.invalid/second' }] }));
     const result = await h.helper.prepareRegisteredWhatsAppMedia(h.params);
-    expect(result.media).toEqual({ status: 'partial', items: [
+    expect(result.media).toEqual({ reference_version: 1, status: 'partial', items: [
       { index: 0, contentType: 'image/png', status: 'failed' },
       { index: 1, contentType: 'audio/ogg', status: 'ready', transcription: 'failed' },
     ] });
@@ -285,6 +288,16 @@ describe('registered media availability evidence', () => {
     expect(result.message).not.toContain(h.first);
     expect(result.message).not.toContain(h.second);
     expect(result.message).not.toContain('media ready');
+  });
+
+  it('keeps a bounded quote excerpt without cutting a surrogate pair or truncating the live voice instruction', async () => {
+    const prefix = 'a'.repeat(511);
+    const transcription = `${prefix}🎵 finish`;
+    const h = prepare(async () => ({ success: true, files: [{ originalUrl: 'https://media.example.invalid/second',
+      url: 'https://assets.example.invalid/second', assetId: 'voice-asset', transcription }] }));
+    const result = await h.helper.prepareRegisteredWhatsAppMedia(h.params);
+    expect(result.media.items[1]).toMatchObject({ asset_id: 'voice-asset', transcript: prefix, transcript_truncated: true });
+    expect(result.message).toContain(transcription);
   });
 
   it.each(['missing_credentials', 'exception', 'empty_success'])('persists failure without inaccessible URLs or success claims: %s', async mode => {

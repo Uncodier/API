@@ -1,6 +1,6 @@
 import { CreditService } from '@/lib/services/billing/CreditService';
-import { prepareSpeechOptions, ttsMimeType, TTSProvider, TTSAudioFormat } from '@/lib/services/ai/tts-service';
-import { TTS_VOICES } from '@/lib/services/ai/speech-options';
+import { prepareSpeechOptions, ttsMimeType, TTSProvider, TTSAudioFormat, TTSServiceError } from '@/lib/services/ai/tts-service';
+import { normalizeSpeechLanguage, TTS_VOICES } from '@/lib/services/ai/speech-options';
 import { getExecutionRouting, getCustomerOperationKey, requiresPlatformInferenceCredits } from '@/lib/services/ai/customer-routing';
 import { executionRoutingHeaders } from '@/lib/services/ai/customer-routing-http';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,6 +20,8 @@ export interface GenerateAudioToolParams {
 
 interface GenerateAudioToolOptions {
   forceWhatsAppCompatible?: boolean;
+  /** Host policy, not a model-selectable provider or account override. */
+  multilingualText?: boolean;
 }
 
 /**
@@ -53,12 +55,12 @@ export function generateAudioTool(
           type: 'string',
           enum: ['auto', ...TTS_VOICES],
           default: 'auto',
-          description: 'Select a voice profile (mapped to an available local voice for regional Azure speech): alloy, echo, fable, onyx, nova or shimmer. Honor an explicit user choice; otherwise keep the previous conversation voice when known. Auto or omission uses the configured voice. Do not change voices simply because the language changes.'
+          description: 'Select a voice profile: alloy, echo, fable, onyx, nova or shimmer. Honor an explicit user choice; otherwise keep the previous conversation voice when known. Auto or omission uses the configured voice. Do not change voices simply because the language changes.'
         },
         language: {
           type: 'string',
           default: 'auto',
-          description: customerSpeech ? 'Use a base language for text guidance. The pinned customer model cannot enforce a regional voice. Write the intended spoken text BEFORE calling the tool.' : 'Spoken language tag, e.g. fr, fr-CA, sr-Latn-RS or zh-CN-liaoning. Pass a specific locale only when supported by the request or context. Honor the user selection or infer it from the request/context for auto. Write or translate the text into this language BEFORE calling the tool; synthesis itself does not translate text.'
+          description: options.multilingualText ? 'Choose the language for this message from the request and conversation. Preserve regional vocabulary and script in the spoken text BEFORE synthesis. The locale describes the text, not a synthesis region. Do not promise a verified native accent.' : customerSpeech ? 'Use a base language for text guidance. The pinned customer model cannot enforce a regional voice. Write the intended spoken text BEFORE calling the tool.' : 'Spoken language tag, e.g. fr, fr-CA, sr-Latn-RS or zh-CN-liaoning. Pass a specific locale only when supported by the request or context. Honor the user selection or infer it from the request/context for auto. Write or translate the text into this language BEFORE calling the tool; synthesis itself does not translate text.'
         },
         format: {
           type: 'string',
@@ -78,14 +80,28 @@ export function generateAudioTool(
           return { success: false, error: 'text is required and must be a string', provider: 'none' };
         }
         // WhatsApp constrains the container, not the provider/account or model.
-        const speechOptions = await prepareSpeechOptions({
-          text: args.text,
-          provider: args.provider,
-          voice: args.voice,
-          language: args.language,
-          format: options.forceWhatsAppCompatible ? 'mp3' : args.format,
-          model: args.model,
-        });
+        let textLanguage: string | undefined;
+        let speechOptions: Awaited<ReturnType<typeof prepareSpeechOptions>>;
+        try {
+          // Gear resolves the text locale per turn. Passing that tag as a native
+          // voice requirement would switch both tool and API to Azure Speech.
+          if (options.multilingualText) textLanguage = normalizeSpeechLanguage(args.language);
+          speechOptions = await prepareSpeechOptions({
+            text: args.text,
+            provider: args.provider,
+            voice: args.voice,
+            language: options.multilingualText ? undefined : args.language,
+            format: options.forceWhatsAppCompatible ? 'mp3' : args.format,
+            model: args.model,
+          });
+        } catch (error) {
+          if (!options.multilingualText || !(error instanceof TTSServiceError)) throw error;
+          // Only preflight: do not label failures after billing/dispatch as safe to retry.
+          return { success: false, code: 'SPEECH_PREFLIGHT_FAILED', executed: false,
+            effectStarted: false, automatic_retry: false,
+            error: error.status === 400 ? 'Invalid speech options; audio generation did not start.'
+              : 'The configured speech resource is unavailable; audio generation did not start.' };
+        }
         const { provider, format } = speechOptions;
         
         console.log(`[GenerateAudioTool] 🎙️ Executing audio generation`);
@@ -104,9 +120,9 @@ export function generateAudioTool(
         console.log(`[GenerateAudioTool] 🏢 Site ID: ${site_id}`);
         console.log(`[GenerateAudioTool] 🤖 Provider: ${provider}`);
         console.log('[GenerateAudioTool] Speech selection', {
-          language: speechOptions.language ?? 'auto',
+          language: textLanguage ?? speechOptions.language ?? 'auto',
           requested_language: args.language ?? 'auto',
-          language_source: speechOptions.language ? 'tool_argument' : 'text_autodetection',
+          language_source: (textLanguage || speechOptions.language) ? 'tool_argument' : 'text_autodetection',
           voice: speechOptions.voice,
           model: speechOptions.deployment,
         });
@@ -226,9 +242,10 @@ export function generateAudioTool(
           metadata: {
             format: fileExt,
             voice: response.headers.get('X-TTS-Voice') ?? speechOptions.voice,
-            language: response.headers.get('X-TTS-Text-Language') ?? speechOptions.language ?? 'auto',
+            language: textLanguage ?? response.headers.get('X-TTS-Text-Language') ?? speechOptions.language ?? 'auto',
             requested_language: args.language ?? 'auto',
-            language_source: speechOptions.language ? 'tool_argument' : 'text_autodetection',
+            language_source: (textLanguage || speechOptions.language) ? 'tool_argument' : 'text_autodetection',
+            ...(options.multilingualText && { pronunciation_mode: 'multilingual_text', native_accent_verified: false }),
             model: response.headers.get('X-TTS-Model') ?? speechOptions.deployment,
             generated_at: new Date().toISOString()
           },

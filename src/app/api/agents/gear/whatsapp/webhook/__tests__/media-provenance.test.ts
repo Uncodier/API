@@ -38,6 +38,6 @@ it('stores the inbound message/media identity and returns exact provenance on pa
   expect(records[0]).toMatchObject({ instance_id: 'instance', site_id: 'site', user_id: 'user',
     metadata: { message_sid: 'inbound-message', media_index: 1, original_url: 'https://example.invalid/success' } });
   expect('files' in result && result.files?.[0]).toMatchObject({
-    originalUrl: 'https://example.invalid/success', url: 'https://example.invalid/uploaded.png',
+    assetId: 'asset-upload', originalUrl: 'https://example.invalid/success', url: 'https://example.invalid/uploaded.png',
   });
 });

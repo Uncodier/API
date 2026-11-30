@@ -146,6 +146,7 @@ export async function handleTwilioMediaAndCreateTask(params: {
     url: string;
     originalUrl?: string;
     transcription?: string;
+    assetId?: string;
   }> = [];
 
   // Almacenar también como assets para la instancia
@@ -263,6 +264,7 @@ export async function handleTwilioMediaAndCreateTask(params: {
       if (!assetErr && insertedAsset) {
         log(`Asset created for instance ${instanceId}: ${insertedAsset.id}`);
         uploadedAssets.push(insertedAsset.id);
+        if (isGear) uploadedFiles[uploadedFiles.length - 1].assetId = insertedAsset.id;
       } else {
         warn(`Failed to create asset record:`, assetErr);
       }

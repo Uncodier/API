@@ -74,7 +74,7 @@ function setup() {
         finalizeWhatsAppAction, isCurrentWhatsAppAction,
         unresolvedWhatsAppMediaContext: jest.fn<AsyncMock>().mockResolvedValue(''),
       },
-      './inbound-media': { pendingWhatsAppMessage: () => 'pending image', pendingWhatsAppMedia: () => ({ status: 'pending' }),
+      './inbound-media': { admittedWhatsAppMessage: () => 'image attachment', pendingWhatsAppMedia: () => ({ status: 'pending' }),
         prepareRegisteredWhatsAppMedia: prepare, unavailableWhatsAppMedia: (message: string, media: any[], sid: string) =>
           loadRuntimeModule<typeof import('../inbound-media')>('src/app/api/agents/gear/whatsapp/webhook/inbound-media.ts', {
             '@/lib/services/twilio/TwilioMediaTaskService': {},
@@ -232,7 +232,7 @@ describe('Gear WhatsApp trusted user-action handoff', () => {
       details: expect.objectContaining({ message_sid: 'message-1', quoted_message_sid: 'image-message' }),
     }));
     expect(h.finalizeWhatsAppAction).toHaveBeenCalledWith(expect.objectContaining({ userMessageLogId: h.actionId }),
-      `Edit this image\n\n${context}`, undefined);
+      undefined);
     expect(h.start).toHaveBeenCalledWith(h.runGearAgentWorkflow, [expect.objectContaining({
       message: `Edit this image\n\n${context}`, userMessageLogId: h.actionId,
     })]);

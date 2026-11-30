@@ -21,7 +21,7 @@ beforeEach(()=>{
   jest.mocked(supabaseAdmin.rpc).mockImplementation((async(name:string,args:any)=>({data:name==='openrouter_customer_dispatch'?{claimed:true,event_id:args.p_intent.event_id}:null,error:null})) as never);
 });
 afterEach(()=>{process.env=original;jest.restoreAllMocks();});
-test('real tool request satisfies real route idempotency and spends only the customer key',async()=>{
+test.each([false, true])('real tool request satisfies route idempotency and spends only the customer key (Gear: %s)',async gear=>{
   let internalHeaders:Headers|undefined;
   const mp3=Buffer.alloc(417);mp3.set([0xff,0xfb,0x90,0x00]);
   const fetcher=jest.spyOn(globalThis,'fetch').mockImplementation(async(url,init)=>{
@@ -33,8 +33,9 @@ test('real tool request satisfies real route idempotency and spends only the cus
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${key}`);
     return new Response(mp3,{headers:{'content-type':'audio/mpeg','x-generation-id':'generation-test'}});
   });
-  const result=await withExecutionRouting(routing,siteId,()=>withCustomerOperation('long-host-operation-'.repeat(12),()=>generateAudioTool(siteId).execute({text:'Hello'})));
+  const result=await withExecutionRouting(routing,siteId,()=>withCustomerOperation('long-host-operation-'.repeat(12),()=>generateAudioTool(siteId, undefined, { multilingualText: gear }).execute(gear ? {text:'Bonjour',language:'fr-CA'} : {text:'Hello'})));
   expect(result).toMatchObject({success:true,provider:'openrouter'});
+  if (gear) expect(result).toMatchObject({metadata:{language:'fr-CA',native_accent_verified:false}});
   expect(fetcher).toHaveBeenCalledTimes(2);
   const id=internalHeaders!.get('Idempotency-Key');expect(id).toMatch(/^speech:[a-f0-9]{64}$/);
   const ticket=JSON.parse(Buffer.from(internalHeaders!.get('x-host-inference-routing')!.split('.')[0],'base64url').toString());

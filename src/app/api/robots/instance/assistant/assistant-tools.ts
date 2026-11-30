@@ -132,6 +132,7 @@ export const getAssistantToolDefinitions = (
     generateImageTool(siteId, instanceId),
     generateVideoTool(siteId, instanceId),
     generateAudioTool(siteId, instanceId, {
+      multilingualText: agentType === 'gear',
       forceWhatsAppCompatible: agentType === 'gear' && !userPhone?.includes('@'),
     }),
   ].filter((mediaTool) => {
