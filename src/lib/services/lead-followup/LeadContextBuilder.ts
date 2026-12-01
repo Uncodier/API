@@ -98,7 +98,7 @@ export class LeadContextBuilder {
            `- Consider using QUALIFY_LEAD tool to update status to "contacted" or "qualified" based on engagement level\n\n` +
            `❄️ IF THE LEAD HAS NOT RESPONDED (Unengaged/Cold Lead):\n` +
            `- Review what messages were already sent to avoid repetition\n` +
-           `- Try a completely different angle, value proposition, or approach\n` +
+           `- Change how you demonstrate the value (proof, use case, or question), not the business outcome you prioritize. Switch outcomes only when the impact ranking supports a better opportunity; silence alone is not evidence of a different pain.\n` +
            `- Consider switching to a different channel if available\n` +
            `- Keep the message brief, high-value, and non-pushy\n` +
            `- Include a clear, low-friction call-to-action\n` +
@@ -128,7 +128,7 @@ export class LeadContextBuilder {
   static getCopywritingGuidelines(): string {
     return `\n\n=== COPYWRITING GUIDELINES ===\n` +
            `🚨 CRITICAL - EXPLICIT COPY & SEQUENCE ADHERENCE 🚨\n` +
-           `When explicit copies, message templates, or predefined message sequences are provided in the context, you MUST adhere to them as closely as possible. Do NOT deviate, paraphrase freely, or replace them with your own wording unless strictly necessary for lead-specific personalization (e.g., name, company). Preserve the original structure, tone, and key messaging.\n\n` +
+           `When explicit copy, templates, or sequences match the audience, sequence stage, and selected business outcome, adhere to them as closely as possible. Preserve the original structure, tone, and key messaging. Do not use an inapplicable template merely because it was provided.\n\n` +
            `🎯 IMPORTANT: If there are approved copywritings available for this lead or campaign, respect them as much as possible.\n` +
            `- Only personalize approved copywritings with lead-specific information to increase conversion\n` +
            `- Maintain the core message, tone, and structure of approved content\n` +

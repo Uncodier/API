@@ -31,8 +31,8 @@ async function getSiteCopiesSection(siteId: string): Promise<string> {
       });
     });
 
-    let section = `\n\n--- SITE APPROVED COPIES (MANDATORY ADHERENCE) ---\n`;
-    section += `These are the site's approved copywriting templates. You MUST adhere to them strictly. Use them as foundation—only personalize with lead data (name, company, etc.). Preserve structure, tone, and key messaging.\n\n`;
+    let section = `\n\n--- SITE APPROVED COPIES ---\n`;
+    section += `Use approved copy only when it matches the audience, sequence stage, and selected business outcome. Preserve the structure, tone, and key messaging of applicable copy. If none applies, write original copy grounded in the sending site's offer.\n\n`;
 
     Object.entries(organized).forEach(([copyType, items]) => {
       const formattedType = copyType.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
@@ -247,11 +247,11 @@ export async function executeCopywriterRefinement(
       copywriterContext += `7. Write final content ready to send without additional editing\n`;
       copywriterContext += `8. SIGNATURE RULES: ALL CHANNELS already include automatic signatures/identifications, so DO NOT add any signature or sign-off. NEVER sign as the agent or AI - emails are sent from real company employees\n`;
       copywriterContext += `9. INTRODUCTION RULES: When introducing yourself or the company, always speak about the COMPANY, its RESULTS, ACHIEVEMENTS, or SERVICES - never about yourself as a person\n`;
-      copywriterContext += `10. Focus on company value proposition, case studies, testimonials, or business outcomes rather than personal introductions\n`;
+      copywriterContext += `10. Lead with the highest-impact business outcome selected in the sales strategy. Use only value propositions and proof supported by the sending site's offer. If prospect evidence is missing, frame that site's highest-impact relevant outcome as an opportunity, not a diagnosis; never invent ROI figures. If the sales input asserts an unsupported prospect pain, use the site-backed opportunity instead.\n`;
       copywriterContext += `11. 🎯 STRATEGIC ALIGNMENT: If a specific copy strategy or approved templates are available for this lead/campaign, you MUST adhere to them strictly. Use the established strategy as your foundation and only personalize where necessary to increase relevance and conversion.\n`;
-      copywriterContext += `12. 🚨 EXPLICIT COPY & SEQUENCE ADHERENCE: When explicit copies, message templates, or predefined message sequences are provided, you MUST stick to them as closely as possible. Polish and personalize with lead data. Preserve structure, tone, and key messaging.\n`;
+      copywriterContext += `12. 🚨 EXPLICIT COPY & SEQUENCE ADHERENCE: Do not use a template merely because it is present. For applicable copy or sequences, personalize with lead data and preserve structure, tone, and key messaging.\n`;
       copywriterContext += `13. ⛓️ SEQUENCE AWARENESS: Analyze the lead's position in the follow-up sequence. Adjust the tone and content based on how many times they've been contacted. If it's an early touchpoint, focus on curiosity and value; if it's a later one, increase the sense of urgency or offer a different perspective while remaining professional.\n`;
-      copywriterContext += `14. 🚀 RESPONSE MAXIMIZATION: Your primary goal is to get a reply. Use strong hooks, psychological triggers (like social proof or reciprocity), and clear, low-friction calls-to-action to maximize the probability of a response.\n`;
+      copywriterContext += `14. 🚀 RESPONSE MAXIMIZATION: Choose a clear, low-friction CTA that helps the prospect evaluate the selected business outcome. Treat the sales CTA as a suggestion: do not offer a generic example unless it concretely demonstrates that outcome. On follow-up, vary the proof, use case, or question rather than switching to a lower-impact outcome just to sound different.\n`;
       copywriterContext += `15. ⚠️ OUTPUT FORMAT: Return 'refined_title' and 'refined_message' as separate fields as requested. Do not wrap them in a 'content' object. DO NOT include 'channel' field - it is preserved automatically.\n\n`;
     }
     
@@ -312,7 +312,7 @@ export async function executeCopywriterRefinement(
       agentId: agentId,
       agentRole: 'Content Creator & Copywriter',
       site_id: siteId,
-      description: 'Refine and optimize lead follow-up content to maximize response rates. Act as a strategic writing coach, adjusting the tone based on the lead\'s position in the follow-up sequence and strictly adhering to any established copy strategies. Enhance clarity, flow, and persuasion while preserving the sales team\'s core intent and channel selection.',
+      description: 'Write follow-up copy that makes the highest-impact supported business outcome clear. Preserve the selected channel and supported strategic intent, follow applicable approved copy, and choose an outcome-aligned CTA appropriate to the lead\'s position in the sequence.',
       targets: [
         {
           deep_thinking: "Analyze the lead's follow-up history and sequence position. Identify the best copywriting approach to maximize response probability while strictly following any provided copy strategy. Evaluate the sales team's input and refine it to be more compelling, personalized, and effective for the specific channel selected."

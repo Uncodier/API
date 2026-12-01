@@ -35,6 +35,12 @@ test.each(['sms', 'telegram', 'voice', 'instagram', 'custom_chat'])('real manage
   expect(command.targets[1].follow_up_content.channel).toContain(channel);
   expect(command).toMatchObject({ task: 'lead follow-up strategy', userId: 'user', site_id: siteId, modelType: 'openrouter' });
   expect(command).not.toHaveProperty('model');
+  expect(command.description).toContain('select the supported pain with the highest likely ROI or business impact');
+  expect(command.description).toContain("the highest-impact relevant value proposition supported by the sending site's offer");
+  expect(command.description).toContain('Select the CTA after the outcome');
+  expect(command.context).toContain('silence alone is not evidence of a different pain');
+  expect(command.context).not.toContain('Try a completely different angle, value proposition, or approach');
+  expect(command.targets[1].follow_up_content.strategy).toContain('whether it comes from the prospect or the sending site');
   expect(command.tools[0].function.parameters.properties.site_id.enum).toEqual([siteId]);
   if (channel === 'voice') {
     expect(command.context).toContain('Voice blocks explicit call opt-outs (do_not_call, revoked, or legacy denied)');

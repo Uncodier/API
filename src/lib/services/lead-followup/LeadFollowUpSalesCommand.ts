@@ -18,6 +18,11 @@ export function createLeadFollowUpSalesCommand({ siteId, userId, agentId, availa
     site_id: siteId,
     description: `Generate a personalized follow-up message for a qualified lead, focusing on addressing their pain points and interests, with appropriate timing between touchpoints. You want to delight and nurture the lead.
 
+BUSINESS IMPACT PRIORITY:
+- If there is credible prospect evidence, select the supported pain with the highest likely ROI or business impact that the sending site can address. Compare outcomes such as revenue, conversion, costs, or operating time; do not invent ROI figures.
+- If the prospect's priority is unknown, use the highest-impact relevant value proposition supported by the sending site's offer and commercial priorities. Present it as an opportunity to explore, not as a confirmed prospect pain. Use only this site's offers and claims, not a platform-wide default. If the site context does not establish a priority, use its strongest supported relevant outcome without inventing an offer or claiming measured impact.
+- Select the CTA after the outcome. Make it a low-friction next step that helps the prospect assess that outcome, not a generic offer to send an example.
+
 CRITICAL VALIDATION RULES:
 - MANDATORY: title and message must be non-empty strings with actual content. NEVER return empty title or message fields.
 - CHANNEL VALIDATION: You MUST select ONLY from these configured channels: ${availableChannels.join(', ')}. If the lead lacks required contact info for a channel (e.g., no email for email channel, no phone for whatsapp), you MUST select the valid alternative from the configured channels.
@@ -37,7 +42,7 @@ VALIDATION CHECKLIST:
       },
       {
         follow_up_content: {
-          strategy: "comprehensive sale strategy based on lead analysis",
+          strategy: "State the selected pain or opportunity, the business outcome, why it ranks highest, the supporting evidence and whether it comes from the prospect or the sending site, and the proposed CTA tied to that outcome. Keep this reasoning internal.",
           message_language: "language for the message content (e.g., 'en', 'es', 'fr')",
           title: "compelling title or subject line for the selected channel (MANDATORY: must be non-empty string with actual content)",
           message: "personalized message content optimized for the chosen channel (MANDATORY: must be non-empty string with actual content)",
