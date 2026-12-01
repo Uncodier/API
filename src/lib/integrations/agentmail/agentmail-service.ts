@@ -27,6 +27,21 @@ export interface SendMessageResponse {
   thread_id: string;
 }
 
+export async function listInboxMessages(inboxId: string, query: URLSearchParams, signal: AbortSignal): Promise<{
+  messages: Array<{ inbox_id: string; message_id: string; from: string; to: string[]; labels: string[]; timestamp: string }>;
+  next_page_token?: string | null;
+}> {
+  const apiKey = process.env.AGENTMAIL_API_KEY;
+  if (!apiKey) throw new Error('AGENTMAIL_API_KEY environment variable is not configured');
+  const response = await fetch(`${AGENTMAIL_BASE_URL}/v0/inboxes/${encodeURIComponent(inboxId)}/messages?${query}`, {
+    method: 'GET', redirect: 'error', signal, headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!response.ok) throw new Error(`AgentMail message lookup failed: ${response.status}`);
+  const result = await response.json();
+  if (!Array.isArray(result?.messages)) throw new Error('Invalid AgentMail message list');
+  return result;
+}
+
 export interface AgentMailError {
   error: string;
   message?: string;

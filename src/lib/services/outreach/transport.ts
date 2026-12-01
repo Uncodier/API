@@ -18,13 +18,13 @@ import { validateOutboundMedia } from '@/lib/services/channels/outbound-media';
 import { resolveEmailMediaAttachment } from '@/lib/services/channels/email-media';
 
 export interface DeliveryContext { siteId: string; message: any; conversation: any; lead: any; account: OutreachAccount; conversations?: any[] }
-export type PreparedDelivery = { reason: string } | { send: () => Promise<{ success: boolean; messageId?: string }> };
+export type PreparedDelivery = { reason: string } | { send: (reference?: string) => Promise<{ success: boolean; messageId?: string }> };
 
 /** Preparation is read-only. The returned closure is the sole dispatch point. */
 export async function prepareOutreachDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> {
   const prepared = await prepareDelivery(ctx);
   if ('reason' in prepared) return prepared;
-  return { send: async () => {
+  return { send: async reference => {
     if (ctx.account.provider === 'zavu') {
       const live = await requireLicensedChannel(ctx.siteId, ctx.account.channel,
         ctx.account.id, ctx.account.config.zavu_sender_id);
@@ -37,7 +37,7 @@ export async function prepareOutreachDelivery(ctx: DeliveryContext): Promise<Pre
     }
     await assertAutomationSendAllowed({ site_id: ctx.siteId, conversation_id: ctx.conversation.id,
       message_id: ctx.message.id, message: ctx.message.content });
-    return prepared.send();
+    return prepared.send(reference);
   } };
 }
 
@@ -85,7 +85,7 @@ async function prepareDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> 
       const window = await WhatsAppTemplateService.checkResponseWindow(conversation.id, to, siteId);
       if (!window.withinWindow) return { reason: 'approved_media_template_required' };
     }
-    return { send: async () => {
+    return { send: async reference => {
       if (media && account.channel === 'whatsapp') {
         const window = await WhatsAppTemplateService.checkResponseWindow(conversation.id, to, siteId);
         if (!window.withinWindow) throw new Error('Media requires an active WhatsApp response window');
@@ -93,6 +93,7 @@ async function prepareDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> 
       // Explicit sender is mandatory. Do not use ChannelSendService's implicit
       // "first connection" lookup, or fall through to SMTP/Twilio on failure.
       const result = await sendChannelMessage({ to, text, channel: account.channel, senderId: c.zavu_sender_id,
+        ...(reference ? { metadata: { makinari_outreach_ref: reference }, idempotencyKey: reference } : {}),
         ...(media || {}),
         ...(account.channel === 'email' ? { subject: merged.subject || subject } : {}) });
       return { success: result?.success !== false && !!result?.message?.id, messageId: result?.message?.id };
@@ -109,8 +110,9 @@ async function prepareDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> 
       if (!process.env.AGENTMAIL_API_KEY) return { reason: 'selected_account_unavailable' };
       const address = agentEmailAddress(c)!;
       const [username, domain] = address.split('@');
-      return { send: async () => {
-        const result = await AgentMailSendService.sendViaAgentMail({ ...emailParams, username, domain, senderEmail: address, preserveMessageMetadata: true });
+      return { send: async reference => {
+        const result = await AgentMailSendService.sendViaAgentMail({ ...emailParams, username, domain, senderEmail: address, preserveMessageMetadata: true,
+          ...(reference ? { deliveryReference: reference } : {}) });
         return { success: result.success && result.status === 'sent' && !!result.external_message_id, messageId: result.external_message_id };
       } };
     }

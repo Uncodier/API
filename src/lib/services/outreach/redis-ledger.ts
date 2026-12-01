@@ -39,6 +39,11 @@ return 1
 `;
 
 export interface OutreachLease { dayKey: string; messageKey: string; leadKey: string; value: string; attemptId: string }
+export function outreachLease(params: { siteId: string; activity: OutreachActivityKey; day: string; messageId: string; leadId: string }, attemptId: string): OutreachLease {
+  const prefix = `outreach:{${params.siteId}}`;
+  return { dayKey: `${prefix}:${params.activity}:${params.day}`, messageKey: `${prefix}:message:${params.messageId}`,
+    leadKey: `${prefix}:lead:${params.leadId}`, value: JSON.stringify({ state: 'dispatching', attemptId }), attemptId };
+}
 export type Reservation = { state: 'reserved'; lease: OutreachLease }
   | { state: 'limited' | 'unavailable' | 'uncertain' | 'busy' }
   | { state: 'sent'; messageId?: string };
@@ -58,16 +63,11 @@ async function evaluate(script: string, keys: string[], args: string[]): Promise
 export function createOutreachLedger(evalCommand: Eval = evaluate): OutreachLedger {
   return {
     async reserve(params) {
-      const prefix = `outreach:{${params.siteId}}`;
-      const dayKey = `${prefix}:${params.activity}:${params.day}`;
-      // Message identity intentionally excludes activity and date.
-      const messageKey = `${prefix}:message:${params.messageId}`;
-      const leadKey = `${prefix}:lead:${params.leadId}`;
-      const attemptId = randomUUID();
-      const value = JSON.stringify({ state: 'dispatching', attemptId });
+      const lease = outreachLease(params, randomUUID());
+      const { dayKey, messageKey, leadKey, value } = lease;
       try {
         const result = await evalCommand(RESERVE_OUTREACH_LUA, [dayKey, messageKey, leadKey], [String(params.limit), String(3 * 86400), value, String(params.baseline)]) as string[];
-        if (result?.[0] === 'reserved') return { state: 'reserved', lease: { dayKey, messageKey, leadKey, value, attemptId } };
+        if (result?.[0] === 'reserved') return { state: 'reserved', lease };
         if (result?.[0] === 'busy') return { state: 'busy' };
         if (result?.[0] === 'limited') return { state: 'limited' };
         if (result?.[0] === 'existing') {

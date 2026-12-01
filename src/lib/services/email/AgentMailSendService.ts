@@ -23,6 +23,7 @@ export interface AgentMailSendParams {
   senderEmail: string;
   /** Central delivery owns the message metadata/lease; only inject tracking. */
   preserveMessageMetadata?: boolean;
+  deliveryReference?: string;
   trackingId?: string; // 🆕 Permite reutilizar un ID de tracking existente
 }
 
@@ -118,6 +119,7 @@ export class AgentMailSendService {
       subject,
       text: message.replace(/<[^>]+>/g, ''), // Plain text version without HTML tags
       html: htmlContent,
+      ...(params.deliveryReference ? { labels: [params.deliveryReference] } : {}),
       ...(attachments?.length ? { attachments } : {}),
     };
 

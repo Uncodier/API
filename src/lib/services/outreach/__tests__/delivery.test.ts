@@ -223,6 +223,38 @@ describe('central outreach delivery', () => {
     expect(await f.deliver('site', 'm0')).toMatchObject({ reason: 'delivery_uncertain' });
     expect(f.send).toHaveBeenCalledTimes(1);
   });
+  test('a provider-confirmed ambiguous attempt finalizes the original marker and lease without sending again', async () => {
+    const f = fixture();
+    f.send.mockRejectedValue(new Error('response lost'));
+    expect(await f.deliver('site', 'm0')).toMatchObject({ reason: 'delivery_uncertain' });
+    const marker = f.rows.get('m0')!.message.custom_data.outreach_delivery;
+    expect(f.send).toHaveBeenCalledWith(marker.reference);
+    const verify = jest.fn(async () => ({ state: 'sent' as const, messageId: 'confirmed', sentAt: marker.started_at }));
+    const retry = createOutreachDelivery({ repository: f.repo, ledger: f.redis.ledger, prepare: f.prepare, verify,
+      now: () => new Date(now.getTime() + 120_000) });
+    expect(await retry('site', 'm0')).toMatchObject({ success: true, alreadySent: true, messageId: 'confirmed' });
+    expect(verify).toHaveBeenCalledWith({ provider: 'zavu', sender: 'hi-sender', channel: 'email',
+      recipient: 'lead@example.com', startedAt: marker.started_at, reference: marker.reference });
+    expect(f.rows.get('m0')!.message.custom_data.outreach_delivery).toMatchObject({ state: 'sent', attempt_id: marker.attempt_id, provider_message_id: 'confirmed' });
+    expect(f.redis.values.has('outreach:{site}:lead:l0')).toBe(false);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  test('legacy history absence is exposed but does not unlock or resend', async () => {
+    const f = fixture();
+    f.send.mockRejectedValue(new Error('response lost'));
+    await f.deliver('site', 'm0');
+    const marker = f.rows.get('m0')!.message.custom_data.outreach_delivery;
+    delete marker.reference;
+    delete marker.provider;
+    delete marker.sender;
+    const verify = jest.fn(async () => ({ state: 'not_found' as const }));
+    const retry = createOutreachDelivery({ repository: f.repo, ledger: f.redis.ledger, prepare: f.prepare, verify,
+      now: () => new Date(now.getTime() + 120_000) });
+    expect(await retry('site', 'm0')).toMatchObject({ reason: 'delivery_uncertain', verification: { state: 'not_found' } });
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({ provider: 'zavu', sender: 'hi-sender', reference: undefined }));
+    expect(f.redis.values.has('outreach:{site}:lead:l0')).toBe(true);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
   test('Redis unavailable fails closed before durable claim or sending', async () => {
     const f = fixture();
     f.redis.evalCommand.mockRejectedValue(new Error('offline'));

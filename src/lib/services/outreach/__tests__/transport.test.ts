@@ -164,9 +164,9 @@ test('selected AgentMail outreach sends actual attachment bytes without a link f
     jest.mocked(AgentMailSendService.sendViaAgentMail).mockResolvedValue({ success: true, status: 'sent', external_message_id: 'provider' } as any);
     const prepared = await prepareOutreachDelivery(ctx);
     if (!('send' in prepared)) throw new Error(prepared.reason);
-    await prepared.send();
+    await prepared.send('makinari-outreach-attempt');
     expect(resolveEmailMediaAttachment).toHaveBeenCalledWith({ messageType: 'image', content: { mediaUrl: 'https://media.example.test/photo.png' } });
-    expect(AgentMailSendService.sendViaAgentMail).toHaveBeenCalledWith(expect.objectContaining({ attachments: [{
+    expect(AgentMailSendService.sendViaAgentMail).toHaveBeenCalledWith(expect.objectContaining({ deliveryReference: 'makinari-outreach-attempt', attachments: [{
       filename: 'photo.png', content: Buffer.from('synthetic').toString('base64'), content_type: 'image/png',
     }] }));
   } finally {
@@ -179,8 +179,9 @@ test('selected Zavu hi email invokes exact sender and recipient, never implicit 
   const prepared = await prepareOutreachDelivery(context());
   expect(sendChannelMessage).not.toHaveBeenCalled(); // preparation read-only
   if (!('send' in prepared)) throw new Error(prepared.reason);
-  expect(await prepared.send()).toEqual({ success: true, messageId: 'zavu-id' });
-  expect(sendChannelMessage).toHaveBeenCalledWith({ to: 'lead@example.com', text: 'Hello Ada', channel: 'email', senderId: 'exact-hi-sender', subject: 'Hi!' });
+  expect(await prepared.send('makinari-outreach-attempt')).toEqual({ success: true, messageId: 'zavu-id' });
+  expect(sendChannelMessage).toHaveBeenCalledWith({ to: 'lead@example.com', text: 'Hello Ada', channel: 'email', senderId: 'exact-hi-sender', subject: 'Hi!',
+    metadata: { makinari_outreach_ref: 'makinari-outreach-attempt' }, idempotencyKey: 'makinari-outreach-attempt' });
   expect(EmailSendService.sendEmail).not.toHaveBeenCalled(); expect(AgentMailSendService.sendViaAgentMail).not.toHaveBeenCalled();
 });
 test('Zavu failure does not retry or fall back to SMTP, AgentMail or Twilio', async () => {
