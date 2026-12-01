@@ -69,7 +69,11 @@ New media metadata references the exact uploaded asset per attachment index.
 A later quote resolves the original message and validates its assets under the
 same user, site, instance and WhatsApp message. Voice quotes carry a bounded
 transcript excerpt as reference data, not a new instruction. Missing or
-unverifiable media is not replaced with the most recent image. This application
+unverifiable media is not replaced with the most recent image. Ingress does not
+look up unresolved sibling uploads to decorate the prompt for every new turn.
+Historical pending markers are not evidence that an upload is still processing.
+An unquoted request that depends on an ambiguous attachment should ask for the
+exact quote or a fresh attachment, not replay a business operation. This application
 repair requires no new migration and does not replay previously failed messages.
 
 ### Continuation delivery

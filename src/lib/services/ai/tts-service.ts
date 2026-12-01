@@ -12,6 +12,7 @@ export type TTSProvider = 'azure' | 'openrouter';
 export type TTSAudioFormat = 'mp3' | 'pcm' | 'wav' | 'opus' | 'aac' | 'flac';
 
 export interface SpeechOptions {
+  nativeFromTtsResource?: boolean;
   executionRouting?: ExecutionRoutingReference;
   operationId?: string;
   text: string; provider?: TTSProvider; voice?: string; language?: string; format?: TTSAudioFormat; model?: string; speed?: number;
@@ -60,7 +61,7 @@ export function validateSpeechOptions(options: SpeechOptions) {
   }
   const regional = language?.includes('-');
   if (regional && model) throw new TTSServiceError('An Azure OpenAI deployment cannot enforce a regional voice; omit model', 400);
-  if (language && !model && (regional || process.env.AZURE_SPEECH_REGION || process.env.AZURE_SPEECH_KEY)) {
+  if (language && !model && (options.nativeFromTtsResource || regional || process.env.AZURE_SPEECH_REGION || process.env.AZURE_SPEECH_KEY)) {
     return { provider, format, regionalLanguage: language, deployment: 'azure-speech-neural',
       voice: voice ?? process.env.AZURE_TTS_VOICE?.trim(), language };
   }
@@ -73,7 +74,7 @@ export function validateSpeechOptions(options: SpeechOptions) {
 export async function prepareSpeechOptions(options: SpeechOptions) {
   const selected = validateSpeechOptions(options);
   if (!selected.regionalLanguage) return { ...selected, native: undefined };
-  const native = await selectRegionalSpeech(selected.regionalLanguage, selected.voice, selected.format);
+  const native = await selectRegionalSpeech(selected.regionalLanguage, selected.voice, selected.format, options.nativeFromTtsResource);
   return { ...selected, native, voice: native.voice, language: native.locale };
 }
 

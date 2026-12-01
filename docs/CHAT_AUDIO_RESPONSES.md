@@ -4,19 +4,27 @@
 
 ### Gear: multilingual speech per message (`generate_audio`)
 
-Gear chooses the spoken text from the user's explicit request, then the current
-conversation/transcript, lead preference and site language. It preserves regional
-wording and script, and selects the requested or previously established voice
-profile. The language tag describes the **text**, not a provider region or a
-verified native accent. A change of language never selects another account.
-WhatsApp uses MP3; email does not force that format.
+Only `text` is required. Gear resolves `language` from the explicit request,
+conversation, lead or site. With a known locale, omitted `voice` (or `auto`)
+selects a primary-locale neural voice from the authorized resource catalog.
+For example, `es-MX` prefers Dalia when available; `pt-BR` selects a Brazilian
+Portuguese voice. This is catalog and synthesis-response verification, not an
+acoustic test. An explicit multilingual profile such as `nova` overrides automatic
+selection. Without a known language or voice the configured default is used.
+WhatsApp retains MP3. A locale never selects an account or an infrastructure region.
 
-Gear does not require `AZURE_SPEECH_REGION` or `AZURE_SPEECH_KEY` and does not
-query the regional voice catalog. It uses the existing multilingual Azure OpenAI
-TTS deployment (`AZURE_TTS_ENDPOINT` / `AZURE_TTS_API_KEY`) for platform speech,
-or the already-pinned customer speech route. `metadata.native_accent_verified`
-is false. An unavailable platform speech configuration fails before billing or
-synthesis, without claiming an unknown provider outcome or automatically retrying.
+Gear's native mode needs a Speech-capable Azure resource custom domain at
+`AZURE_TTS_ENDPOINT` (`https://<resource>.cognitiveservices.azure.com`) and its
+existing authorized `AZURE_TTS_API_KEY` on both hosts. Requests use that exact
+origin's `/tts/cognitiveservices/voices/list` and `/tts/cognitiveservices/v1`;
+no separate `AZURE_SPEECH_REGION` or `AZURE_SPEECH_KEY` is used. An OpenAI-only
+`tts-hd` endpoint cannot select a native voice. With an unsupported resource,
+pinned customer model, or unavailable locale, Gear reports the preflight failure
+without charging for synthesis and asks before substituting a multilingual voice.
+An explicit profile still uses the original multilingual account/deployment.
+Do not change a shared endpoint without verifying all required capabilities.
+Deploy the API and tool together and verify with a consented audio sample;
+offline tests do not confirm resource access or perceived accent in production.
 
 ### Native regional voices for other callers
 

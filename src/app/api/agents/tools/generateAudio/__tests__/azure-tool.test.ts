@@ -2,6 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { generateAudioTool, type GenerateAudioToolParams } from '../assistantProtocol';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { withExecutionRouting } from '@/lib/services/ai/customer-routing';
+import { NextRequest } from 'next/server';
+import { POST } from '@/app/api/ai/audio/route';
+
+jest.mock('@/lib/security/request-rate-limit', () => ({ enforceRequestRateLimit: async () => null,
+  getAuthenticatedRateIdentity: () => 'internal', isInternalServiceRequest: () => true }));
+jest.mock('@/lib/status/telemetry', () => ({ recordTelemetry: async () => undefined }));
 
 const mockUpload = jest.fn();
 const mockPublicUrl = jest.fn();
@@ -133,6 +139,49 @@ describe('generate audio tool with direct Azure speech (offline)', () => {
       .execute({ text: 'Hola', language: scenario === 'invalid locale' ? 'es--MX' : 'es-MX' });
     expect(result).toMatchObject({ success: false, executed: false, effectStarted: false, code: 'SPEECH_PREFLIGHT_FAILED' });
     expect(global.fetch).not.toHaveBeenCalled();
+    expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  });
+
+  it.each([['es-MX', 'Dalia', undefined], ['pt-BR', 'Francisca', 'auto']] as const)(
+    'synthesizes the selected native %s voice through the same configured resource', async (locale, name, voice) => {
+      const origin = 'https://test.cognitiveservices.azure.com';
+      process.env.AZURE_TTS_ENDPOINT = origin;
+      const selected = `${locale}-${name}Neural`;
+      const network = global.fetch as jest.Mock;
+      network.mockImplementation(async (url, init) => {
+        if (String(url) === 'https://api.example.invalid/api/ai/audio') return POST(new NextRequest(String(url), init));
+        expect(new Headers(init.headers).get('Ocp-Apim-Subscription-Key')).toBe(process.env.AZURE_TTS_API_KEY);
+        if (String(url) === `${origin}/tts/cognitiveservices/voices/list`) return Response.json([
+          { Locale: 'en-US', ShortName: 'en-US-JennyNeural', Gender: 'Female', Status: 'GA', VoiceType: 'Neural' },
+          { Locale: locale, ShortName: selected, Gender: 'Female', Status: 'GA', VoiceType: 'Neural' },
+        ]);
+        expect(String(url)).toBe(`${origin}/tts/cognitiveservices/v1`);
+        expect(init.body).toContain(`xml:lang="${locale}"><voice name="${selected}">`);
+        return new Response('audio', { headers: { 'Content-Type': 'audio/mpeg' } });
+      });
+      const tool = generateAudioTool('site-test', undefined, { multilingualText: true, forceWhatsAppCompatible: true });
+      expect(tool.parameters.required).toEqual(['text']);
+      expect(await tool.execute({ text: 'Teste', language: locale, voice })).toMatchObject({ success: true,
+        metadata: { language: locale, voice: selected, voice_selection: 'locale', native_accent_verified: true } });
+      expect(network).toHaveBeenCalledTimes(3);
+      expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+    });
+
+  it('does not substitute alloy or charge for an OpenAI-only host without native voices', async () => {
+    const result = await generateAudioTool('site-test', undefined, { multilingualText: true }).execute({ text: 'Hola', language: 'es-MX' });
+    expect(result).toMatchObject({ success: false, effectStarted: false, error: expect.stringContaining('Ask whether') });
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  });
+
+  it('does not substitute another country when the configured catalog lacks the requested locale', async () => {
+    process.env.AZURE_TTS_ENDPOINT = 'https://test.cognitiveservices.azure.com';
+    (global.fetch as jest.Mock).mockResolvedValueOnce(Response.json([
+      { Locale: 'es-ES', ShortName: 'es-ES-ElviraNeural', Gender: 'Female', Status: 'GA', VoiceType: 'Neural' },
+    ]));
+    const result = await generateAudioTool('site-test', undefined, { multilingualText: true }).execute({ text: 'Hola', language: 'es-MX' });
+    expect(result).toMatchObject({ success: false, executed: false });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(CreditService.deductCredits).not.toHaveBeenCalled();
   });
 

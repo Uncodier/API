@@ -37,7 +37,10 @@ function database(rows: Row[] = []) {
         conditions.push(row => key === 'details' ? JSON.stringify(row.details) === value : pathValue(row, key) === value);
         return q;
       };
-      q.in = (key: string, values: any[]) => { conditions.push(row => values.includes(pathValue(row, key))); return q; };
+      q.in = (key: string, values: any[]) => {
+        if (key === 'details->whatsapp_media->>status') throw new Error('Do not scan sibling uploads to decide current media availability');
+        conditions.push(row => values.includes(pathValue(row, key))); return q;
+      };
       q.order = (key: string) => { order.push(key); return q; };
       q.limit = (n: number) => { count = n; return q; };
       q.single = q.maybeSingle = () => { single = true; return q; };
@@ -131,8 +134,8 @@ describe('registered WhatsApp durable media admission', () => {
     const start = jest.fn<AsyncMock>().mockImplementation(async (_workflow, [input]) => {
       if (input.messageSid === 'text-sid') {
         // Later text can start independently but must not guess pending media.
-        expect(input.systemPrompt).toContain('"image-sid": pending');
-        expect(input.systemPrompt).toContain('Do not infer their contents or substitute another recent image/asset');
+        expect(input.systemPrompt).not.toContain('"image-sid": pending');
+        expect(input.systemPrompt).toContain('ask the user to quote or resend the intended attachment');
       } else {
         expect(input.message).toContain(finalUrl);
         if (contentType.startsWith('audio/')) expect(input.message).toContain('Use the blue version');
@@ -248,15 +251,6 @@ describe('registered WhatsApp durable media admission', () => {
     const h = database([row]);
     expect(await actionHelpers(h.db).finalizeWhatsAppAction(scope)).toBe(false);
     expect(h.writes).toHaveLength(0);
-  });
-
-  it('includes unresolved media from another authorized member of the same instance, never another site', async () => {
-    const h = database([actionRow(), { ...actionRow(), id: 'shared', user_id: 'other-member',
-      details: { message_sid: 'shared-image', whatsapp_media: { status: 'failed' } } },
-    { ...actionRow(), id: 'foreign', site_id: 'foreign', details: { message_sid: 'foreign-image', whatsapp_media: { status: 'pending' } } }]);
-    const context = await actionHelpers(h.db).unresolvedWhatsAppMediaContext(scope);
-    expect(context).toContain('shared-image');
-    expect(context).not.toContain('foreign-image');
   });
 });
 

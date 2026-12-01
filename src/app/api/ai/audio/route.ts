@@ -11,6 +11,7 @@ import {
 } from '@/lib/security/request-rate-limit';
 
 interface AudioRequestBody {
+  native_from_tts_resource?: boolean;
   site_id?: string;
   text: string;
   voice?: string;
@@ -65,7 +66,11 @@ export async function POST(request: NextRequest) {
     if (routing?.payer === 'customer' && !/^[A-Za-z0-9:_-]{1,128}$/.test(request.headers.get('Idempotency-Key') ?? '')) {
       return NextResponse.json({ error: 'Customer speech requires a stable Idempotency-Key' }, { status: 400 });
     }
+    if (body.native_from_tts_resource !== undefined && (body.native_from_tts_resource !== true || !isInternalServiceRequest(request))) {
+      return NextResponse.json({ error: 'Native resource selection requires service admission' }, { status: 403 });
+    }
     const synthesize = () => synthesizeSpeech({ text, voice, language, format, provider, model, speed,
+      nativeFromTtsResource: body.native_from_tts_resource,
       operationId: request.headers.get('Idempotency-Key') ?? undefined });
     const result = routing ? await withHttpExecutionRouting(request, routing, synthesize) : await synthesize();
     return new NextResponse(new Uint8Array(result.audio), {

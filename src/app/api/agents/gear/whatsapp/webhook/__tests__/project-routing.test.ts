@@ -97,7 +97,7 @@ function setup(allowed: string[], sessionSite = 'suspended', sessionUser = 'user
     '@/lib/services/ai/transcribeAudio': {}, './reply-context': { resolveWhatsAppReplyContext: async () => '' },
     './inbound-media': {},
     './inbound-action': { isCurrentWhatsAppAction: async () => true, finalizeWhatsAppAction: async () => true,
-      unresolvedWhatsAppMediaContext: async () => '' },
+      WHATSAPP_MEDIA_SCOPE_INSTRUCTION: 'Use only verified media.' },
     './twilio-webhook-auth': { authenticateGearWebhook: async () => ({ ok: true, claim: {}, webhookData: {
       From: 'whatsapp:+15555550100', To: 'whatsapp:+15555550101', MessageSid: `sid-${++event}`, Body: 'Hola', NumMedia: '0',
     } }), finishGearWebhookClaim: async () => {} },

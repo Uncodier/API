@@ -38,7 +38,7 @@ export function generateAudioTool(
   const customerSpeech = getExecutionRouting(site_id)?.payer === 'customer';
   return {
     name: 'generate_audio',
-    description: `Convert written text into speech or a voiceover through ${customerSpeech ? 'the pinned customer speech model' : 'Azure directly'}. Resolve spoken language in this order: explicit customer request, current customer conversation (including available audio transcripts), lead language preference, site language. Never infer customer language from HTTP Accept-Language or internal instructions. Preserve the requested regional wording in the text. Write the complete spoken text in that language BEFORE calling this tool; pass the resolved language, preserving a script, region or dialect specified by the customer or established by context. If only the base language is known, pass it; do not invent a region. Generate each continuous message in one call rather than synthesizing sentence fragments. Pass only intended spoken content, with natural punctuation, not markdown or language instructions. Honor an explicit voice selection; otherwise keep the previous conversation voice when known, or omit voice to use the configured voice. Returns a URL to the generated audio file. This is speech synthesis, not a music-generation tool.`,
+    description: `Convert written text into speech or a voiceover through ${customerSpeech ? 'the pinned customer speech model' : 'Azure directly'}. Resolve spoken language in this order: explicit customer request, current customer conversation (including available audio transcripts), lead language preference, site language. Never infer customer language from HTTP Accept-Language or internal instructions. Preserve the requested regional wording in the text. Write the complete spoken text in that language BEFORE calling this tool; pass the resolved language, preserving a script, region or dialect specified by the customer or established by context. If only the base language is known, pass it; do not invent a region. Generate each continuous message in one call rather than synthesizing sentence fragments. Pass only intended spoken content, with natural punctuation, not markdown or language instructions. ${options.multilingualText ? 'Voice is optional. Omit voice when the user does not request a specific profile; language selects the native catalog voice. Do not copy a generic profile from a prior generated result.' : 'Honor an explicit voice selection; otherwise keep the previous conversation voice when known, or omit voice to use the configured voice.'} Returns a URL to the generated audio file. This is speech synthesis, not a music-generation tool.`,
     parameters: {
       type: 'object',
       properties: {
@@ -55,12 +55,12 @@ export function generateAudioTool(
           type: 'string',
           enum: ['auto', ...TTS_VOICES],
           default: 'auto',
-          description: 'Select a voice profile: alloy, echo, fable, onyx, nova or shimmer. Honor an explicit user choice; otherwise keep the previous conversation voice when known. Auto or omission uses the configured voice. Do not change voices simply because the language changes.'
+          description: options.multilingualText ? 'Optional. Omit (or use auto) to select a native voice for the spoken locale. Set a specific multilingual profile only when the user explicitly chooses it; this does not guarantee a native accent. If native speech is unavailable, ask before substituting a profile.' : 'Select a voice profile: alloy, echo, fable, onyx, nova or shimmer. Honor an explicit user choice; otherwise keep the previous conversation voice when known. Auto or omission uses the configured voice.'
         },
         language: {
           type: 'string',
           default: 'auto',
-          description: options.multilingualText ? 'Choose the language for this message from the request and conversation. Preserve regional vocabulary and script in the spoken text BEFORE synthesis. The locale describes the text, not a synthesis region. Do not promise a verified native accent.' : customerSpeech ? 'Use a base language for text guidance. The pinned customer model cannot enforce a regional voice. Write the intended spoken text BEFORE calling the tool.' : 'Spoken language tag, e.g. fr, fr-CA, sr-Latn-RS or zh-CN-liaoning. Pass a specific locale only when supported by the request or context. Honor the user selection or infer it from the request/context for auto. Write or translate the text into this language BEFORE calling the tool; synthesis itself does not translate text.'
+          description: options.multilingualText ? 'Choose the spoken locale for this message, e.g. es-MX or pt-BR. Use the user request and conversation; do not guess a country. Write the text in that language BEFORE synthesis. Omit voice for automatic locale selection.' : customerSpeech ? 'Use a base language for text guidance. The pinned customer model cannot enforce a regional voice. Write the intended spoken text BEFORE calling the tool.' : 'Spoken language tag, e.g. fr, fr-CA, sr-Latn-RS or zh-CN-liaoning. Pass a specific locale only when supported by the request or context. Honor the user selection or infer it from the request/context for auto. Write or translate the text into this language BEFORE calling the tool; synthesis itself does not translate text.'
         },
         format: {
           type: 'string',
@@ -81,16 +81,21 @@ export function generateAudioTool(
         }
         // WhatsApp constrains the container, not the provider/account or model.
         let textLanguage: string | undefined;
+        let nativeSelection = false;
         let speechOptions: Awaited<ReturnType<typeof prepareSpeechOptions>>;
         try {
-          // Gear resolves the text locale per turn. Passing that tag as a native
-          // voice requirement would switch both tool and API to Azure Speech.
           if (options.multilingualText) textLanguage = normalizeSpeechLanguage(args.language);
+          nativeSelection = !!textLanguage && (args.voice === undefined ||
+            (typeof args.voice === 'string' && args.voice.trim().toLowerCase() === 'auto'));
+          if (nativeSelection && (getExecutionRouting(site_id)?.payer === 'customer' || args.model !== undefined)) {
+            throw new TTSServiceError('This model cannot confirm a native voice', 400);
+          }
           speechOptions = await prepareSpeechOptions({
             text: args.text,
             provider: args.provider,
             voice: args.voice,
-            language: options.multilingualText ? undefined : args.language,
+            language: nativeSelection ? textLanguage : options.multilingualText ? undefined : args.language,
+            nativeFromTtsResource: nativeSelection,
             format: options.forceWhatsAppCompatible ? 'mp3' : args.format,
             model: args.model,
           });
@@ -99,7 +104,7 @@ export function generateAudioTool(
           // Only preflight: do not label failures after billing/dispatch as safe to retry.
           return { success: false, code: 'SPEECH_PREFLIGHT_FAILED', executed: false,
             effectStarted: false, automatic_retry: false,
-            error: error.status === 400 ? 'Invalid speech options; audio generation did not start.'
+            error: nativeSelection ? 'Native voice selection is unavailable with this locale, resource or model. No audio was generated. Ask whether the user wants a multilingual voice before using one.' : error.status === 400 ? 'Invalid speech options; audio generation did not start.'
               : 'The configured speech resource is unavailable; audio generation did not start.' };
         }
         const { provider, format } = speechOptions;
@@ -137,6 +142,7 @@ export function generateAudioTool(
           provider: provider,
           voice: speechOptions.native ? args.voice : speechOptions.voice,
           ...(speechOptions.language ? { language: speechOptions.language } : {}),
+          ...(nativeSelection && { native_from_tts_resource: true }),
           format,
           ...(!speechOptions.native && { model: provider === 'openrouter' ? args.model : speechOptions.deployment }),
         };
@@ -242,10 +248,12 @@ export function generateAudioTool(
           metadata: {
             format: fileExt,
             voice: response.headers.get('X-TTS-Voice') ?? speechOptions.voice,
-            language: textLanguage ?? response.headers.get('X-TTS-Text-Language') ?? speechOptions.language ?? 'auto',
+            language: speechOptions.native?.locale ?? textLanguage ?? response.headers.get('X-TTS-Text-Language') ?? speechOptions.language ?? 'auto',
             requested_language: args.language ?? 'auto',
             language_source: (textLanguage || speechOptions.language) ? 'tool_argument' : 'text_autodetection',
-            ...(options.multilingualText && { pronunciation_mode: 'multilingual_text', native_accent_verified: false }),
+            ...(options.multilingualText && { pronunciation_mode: nativeSelection ? 'native_catalog_voice' : 'multilingual_text',
+              native_accent_verified: nativeSelection, voice_selection: nativeSelection ? 'locale' :
+                (args.voice && args.voice.trim().toLowerCase() !== 'auto' ? 'explicit' : 'default') }),
             model: response.headers.get('X-TTS-Model') ?? speechOptions.deployment,
             generated_at: new Date().toISOString()
           },

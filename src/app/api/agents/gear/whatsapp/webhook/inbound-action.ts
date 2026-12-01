@@ -81,21 +81,9 @@ export async function finalizeWhatsAppAction(
   throw new Error('Concurrent Gear finalization; retry preparation');
 }
 
-/** A later turn may proceed, but unavailable media is never substitute evidence. */
-export async function unresolvedWhatsAppMediaContext(scope: InboundActionScope): Promise<string> {
-  const { data, error } = await supabaseAdmin.from('instance_logs')
-    .select('details').eq('instance_id', scope.instanceId).eq('site_id', scope.siteId)
-    .eq('log_type', 'user_action').eq('trusted_user_action', true)
-    .in('details->whatsapp_media->>status', ['pending', 'partial', 'failed'])
-    .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(20);
-  if (error) throw new Error('Failed to inspect pending WhatsApp media');
-  const unresolved = (data ?? []).filter((row: any) => row.details?.message_sid &&
-    ['pending', 'partial', 'failed'].includes(row.details?.whatsapp_media?.status));
-  if (!unresolved.length) return '';
-  return '[WhatsApp media availability]\n' + unresolved.map((row: any) =>
-    `Message ${JSON.stringify(row.details.message_sid)}: ${row.details.whatsapp_media.status}.`,
-  ).join('\n') + '\nPending/failed attachments or voice transcriptions are not available evidence. ' +
-    'Do not infer their contents or substitute another recent image/asset. If the request depends on them, ' +
-    'explain the pending/failure state and ask the user to retry or identify the exact available attachment. ' +
-    'Do not perform dependent edits or sends until the intended media is available.';
-}
+/** The current attachment and an explicit quote carry their own verified status.
+ * An unquoted turn must not inherit a stale upload failure as a current blocker. */
+export const WHATSAPP_MEDIA_SCOPE_INSTRUCTION = 'Attachment status applies only to the exact message or quoted attachment. ' +
+  'Answer unrelated text normally. For an ambiguous unquoted media reference, ask the user to quote or resend the intended attachment. ' +
+  'Do not infer its contents, substitute a recent asset, or treat a historical pending marker as a live upload. ' +
+  'A retry request alone does not confirm that an earlier purchase, payment or send had no effect.';

@@ -72,7 +72,7 @@ function setup() {
       './reply-context': { resolveWhatsAppReplyContext },
       './inbound-action': {
         finalizeWhatsAppAction, isCurrentWhatsAppAction,
-        unresolvedWhatsAppMediaContext: jest.fn<AsyncMock>().mockResolvedValue(''),
+        WHATSAPP_MEDIA_SCOPE_INSTRUCTION: 'Use only verified media.',
       },
       './inbound-media': { admittedWhatsAppMessage: () => 'image attachment', pendingWhatsAppMedia: () => ({ status: 'pending' }),
         prepareRegisteredWhatsAppMedia: prepare, unavailableWhatsAppMedia: (message: string, media: any[], sid: string) =>

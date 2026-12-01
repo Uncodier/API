@@ -13,7 +13,7 @@ import { normalizePhoneForSearch, normalizePhoneForStorage } from '@/lib/utils/p
 import type { TwilioMediaDownload } from '@/lib/services/twilio/TwilioMediaTaskService';
 import { fetchAudioBuffer, transcribeAudioBuffer } from '@/lib/services/ai/transcribeAudio';
 import { resolveWhatsAppReplyContext } from './reply-context';
-import { finalizeWhatsAppAction, isCurrentWhatsAppAction, unresolvedWhatsAppMediaContext } from './inbound-action';
+import { finalizeWhatsAppAction, isCurrentWhatsAppAction, WHATSAPP_MEDIA_SCOPE_INSTRUCTION } from './inbound-action';
 import { admittedWhatsAppMessage, pendingWhatsAppMedia, prepareRegisteredWhatsAppMedia, unavailableWhatsAppMedia } from './inbound-media';
 import {
   authenticateGearWebhook,
@@ -279,8 +279,7 @@ export async function POST(request: NextRequest) {
       await finishGearWebhookClaim(webhookClaim, 'completed');
       return NextResponse.json({ success: true, superseded: true }, { status: 200 });
     }
-    const mediaContext = await unresolvedWhatsAppMediaContext(scope);
-    if (mediaContext) systemPromptOverride += `\n\n${mediaContext}`;
+    systemPromptOverride += `\n\n${WHATSAPP_MEDIA_SCOPE_INSTRUCTION}`;
     // This is a recheck, not cross-row serialization. Workflow recovery and send
     // steps also recheck the exact persisted owner before performing their effects.
     if (!await isCurrentWhatsAppAction(scope)) {

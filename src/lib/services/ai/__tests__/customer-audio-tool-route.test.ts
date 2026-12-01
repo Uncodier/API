@@ -33,7 +33,12 @@ test.each([false, true])('real tool request satisfies route idempotency and spen
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${key}`);
     return new Response(mp3,{headers:{'content-type':'audio/mpeg','x-generation-id':'generation-test'}});
   });
-  const result=await withExecutionRouting(routing,siteId,()=>withCustomerOperation('long-host-operation-'.repeat(12),()=>generateAudioTool(siteId, undefined, { multilingualText: gear }).execute(gear ? {text:'Bonjour',language:'fr-CA'} : {text:'Hello'})));
+  if (gear) {
+    const unavailable = await withExecutionRouting(routing,siteId,()=>generateAudioTool(siteId, undefined, {multilingualText:true}).execute({text:'Bonjour',language:'fr-CA'}));
+    expect(unavailable).toMatchObject({ success:false, executed:false });
+    expect(fetcher).not.toHaveBeenCalled();
+  }
+  const result=await withExecutionRouting(routing,siteId,()=>withCustomerOperation('long-host-operation-'.repeat(12),()=>generateAudioTool(siteId, undefined, { multilingualText: gear }).execute(gear ? {text:'Bonjour',language:'fr-CA',voice:'nova'} : {text:'Hello'})));
   expect(result).toMatchObject({success:true,provider:'openrouter'});
   if (gear) expect(result).toMatchObject({metadata:{language:'fr-CA',native_accent_verified:false}});
   expect(fetcher).toHaveBeenCalledTimes(2);

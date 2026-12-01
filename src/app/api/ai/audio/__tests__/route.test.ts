@@ -48,6 +48,12 @@ describe('audio route routing contract', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('does not accept native resource selection from a non-service request', async () => {
+    const response = await post({ text: 'Hola', language: 'es-MX', native_from_tts_resource: true });
+    expect(response.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     { text: '' }, { text: 'Hello', provider: 'unsupported' }, { text: 'Hello', model: 123 },
     { text: 'Hello', format: 'invalid' }, { text: 'Hello', speed: 10 }, { text: 'Hello', model: 'vendor/speech' },
