@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippedResult } from '@/lib/services/channels/automation-send-guard';
+import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippedResult, ownedOutreachReference } from '@/lib/services/channels/automation-send-guard';
 import { createHash } from 'crypto';
 import { createOutreachLedger, outreachLease, type OutreachLedger } from './redis-ledger';
 import { agentEmailAddress, getOutreachPolicy, isOutreachActivity, isOutreachChannel, localDay, nextLocalDay, outreachTimezone, resolveOutreachActivity, selectedOutreachAccounts, type OutreachActivityKey } from './policy';
@@ -10,9 +10,10 @@ import { resolveOutreachRecipient } from './recipients';
 import { loadOutreachConversations } from './recipient-repository';
 import { invoiceMessageReason, loadInvoiceState, markInvoiceSent } from './invoice-state';
 import { outreachDeliveryReference, type DeliveryVerification, type DeliveryVerifier } from '@/lib/messaging/delivery-verification';
+import { outreachReceiptFingerprint } from './receipt';
 import { verifyProviderDelivery } from '@/lib/messaging/provider-delivery-verifiers';
 
-export interface OutreachResult { success: boolean; deferred?: boolean; reason?: string; messageId?: string; alreadySent?: boolean; retryAt?: string; channel?: string; recipient?: string; verification?: DeliveryVerification }
+export interface OutreachResult { success: boolean; deferred?: boolean; reason?: string; attemptId?: string; receiptFingerprint?: string; messageId?: string; alreadySent?: boolean; retryAt?: string; channel?: string; recipient?: string; verification?: DeliveryVerification }
 export interface Snapshot { message: any; conversation: any; lead: any; settings: any; conversations?: any[]; sale?: any; reminder?: any; site?: any; lastSentAt?: string | null; sentCount?: number }
 export interface OutreachRepository {
   load(siteId: string, messageId: string): Promise<Snapshot | null>;
@@ -76,12 +77,18 @@ export const outreachRepository: OutreachRepository = {
     const { data: latest, error: readError } = await supabaseAdmin.from('messages').select('custom_data')
       .eq('id', message.id).eq('conversation_id', message.conversation_id).single();
     if (readError) throw readError;
+    // Reconciliation verified a particular saved snapshot (including sender and
+    // any receipt clues). Do not finalize a subsequently edited attempt.
+    if (message.custom_data?.outreach_delivery?.state === 'dispatching'
+      && JSON.stringify(latest.custom_data) !== JSON.stringify(message.custom_data)) throw new Error('Outreach evidence changed');
+    if (latest.custom_data?.outreach_delivery?.state !== 'dispatching' || latest.custom_data?.outreach_delivery?.attempt_id !== marker.attempt_id
+      || latest.custom_data?.status === 'unverified') throw new Error('Durable outreach ownership lost');
     const { data, error } = await supabaseAdmin.from('messages')
-      .update({ custom_data: { ...(latest.custom_data || {}), outreach_delivery: marker,
+      .update({ custom_data: { ...(latest.custom_data || {}), outreach_delivery: { ...latest.custom_data.outreach_delivery, ...marker },
         ...(marker.state === 'sent' ? { ...(latest.custom_data?.voice_mode === 'agent_call' ? {} : { status: 'sent' }),
           provider_message_id: marker.provider_message_id, sent_at: marker.sent_at } : {}) } })
       .eq('id', message.id).eq('conversation_id', message.conversation_id)
-      .eq('custom_data->outreach_delivery->>attempt_id', marker.attempt_id).select('id');
+      .eq('custom_data', JSON.stringify(latest.custom_data)).select('id');
     if (error || !data?.length) throw error || new Error('Durable outreach ownership lost');
     if (marker.state === 'sent' && message.custom_data?.outreach_activity === 'invoices_due') {
       const { data: conversation, error: ce } = await supabaseAdmin.from('conversations').select('site_id').eq('id', message.conversation_id).single();
@@ -110,25 +117,28 @@ export function createOutreachDelivery(deps: {
   const ledger = deps.ledger || createOutreachLedger();
   const prepare = deps.prepare || prepareOutreachDelivery;
   const verify = deps.verify || verifyProviderDelivery;
-  return async (siteId: string, messageId: string): Promise<OutreachResult> => {
+  return async (siteId: string, messageId: string, verifyOnly = false): Promise<OutreachResult> => {
     const now = deps.now?.() || new Date();
     const defer = (reason: string, retryAt = new Date(now.getTime() + 3600000).toISOString()): OutreachResult => ({ success: false, deferred: true, reason, retryAt });
     const uncertain = () => defer('delivery_uncertain', new Date(now.getTime() + 86400000).toISOString());
+    const unverified = (attemptId?: string, verification?: DeliveryVerification): OutreachResult => ({
+      success: false, deferred: false, reason: 'delivery_unverified', ...(attemptId ? { attemptId } : {}), ...(verification ? { verification } : {}),
+    });
     try {
       const snapshot = await repo.load(siteId, messageId);
       if (!snapshot) return { success: false, reason: 'message_not_found' };
       const { message, conversation, lead, settings } = snapshot;
       const data = message.custom_data || {};
-      // Chat audio is not a text outreach payload. Never silently downgrade it.
-      if (data.response_format === 'audio') return { success: false, reason: 'explicit_audio_unsupported' };
       const oldMarker = data.outreach_delivery;
+      const attemptId = typeof oldMarker?.attempt_id === 'string' ? oldMarker.attempt_id : undefined;
+      if (data.status === 'unverified') return unverified(attemptId);
       const recordedLease = oldMarker && typeof oldMarker.attempt_id === 'string' && oldMarker.attempt_id
         && isOutreachActivity(oldMarker.activity) && /^\d{4}-\d{2}-\d{2}$/.test(oldMarker.local_day)
         ? outreachLease({ siteId, activity: oldMarker.activity, day: oldMarker.local_day, messageId, leadId: lead.id }, oldMarker.attempt_id)
         : undefined;
       // Already-sent is checked before current eligibility: this only finalizes
       // a lost successful response and never starts a new provider delivery.
-      if (oldMarker?.state === 'sent' || data.status === 'sent' || data.delivery?.success === true) {
+      if (oldMarker?.state === 'sent' || (data.status === 'sent' && oldMarker?.state !== 'dispatching')) {
         if (data.outreach_activity === 'invoices_due' && oldMarker?.provider_message_id) {
           try { await markInvoiceSent(siteId, message, oldMarker.provider_message_id, oldMarker.sent_at); } catch { return uncertain(); }
         }
@@ -136,22 +146,27 @@ export function createOutreachDelivery(deps: {
           ...(oldMarker?.recipient ? { recipient: oldMarker.recipient, channel: oldMarker.channel } : {}) };
       }
       if (oldMarker?.state === 'dispatching') {
-        // New attempts pin the original provider sender. Legacy markers can be
-        // inspected via their exact connection, but have no positive correlation key.
+        const age = now.getTime() - Date.parse(oldMarker.started_at);
+        const retry = (verification?: DeliveryVerification) => ({ ...defer('delivery_uncertain',
+          new Date(now.getTime() + (age < 60_000 ? 60_000 - age : 3600000)).toISOString()), attemptId, verification });
+        // Give an in-flight provider request time to finish; never reclaim it.
+        if (Number.isFinite(age) && age >= 0 && age < 60_000) return retry();
+        // Never infer an attempt reference or the original sender from current settings.
         if (!recordedLease || message.role !== 'assistant' || !['accepted', 'sending'].includes(data.status)
-          || !isOutreachChannel(oldMarker.channel) || typeof oldMarker.recipient !== 'string'
-          || typeof oldMarker.started_at !== 'string' || !Number.isFinite(Date.parse(oldMarker.started_at))
-          || now.getTime() - Date.parse(oldMarker.started_at) < 60_000) return uncertain();
+          || !isOutreachChannel(oldMarker.channel) || typeof oldMarker.recipient !== 'string' || !oldMarker.recipient.trim()
+          || typeof oldMarker.started_at !== 'string' || !Number.isFinite(age) || age < 0
+          || oldMarker.reference !== outreachDeliveryReference(recordedLease.attemptId) || !oldMarker.sender) {
+          return unverified(attemptId, { state: 'uncertain', reason: 'invalid_identity' });
+        }
         const channels = settings?.channels;
         const connections = Array.isArray(channels?.connections) ? channels.connections.filter((c: any) =>
           c?.id === oldMarker.account_id && c.type === oldMarker.channel) : [];
         const provider = oldMarker.account_id === 'agent_email' && oldMarker.channel === 'email' ? 'agent_email'
           : connections.length === 1 ? 'zavu' : undefined;
         const sender = provider === 'agent_email' ? agentEmailAddress(channels?.agent_email) : connections[0]?.zavu_sender_id;
-        if (!provider || typeof sender !== 'string' || !sender) return { ...uncertain(), verification: { state: 'uncertain', reason: 'unsupported' } };
-        if ((oldMarker.provider && oldMarker.provider !== provider) || (oldMarker.sender && oldMarker.sender !== sender)
-          || (oldMarker.reference && oldMarker.reference !== outreachDeliveryReference(recordedLease.attemptId))) {
-          return { ...uncertain(), verification: { state: 'uncertain', reason: 'invalid_identity' } };
+        if (!provider || oldMarker.channel === 'voice') return unverified(attemptId, { state: 'uncertain', reason: 'unsupported' });
+        if (typeof sender !== 'string' || !sender || oldMarker.provider !== provider || oldMarker.sender !== sender) {
+          return unverified(attemptId, { state: 'uncertain', reason: 'invalid_identity' });
         }
         let verification: DeliveryVerification;
         try {
@@ -159,15 +174,32 @@ export function createOutreachDelivery(deps: {
             startedAt: oldMarker.started_at, reference: oldMarker.reference });
         } catch { verification = { state: 'uncertain', reason: 'lookup_failed' }; }
         // Absence, pending/failure and incomplete history never authorize a resend.
-        if (verification.state !== 'sent' || !oldMarker.reference) return { ...uncertain(), verification };
+        if (verification.state !== 'sent') {
+          if (age < 86400000 && (verification.state === 'not_found' || ['lookup_failed', 'pending'].includes(verification.reason))) return retry(verification);
+          return unverified(attemptId, verification);
+        }
+        // A conflicting stored receipt must survive for review, not be replaced.
+        if ([oldMarker.provider_message_id, data.provider_message_id].some(id => id && id !== verification.messageId)) {
+          return unverified(attemptId, { state: 'uncertain', reason: 'unconfirmed' });
+        }
         // The original attempt captured the lease. Finalization cannot release a newer attempt.
-        try { await ledger.sent(recordedLease, verification.messageId); } catch { /* The DB marker still prevents resends after Redis loss. */ }
         try {
           await repo.mark(message, { ...oldMarker, state: 'sent', provider_message_id: verification.messageId, sent_at: verification.sentAt });
-        } catch { return { ...uncertain(), verification }; }
+        } catch {
+          // A fresh worker CAS will refuse to overwrite a concurrently finalized attempt.
+          return age < 86400000 ? retry(verification) : unverified(attemptId, { state: 'uncertain', reason: 'persistence_failed' });
+        }
+        try { await ledger.sent(recordedLease, verification.messageId); } catch { /* The DB marker still prevents resends after Redis loss. */ }
         return { success: true, alreadySent: true, messageId: verification.messageId, channel: oldMarker.channel, recipient: oldMarker.recipient, verification };
       }
       if (message.role !== 'assistant' || !['accepted', 'sending'].includes(data.status)) return defer('message_not_approved');
+      const receiptFingerprint = outreachReceiptFingerprint(data);
+      if (receiptFingerprint) return { ...unverified(attemptId), ...(!Object.hasOwn(data, 'outreach_delivery') ? { receiptFingerprint } : {}) };
+      if (Object.hasOwn(data, 'outreach_delivery') && oldMarker?.state !== 'blocked') return uncertain();
+      if (verifyOnly) return defer('verification_evidence_changed');
+      if (data.response_format === 'audio') return { success: false, reason: 'explicit_audio_unsupported' };
+      // Reconciliation above is read-only at the provider, even for a snoozed thread.
+      await assertAutomationSendAllowed({ site_id: siteId, message_id: messageId });
       const activity = resolveOutreachActivity(data);
       if (!activity) return defer('outreach_activity_required');
       const invoice = activity === 'invoices_due';
@@ -256,6 +288,9 @@ export function createOutreachDelivery(deps: {
       const marker = { state: 'dispatching', attempt_id: lease.attemptId, activity, account_id: account.id, channel, recipient: recipient.recipient,
         provider: account.provider, ...(sender ? { sender, reference } : {}),
         local_day: day.day, timezone, started_at: dispatchNow.toISOString() };
+      const ambiguousDispatch = () => sender && channel !== 'voice'
+        ? { ...defer('delivery_uncertain', new Date(dispatchNow.getTime() + 60_000).toISOString()), attemptId: lease.attemptId }
+        : unverified(lease.attemptId, { state: 'uncertain', reason: 'unsupported' });
       // A DB write with an unknown result is itself treated conservatively.
       if (!await repo.claim(message, marker)) {
         await ledger.release(lease);
@@ -305,10 +340,15 @@ export function createOutreachDelivery(deps: {
             return defer(blockedReason);
           }
         }
-        await assertAutomationSendAllowed({ site_id: siteId, message_id: messageId,
+        await assertAutomationSendAllowed({ site_id: siteId, message_id: messageId, [ownedOutreachReference]: reference,
           conversation_id: message.conversation_id, message: message.content });
         const sent = await prepared.send(reference);
-        if (!sent.success || !sent.messageId) return uncertain();
+        if (!sent.success || !sent.messageId) {
+          if (typeof sent.messageId === 'string' && sent.messageId) {
+            await repo.mark(message, { ...marker, provider_message_id: sent.messageId });
+          }
+          return ambiguousDispatch();
+        }
         const finalMarker = { ...marker, state: 'sent', provider_message_id: sent.messageId, sent_at: new Date().toISOString() };
         // Either durable success marker is sufficient to prevent retries. If DB
         // persistence fails, retain Redis sent/dispatching and report success.
@@ -320,9 +360,10 @@ export function createOutreachDelivery(deps: {
           await ledger.release(lease);
           return automationSkippedResult(error);
         }
-        return uncertain();
+        return ambiguousDispatch();
       }
     } catch (error) {
+      if (error instanceof AutomationSendSuppressed) return automationSkippedResult(error);
       console.error('[Outreach] Delivery guard failed', error);
       return defer('delivery_guard_unavailable');
     }

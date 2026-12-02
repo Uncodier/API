@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippedResult } from '../automation-send-guard';
+import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippedResult, ownedOutreachReference } from '../automation-send-guard';
 
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { schema: jest.fn(), from: jest.fn() } }));
 
@@ -108,4 +108,20 @@ test('configured tenant schema is used', async () => {
   process.env.NEXT_PUBLIC_APPS_TENANT_SCHEMA = 'apps';
   try { await assertAutomationSendAllowed(input); expect(supabaseAdmin.schema).toHaveBeenCalledWith('apps'); }
   finally { if (previous === undefined) delete process.env.NEXT_PUBLIC_APPS_TENANT_SCHEMA; else process.env.NEXT_PUBLIC_APPS_TENANT_SCHEMA = previous; }
+});
+
+test.each([{ status: 'unverified' }, { status: 'accepted', outreach_delivery: { state: 'dispatching', attempt_id: 'a' } },
+  { status: 'sending', outreach_activity: 'leads_follow_up', external_message_id: 'receipt' }])('generic send cannot bypass outreach quarantine or snooze it: %j', async data => {
+  message.custom_data = data;
+  conversation.automation_paused_until = '2999-01-01T00:00:00Z';
+  await expect(assertAutomationSendAllowed({ ...input, ...{ ownedOutreachReference: 'makinari-outreach-a' } })).rejects.toMatchObject({ status: 409 });
+  expect(writes).toHaveLength(0);
+});
+
+test('only the original server-side owner may perform the initial dispatch', async () => {
+  message.custom_data = { status: 'sending', outreach_delivery: { state: 'dispatching', attempt_id: 'a' } };
+  await expect(assertAutomationSendAllowed({ ...input, [ownedOutreachReference]: 'makinari-outreach-other' })).rejects.toMatchObject({ status: 409 });
+  await expect(assertAutomationSendAllowed({ ...input, [ownedOutreachReference]: 'makinari-outreach-a' })).resolves.toBeUndefined();
+  message.custom_data.status = 'unverified';
+  await expect(assertAutomationSendAllowed({ ...input, [ownedOutreachReference]: 'makinari-outreach-a' })).rejects.toMatchObject({ status: 409 });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { assertAutomationSendAllowed, AutomationSendSuppressed } from '@/lib/services/channels/automation-send-guard';
+import { assertAutomationSendAllowed, AutomationSendSuppressed, ownedOutreachReference } from '@/lib/services/channels/automation-send-guard';
 import { supabaseAdmin } from "@/lib/database/supabase-server";
 import { placeVoiceCall, type ZavuVoiceCall } from "./voice-call-client";
 import { getSiteLicensedResources, isLicensedChannelConnection, requireLicensedChannel } from '@/lib/billing/licensed-resources';
@@ -24,6 +24,7 @@ const TERMINAL_CLIENT_ERROR_MIN = 400;
 const TERMINAL_CLIENT_ERROR_MAX = 499;
 
 export interface PlaceTrackedVoiceCallInput {
+  [ownedOutreachReference]?: string;
   siteId: string;
   to: string;
   greeting?: string;
@@ -199,7 +200,7 @@ export async function placeTrackedVoiceCall(
 ): Promise<PlaceTrackedVoiceCallResult> {
   const attempt: PlacementAttempt = { status: 'placement_unknown', messageValidated: false };
   try {
-    await assertAutomationSendAllowed({ site_id: input.siteId, message_id: input.messageId,
+    await assertAutomationSendAllowed({ [ownedOutreachReference]: input[ownedOutreachReference], site_id: input.siteId, message_id: input.messageId,
       conversation_id: input.conversationId, message: input.greeting ?? input.objective });
     return await placeTrackedVoiceCallAttempt(input, attempt);
   } catch (error) {
@@ -378,7 +379,7 @@ async function placeTrackedVoiceCallAttempt(
       followUpContext: followUp.context,
     });
     await requireLicensedChannel(input.siteId, 'voice', connectionId, senderId);
-    await assertAutomationSendAllowed({ site_id: input.siteId, message_id: input.messageId,
+    await assertAutomationSendAllowed({ [ownedOutreachReference]: input[ownedOutreachReference], site_id: input.siteId, message_id: input.messageId,
       conversation_id: input.conversationId, message: input.greeting ?? input.objective });
     callPlacementAttempted = true;
     attempt.status = 'placement_unknown';

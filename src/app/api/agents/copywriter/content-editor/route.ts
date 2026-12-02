@@ -1,51 +1,22 @@
 import { withAuthorizedCommandRequest } from '@/lib/services/ai/command-http-routing';
 import { NextResponse } from 'next/server';
-import { CommandFactory, ProcessorInitializer } from '@/lib/agentbase';
-import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { buildContentEditingContext, getContextSummary } from '@/lib/helpers/content-context-helper';
-import { v4 as uuidv4 } from 'uuid';
-import { isValidUUID, findContentCreatorAgent, commandService, getCommandDbUuid, waitForCommandCompletion, getContentById, updateContent, getAgentInfo } from './command-helpers-1';
+import { CommandFactory } from '@/lib/agentbase';
+import { isValidUUID, findContentCreatorAgent, commandService, getCommandDbUuid, waitForCommandCompletion } from './command-helpers-1';
+import { authorizeContentEdit, editFailure, editInput, persistContentEdit } from './content-access';
+import { readEditedContent } from './edited-content';
+
 async function handleCommandRequest(request: Request) {
     try {
-        const body = await request.json();
-        const { contentId, siteId, segmentId, campaignId, userId, agent_id, quickAction, styleControls, whatImGoodAt, topicsImInterestedIn, topicsToAvoid, aiPrompt } = body;
-        console.log(`📨 Parámetros recibidos para content-editor: contentId=${contentId}, siteId=${siteId}, agentId=${agent_id}`);
-        if (!contentId) {
-            return NextResponse.json({ success: false, error: { code: 'INVALID_REQUEST', message: 'contentId is required' } }, { status: 400 });
-        }
-        if (!siteId) {
-            return NextResponse.json({ success: false, error: { code: 'INVALID_REQUEST', message: 'siteId is required' } }, { status: 400 });
-        }
-        const originalContent = await getContentById(contentId);
-        if (!originalContent) {
-            return NextResponse.json({ success: false, error: { code: 'CONTENT_NOT_FOUND', message: 'The specified content does not exist' } }, { status: 404 });
-        }
-        const effectiveSegmentId = segmentId || originalContent.segment_id;
-        const effectiveCampaignId = campaignId || originalContent.campaign_id;
-        console.log(`🎯 IDs efectivos: segmentId=${effectiveSegmentId || 'N/A'}, campaignId=${effectiveCampaignId || 'N/A'}`);
-        console.log(`📊 Fuente: segmentId=${segmentId ? 'request' : (originalContent.segment_id ? 'original' : 'N/A')}, campaignId=${campaignId ? 'request' : (originalContent.campaign_id ? 'original' : 'N/A')}`);
-        let effectiveUserId = userId;
-        let effectiveAgentId = agent_id;
-        if (!effectiveAgentId) {
-            const foundAgent = await findContentCreatorAgent(siteId);
-            if (foundAgent) {
-                effectiveAgentId = foundAgent.agentId;
-                if (!effectiveUserId) {
-                    effectiveUserId = foundAgent.userId;
-                }
-                console.log(`🤖 Usando agente con rol "Content Creator & Copywriter" encontrado: ${effectiveAgentId} (user_id: ${effectiveUserId})`);
-            }
-        }
-        if (effectiveAgentId && !effectiveUserId) {
-            const agentInfo = await getAgentInfo(effectiveAgentId);
-            if (!agentInfo) {
-                return NextResponse.json({ success: false, error: { code: 'AGENT_NOT_FOUND', message: 'The specified agent was not found' } }, { status: 404 });
-            }
-            effectiveUserId = agentInfo.user_id;
-        }
-        if (!effectiveUserId) {
-            return NextResponse.json({ success: false, error: { code: 'INVALID_REQUEST', message: 'userId or agent_id is required' } }, { status: 400 });
-        }
+        const parsed = editInput.safeParse(await request.json());
+        if (!parsed.success) return editFailure(400, 'INVALID_REQUEST', 'Invalid content editing request.');
+        const input = parsed.data;
+        const access = await authorizeContentEdit(request, input);
+        if (access instanceof Response) return access;
+        const { db, content: originalContent, userId: effectiveUserId, segmentId: effectiveSegmentId,
+            campaignId: effectiveCampaignId, additionalContext } = access;
+        const { id: contentId, site_id: siteId } = originalContent;
+        const { quickAction, styleControls, whatImGoodAt, topicsImInterestedIn, topicsToAvoid, aiPrompt } = input;
+        const effectiveAgentId = input.agent_id ?? (await findContentCreatorAgent(siteId))?.agentId;
         const defaultStyleControls = {
             tone: "neutral",
             complexity: "moderate",
@@ -60,11 +31,6 @@ async function handleCommandRequest(request: Request) {
             ...(styleControls || {})
         };
         const effectiveQuickAction = quickAction || 'improve';
-        console.log(`👤 Usuario efectivo para el comando: ${effectiveUserId}`);
-        console.log(`🎨 Controles de estilo: ${JSON.stringify(effectiveStyleControls)}`);
-        console.log(`🚀 Acción rápida: ${effectiveQuickAction}`);
-        console.log(`🔍 Construyendo contexto adicional: ${getContextSummary(effectiveSegmentId, effectiveCampaignId)}`);
-        const additionalContext = await buildContentEditingContext(effectiveSegmentId, effectiveCampaignId);
         let contextMessage = `Edit the following content based on the specified parameters:
 
 I need you to produce exceptional quality content that fully addresses the request. Please:
@@ -152,121 +118,23 @@ Original content to edit:
             ],
             modelType: 'openrouter'
         });
-        console.log(`🤖 Usando agente para edición de contenido: ${effectiveAgentId || 'No disponible'}`);
         const internalCommandId = await commandService.submitCommand(command);
-        console.log(`📝 Comando de edición de contenido creado con ID interno: ${internalCommandId}`);
-        let initialDbUuid = await getCommandDbUuid(internalCommandId);
-        if (initialDbUuid) {
-            console.log(`📌 UUID de base de datos obtenido inicialmente: ${initialDbUuid}`);
-        }
+        const initialDbUuid = await getCommandDbUuid(internalCommandId);
         const { command: executedCommand, dbUuid, completed } = await waitForCommandCompletion(internalCommandId);
         const effectiveDbUuid = (dbUuid && isValidUUID(dbUuid)) ? dbUuid : initialDbUuid;
-        if (!completed || !executedCommand) {
-            return NextResponse.json({
-                success: false,
-                error: {
-                    code: 'COMMAND_EXECUTION_FAILED',
-                    message: 'The command did not complete successfully in the expected time'
-                },
-                command_id: effectiveDbUuid || internalCommandId,
-                status: executedCommand?.status || 'unknown'
-            }, { status: 500 });
+        if (!completed || !executedCommand || executedCommand.status !== 'completed') {
+            return editFailure(500, 'COMMAND_EXECUTION_FAILED', 'The editing command did not complete successfully.');
         }
-        let editedContent = {
-            title: originalContent.title,
-            description: originalContent.description,
-            text: originalContent.text,
-            type: originalContent.type
-        };
-        if (executedCommand.results && Array.isArray(executedCommand.results)) {
-            console.log(`Resultados encontrados: ${JSON.stringify(executedCommand.results).substring(0, 200)}...`);
-            const contentResults = executedCommand.results.find((r: any) => r.content && (r.content.title || r.content.description || r.content.text));
-            if (contentResults && contentResults.content) {
-                if (contentResults.content.title)
-                    editedContent.title = contentResults.content.title;
-                if (contentResults.content.description)
-                    editedContent.description = contentResults.content.description;
-                if (contentResults.content.text)
-                    editedContent.text = contentResults.content.text;
-                if (contentResults.content.type)
-                    editedContent.type = contentResults.content.type;
-                console.log(`✅ Contenido editado extraído: ${editedContent.title}`);
-            }
-            else {
-                let foundContent = false;
-                for (const result of executedCommand.results) {
-                    if (result.type === 'content' && result.content) {
-                        if (result.content.title)
-                            editedContent.title = result.content.title;
-                        if (result.content.description)
-                            editedContent.description = result.content.description;
-                        if (result.content.text)
-                            editedContent.text = result.content.text;
-                        if (result.content.type)
-                            editedContent.type = result.content.type;
-                        console.log(`✅ Contenido editado extraído (tipo alternativo): ${editedContent.title}`);
-                        foundContent = true;
-                        break;
-                    }
-                }
-                if (!foundContent) {
-                    for (const result of executedCommand.results) {
-                        if (result.title || result.description || result.text) {
-                            if (result.title)
-                                editedContent.title = result.title;
-                            if (result.description)
-                                editedContent.description = result.description;
-                            if (result.text)
-                                editedContent.text = result.text;
-                            if (result.type)
-                                editedContent.type = result.type;
-                            console.log(`✅ Contenido editado extraído (formato JSON directo): ${editedContent.title}`);
-                            foundContent = true;
-                            break;
-                        }
-                    }
-                }
-                if (!foundContent) {
-                    for (const result of executedCommand.results) {
-                        if (result.text || result.content || result.response || result.result) {
-                            const jsonStr = result.text || result.content || result.response || result.result;
-                            if (typeof jsonStr === 'string') {
-                                try {
-                                    const parsedJson = JSON.parse(jsonStr);
-                                    if (parsedJson.title || parsedJson.description || parsedJson.text) {
-                                        if (parsedJson.title)
-                                            editedContent.title = parsedJson.title;
-                                        if (parsedJson.description)
-                                            editedContent.description = parsedJson.description;
-                                        if (parsedJson.text)
-                                            editedContent.text = parsedJson.text;
-                                        console.log(`✅ Contenido editado extraído (JSON parseado): ${editedContent.title}`);
-                                        foundContent = true;
-                                        break;
-                                    }
-                                }
-                                catch (e) {
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        else {
-            console.warn("⚠️ No se encontraron resultados en el comando ejecutado");
-        }
-        const savedToDatabase = await updateContent(contentId, {
-            title: editedContent.title,
-            description: editedContent.description,
-            text: editedContent.text,
-            updated_at: new Date().toISOString(),
-            command_id: effectiveDbUuid || internalCommandId
-        });
+        const editedContent = readEditedContent(executedCommand.results, originalContent);
+        if (!editedContent) return editFailure(502, 'INVALID_EDIT_RESULT', 'The editor did not return usable content.');
+        const commandId = effectiveDbUuid ?? internalCommandId;
+        if (!isValidUUID(commandId)) return editFailure(503, 'COMMAND_NOT_CONFIRMED', 'The editing command could not be confirmed.');
+        const writeFailure = await persistContentEdit(db, originalContent, editedContent, commandId);
+        if (writeFailure) return writeFailure;
         return NextResponse.json({
             success: true,
             data: {
-                command_id: effectiveDbUuid || internalCommandId,
+                command_id: commandId,
                 status: executedCommand.status,
                 contentId,
                 siteId,
@@ -278,17 +146,16 @@ Original content to edit:
                     text: originalContent.text,
                     type: originalContent.type
                 },
-                edited_content: editedContent,
+                edited_content: { ...editedContent, type: originalContent.type },
                 applied_actions: {
                     quick_action: effectiveQuickAction,
                     style_controls: effectiveStyleControls
                 },
-                saved_to_database: savedToDatabase
+                saved_to_database: true
             }
         }, { status: 200 });
     }
-    catch (error) {
-        console.error('Error al procesar la solicitud:', error);
+    catch {
         return NextResponse.json({ success: false, error: { code: 'INTERNAL_SERVER_ERROR', message: 'An error occurred while processing the request' } }, { status: 500 });
     }
 }

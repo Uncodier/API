@@ -239,7 +239,7 @@ describe('central outreach delivery', () => {
     expect(f.redis.values.has('outreach:{site}:lead:l0')).toBe(false);
     expect(f.send).toHaveBeenCalledTimes(1);
   });
-  test('legacy history absence is exposed but does not unlock or resend', async () => {
+  test('legacy marker without an exact reference is terminal without a lookup, unlock or resend', async () => {
     const f = fixture();
     f.send.mockRejectedValue(new Error('response lost'));
     await f.deliver('site', 'm0');
@@ -250,10 +250,56 @@ describe('central outreach delivery', () => {
     const verify = jest.fn(async () => ({ state: 'not_found' as const }));
     const retry = createOutreachDelivery({ repository: f.repo, ledger: f.redis.ledger, prepare: f.prepare, verify,
       now: () => new Date(now.getTime() + 120_000) });
-    expect(await retry('site', 'm0')).toMatchObject({ reason: 'delivery_uncertain', verification: { state: 'not_found' } });
-    expect(verify).toHaveBeenCalledWith(expect.objectContaining({ provider: 'zavu', sender: 'hi-sender', reference: undefined }));
+    expect(await retry('site', 'm0')).toMatchObject({ reason: 'delivery_unverified', deferred: false, attemptId: marker.attempt_id, verification: { state: 'uncertain', reason: 'invalid_identity' } });
+    expect(verify).not.toHaveBeenCalled();
     expect(f.redis.values.has('outreach:{site}:lead:l0')).toBe(true);
     expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  test('verify_only does not dispatch when evidence disappears before the API read', async () => {
+    const f = fixture();
+    expect(await f.deliver('site', 'm0', true)).toMatchObject({ success: false, deferred: true, reason: 'verification_evidence_changed' });
+    expect(f.prepare).not.toHaveBeenCalled(); expect(f.repo.claim).not.toHaveBeenCalled(); expect(f.redis.evalCommand).not.toHaveBeenCalled();
+  });
+  test.each([{ external_message_id: 'receipt' }, { delivery: { success: true, details: { api_messageId: 'receipt' } } }])(
+    'receipt-only approved messages never dispatch or infer delivery, even with no Redis keys', async clues => {
+      const f = fixture();
+      const data = f.rows.get('m0')!.message.custom_data;
+      Object.assign(data, clues);
+      const result = await f.deliver('site', 'm0');
+      expect(result).toEqual({ success: false, deferred: false, reason: 'delivery_unverified', receiptFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      expect(data).toMatchObject(clues); expect(f.repo.mark).not.toHaveBeenCalled(); expect(f.prepare).not.toHaveBeenCalled();
+    });
+  test('terminal status overrides a stale success clue without sending or verifying again', async () => {
+    const f = fixture();
+    Object.assign(f.rows.get('m0')!.message.custom_data, { status: 'unverified', delivery: { success: true }, outreach_delivery: { state: 'dispatching', attempt_id: 'a' } });
+    expect(await f.deliver('site', 'm0')).toEqual({ success: false, deferred: false, reason: 'delivery_unverified', attemptId: 'a' });
+    expect(f.prepare).not.toHaveBeenCalled(); expect(f.redis.evalCommand).not.toHaveBeenCalled();
+  });
+  test.each([{ state: 'not_found' as const }, { state: 'uncertain' as const, reason: 'lookup_failed' as const }, { state: 'uncertain' as const, reason: 'pending' as const }])(
+    'actionable exact lookup retries are bounded by the original dispatch time: %j', async outcome => {
+      const f = fixture(); f.send.mockResolvedValue({ success: false, messageId: 'possible-receipt' });
+      const first = await f.deliver('site', 'm0');
+      const marker = f.rows.get('m0')!.message.custom_data.outreach_delivery;
+      expect(marker).toMatchObject({ state: 'dispatching', provider_message_id: 'possible-receipt', attempt_id: first.attemptId });
+      const verify = jest.fn(async () => outcome);
+      const reconcile = (offset: number) => createOutreachDelivery({ repository: f.repo, ledger: f.redis.ledger, prepare: f.prepare, verify,
+        now: () => new Date(now.getTime() + offset) })('site', 'm0', true);
+      expect(await reconcile(120_000)).toMatchObject({ success: false, deferred: true, attemptId: first.attemptId, verification: outcome });
+      expect(await reconcile(86400000)).toEqual({ success: false, deferred: false, reason: 'delivery_unverified', attemptId: first.attemptId, verification: outcome });
+      expect(f.send).toHaveBeenCalledTimes(1); expect(f.redis.values.has('outreach:{site}:lead:l0')).toBe(true);
+    });
+  test('unsupported SMTP timeout is immediately terminal and preserves its durable dispatch guard', async () => {
+    const f = fixture(); f.config.activities[cold].channel_accounts.email = ['email'];
+    f.send.mockRejectedValue(new Error('response lost'));
+    const result = await f.deliver('site', 'm0');
+    expect(result).toMatchObject({ reason: 'delivery_unverified', deferred: false, attemptId: expect.any(String), verification: { reason: 'unsupported' } });
+    expect(f.rows.get('m0')!.message.custom_data.outreach_delivery).toMatchObject({ state: 'dispatching', attempt_id: result.attemptId });
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  test('terminal unverified history blocks a fresh message even without a dispatch marker', async () => {
+    const f = fixture(); f.extras.push({ id: 'legacy', role: 'assistant', custom_data: { status: 'unverified', delivery: { success: true } } });
+    expect(await f.deliver('site', 'm0')).toMatchObject({ deferred: true, reason: 'delivery_uncertain' });
+    expect(f.prepare).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
   });
   test('Redis unavailable fails closed before durable claim or sending', async () => {
     const f = fixture();

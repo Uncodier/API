@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { assertAutomationSendAllowed, AutomationSendSuppressed } from '@/lib/services/channels/automation-send-guard';
+import { assertAutomationSendAllowed, AutomationSendSuppressed, ownedOutreachReference } from '@/lib/services/channels/automation-send-guard';
 import { sendChannelMessage } from '@/lib/services/zavu/client';
 import { EmailSendService } from '@/lib/services/email/EmailSendService';
 import { AgentMailSendService } from '@/lib/services/email/AgentMailSendService';
@@ -36,7 +36,7 @@ export async function prepareOutreachDelivery(ctx: DeliveryContext): Promise<Pre
       }
     }
     await assertAutomationSendAllowed({ site_id: ctx.siteId, conversation_id: ctx.conversation.id,
-      message_id: ctx.message.id, message: ctx.message.content });
+      [ownedOutreachReference]: reference, message_id: ctx.message.id, message: ctx.message.content });
     return prepared.send(reference);
   } };
 }
@@ -60,10 +60,10 @@ async function prepareDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> 
   if (account.channel === 'voice') {
     if (account.provider !== 'zavu') return { reason: 'selected_account_unavailable' };
     if (mediaUrl || !text?.trim() || text.length > 1000) return { reason: 'invalid_voice_greeting' };
-    return { send: async () => {
+    return { send: async reference => {
       // Only called after central daily/message/lead claim. Call opt-outs and selected
       // site-owned sender are checked afresh by the existing tracked-call service.
-      const result = await placeTrackedVoiceCall({ siteId, to, greeting: text, messageId: message.id,
+      const result = await placeTrackedVoiceCall({ [ownedOutreachReference]: reference, siteId, to, greeting: text, messageId: message.id,
         conversationId: conversation.id, leadId: lead.id, selectedConnectionId: account.id, selectedSenderId: c.zavu_sender_id,
         objective: message.custom_data?.voice_objective, additionalContext: message.custom_data?.voice_additional_context || message.custom_data?.voice_context });
       return { success: !!result.call?.id, messageId: result.call?.id };
@@ -103,15 +103,15 @@ async function prepareDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> 
   if (account.channel === 'email') {
     const attachments = media ? [await resolveEmailMediaAttachment(media)] : undefined;
     const signature = await EmailSignatureService.generateAgentSignature(siteId).catch(() => ({ formatted: '' }));
-    const emailParams = { ...common, email: to, subject: merged.subject || subject, message: text, trackingId: message.id, signatureHtml: signature.formatted,
+    const emailParams = (reference?: string) => ({ ...common, email: to, subject: merged.subject || subject, message: text, trackingId: message.id, signatureHtml: signature.formatted,
       ...(attachments ? { attachments } : {}),
-      automationIdentity: { site_id: siteId, conversation_id: conversation.id, message_id: message.id, message: message.content } };
+      automationIdentity: { [ownedOutreachReference]: reference, site_id: siteId, conversation_id: conversation.id, message_id: message.id, message: message.content } });
     if (account.provider === 'agent_email') {
       if (!process.env.AGENTMAIL_API_KEY) return { reason: 'selected_account_unavailable' };
       const address = agentEmailAddress(c)!;
       const [username, domain] = address.split('@');
       return { send: async reference => {
-        const result = await AgentMailSendService.sendViaAgentMail({ ...emailParams, username, domain, senderEmail: address, preserveMessageMetadata: true,
+        const result = await AgentMailSendService.sendViaAgentMail({ ...emailParams(reference), username, domain, senderEmail: address, preserveMessageMetadata: true,
           ...(reference ? { deliveryReference: reference } : {}) });
         return { success: result.success && result.status === 'sent' && !!result.external_message_id, messageId: result.external_message_id };
       } };
@@ -124,8 +124,8 @@ async function prepareDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> 
     const smtpConfig = { user: c.email, email: c.email, password,
       smtpHost: token.smtpHost || c.outgoingServer || 'smtp.gmail.com',
       smtpPort: token.smtpPort || c.outgoingPort || 587 };
-    return { send: async () => {
-      const result = await EmailSendService.sendEmail({ ...emailParams, from: '', fromEmail: c.email, smtpConfig });
+    return { send: async reference => {
+      const result = await EmailSendService.sendEmail({ ...emailParams(reference), from: '', fromEmail: c.email, smtpConfig });
       if (result.skipped) throw new AutomationSendSuppressed(result.reason === 'stale_automatic_reply' ? 'stale_automatic_reply' : 'agent_snoozed');
       return { success: result.success && result.status === 'sent' && !!(result.envelope_id || result.email_id), messageId: result.envelope_id || result.email_id };
     } };

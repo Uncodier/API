@@ -1,7 +1,14 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
+import { resolveOutreachActivity } from '../outreach/policy';
+import { outreachReceiptFingerprint } from '../outreach/receipt';
+import { outreachDeliveryReference } from '@/lib/messaging/delivery-verification';
+
+// A server-only capability: never grant a bypass from a caller-supplied JSON field.
+export const ownedOutreachReference = Symbol('owned outreach dispatch');
 
 export interface AutomationSendIdentity {
   site_id: string;
+  [ownedOutreachReference]?: string;
   /** Server-generated claim owner, only supplied before its first dispatch. */
   ownedChannelAttemptId?: string;
   conversation_id?: string;
@@ -53,6 +60,16 @@ export async function assertAutomationSendAllowed(input: AutomationSendIdentity,
       .eq('id', input.message_id).eq('conversation_id', conversationId).maybeSingle();
     if (error || !data) throw new Error('Send message scope could not be verified');
     message = data;
+    const metadata = message.custom_data || {};
+    const marker = metadata.outreach_delivery;
+    const owner = input[ownedOutreachReference];
+    const ownsDispatch = !!owner && marker?.state === 'dispatching' && typeof marker.attempt_id === 'string'
+      && owner === outreachDeliveryReference(marker.attempt_id);
+    if (metadata.status === 'unverified' || (owner && !ownsDispatch)
+      || (!ownsDispatch && ((Object.hasOwn(metadata, 'outreach_delivery') && marker?.state !== 'blocked')
+        || (resolveOutreachActivity(metadata) && outreachReceiptFingerprint(metadata))))) {
+      throw Object.assign(new Error('Outreach message is not available for dispatch'), { status: 409 });
+    }
     if (message.role === 'team_member') {
       if (typeof input.message !== 'string' || message.content !== input.message) {
         throw new Error('Human send requires matching saved content');

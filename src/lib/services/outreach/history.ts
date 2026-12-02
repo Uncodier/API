@@ -20,7 +20,7 @@ export function summarizeOutreachHistory(messages: any[]) {
   let lastSentAt = 0;
   for (const m of messages) {
     const d = m.custom_data || {};
-    if (d.outreach_delivery?.state === 'dispatching') uncertain = true;
+    if (d.outreach_delivery?.state === 'dispatching' || d.status === 'unverified') { uncertain = true; continue; }
     // A collection touch is not an unanswered sales-prospecting touch.
     if (d.outreach_activity === 'invoices_due' || d.outreach_delivery?.activity === 'invoices_due') continue;
     if (m.role !== 'assistant' || !(d.status === 'sent' || d.delivery?.success === true || d.outreach_delivery?.state === 'sent')) continue;

@@ -7,7 +7,7 @@ const LOOKUP_TIMEOUT_MS = 5000;
 const CLOCK_SKEW_MS = 60_000;
 const address = (value: string) => (value.match(/<([^<>]+)>\s*$/)?.[1] || value).trim().toLowerCase();
 
-interface HistoryRow { id: string; at: string; reference?: string; confirmed: boolean }
+interface HistoryRow { id: string; at: string; reference?: string; confirmed: boolean; pending?: boolean }
 
 function scanHistory(load: (lookup: Parameters<DeliveryVerifier>[0], cursor: string | undefined, signal: AbortSignal) =>
 Promise<{ rows: HistoryRow[]; next?: string | null }>): DeliveryVerifier {
@@ -23,9 +23,9 @@ Promise<{ rows: HistoryRow[]; next?: string | null }>): DeliveryVerifier {
       for (const row of rows) {
         const at = Date.parse(row.at);
         if (lookup.reference && row.reference === lookup.reference) {
-          if (!row.id || !Number.isFinite(at) || at < earliest) return { state: 'uncertain', reason: 'unconfirmed' };
+          if (typeof row.id !== 'string' || !row.id.trim() || !Number.isFinite(at) || at < earliest) return { state: 'uncertain', reason: 'unconfirmed' };
           const previous = matches.get(row.id);
-          matches.set(row.id, { ...row, confirmed: row.confirmed && (!previous || previous.confirmed) });
+          matches.set(row.id, { ...row, confirmed: row.confirmed && (!previous || previous.confirmed), pending: row.pending && (!previous || previous.pending) });
         } else if ((!lookup.reference || !row.reference) && (!Number.isFinite(at) || at >= earliest)) {
           unidentified = true;
         }
@@ -33,6 +33,7 @@ Promise<{ rows: HistoryRow[]; next?: string | null }>): DeliveryVerifier {
       if (next === undefined || next === null) {
         const [match] = matches.values();
         if (matches.size === 1 && match.confirmed) return { state: 'sent', messageId: match.id, sentAt: new Date(match.at).toISOString() };
+        if (matches.size === 1 && match.pending) return { state: 'uncertain', reason: 'pending' };
         if (matches.size || unidentified) return { state: 'uncertain', reason: 'unconfirmed' };
         return { state: 'not_found' };
       }
@@ -59,6 +60,7 @@ const verifyZavu = scanHistory(async (lookup, cursor, signal) => {
     && (!row.senderId || row.senderId === lookup.sender) && (lookup.channel === 'email'
       ? address(row.to) === address(lookup.recipient) : row.to === lookup.recipient)).map(row => ({
     id: row.id, at: row.createdAt, reference: row.metadata?.makinari_outreach_ref,
+    pending: row.senderId === lookup.sender && ['queued', 'sending'].includes(row.status),
     confirmed: row.senderId === lookup.sender && ['sent', 'delivered', 'read'].includes(row.status),
   })) };
 });
@@ -69,11 +71,11 @@ const verifyAgentMail = scanHistory(async (lookup, cursor, signal) => {
   if (cursor) query.set('page_token', cursor);
   const { messages, next_page_token } = await listInboxMessages(lookup.sender, query, signal);
   return { next: next_page_token, rows: messages.filter(row => row.inbox_id === lookup.sender
-    && address(row.from) === address(lookup.sender) && row.to.some(to => address(to) === address(lookup.recipient))).map(row => ({
+    && address(row.from) === address(lookup.sender) && row.to.length === 1 && address(row.to[0]) === address(lookup.recipient)).map(row => ({
     id: row.message_id, at: row.timestamp,
     reference: row.labels.find(label => label === lookup.reference),
-    // Outgoing records carrying our send-time label confirm submission, not inbox delivery.
-    confirmed: !row.labels.some(label => ['draft', 'bounced', 'rejected', 'failed'].includes(label)),
+    // Require positive send evidence, not merely the absence of a failure label.
+    confirmed: row.labels.includes('sent') && !row.labels.some(label => ['draft', 'bounced', 'rejected', 'failed'].includes(label)),
   })) };
 });
 

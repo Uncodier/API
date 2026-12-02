@@ -12,5 +12,6 @@ export default {
     '<rootDir>/src/lib/agentbase/services/command/__tests__/**/*.test.ts',
     '<rootDir>/src/lib/database/__tests__/command-db.test.ts',
     '<rootDir>/src/app/api/agents/dataAnalyst/__tests__/**/*.test.ts',
+    '<rootDir>/src/app/api/agents/copywriter/content-editor/__tests__/**/*.test.ts',
   ],
 };

@@ -26,14 +26,12 @@ test('Zavu follows pagination and verifies only the exact outgoing attempt', asy
 
 test.each(['queued', 'failed', 'sending'])('a Zavu record in %s is not proof of success', async status => {
   zavu.mockResolvedValue({ items: [{ ...row, status }] });
-  await expect(verifyProviderDelivery(lookup)).resolves.toEqual({ state: 'uncertain', reason: 'unconfirmed' });
+  await expect(verifyProviderDelivery(lookup)).resolves.toEqual({ state: 'uncertain', reason: status === 'failed' ? 'unconfirmed' : 'pending' });
 });
 
-test('an exhausted legacy lookup can report absence, but cannot reconcile a nearby unrelated message', async () => {
-  const legacy = { ...lookup, reference: undefined };
-  zavu.mockResolvedValueOnce({ items: [{ ...row, createdAt: '2026-11-28T16:00:34Z' }] }).mockResolvedValueOnce({ items: [row] });
-  await expect(verifyProviderDelivery(legacy)).resolves.toEqual({ state: 'not_found' });
-  await expect(verifyProviderDelivery(legacy)).resolves.toEqual({ state: 'uncertain', reason: 'unconfirmed' });
+test('missing attempt reference does not query provider history or guess from nearby messages', async () => {
+  await expect(verifyProviderDelivery({ ...lookup, reference: undefined })).resolves.toEqual({ state: 'uncertain', reason: 'invalid_identity' });
+  expect(zavu).not.toHaveBeenCalled();
 });
 
 test('multiple candidates, incomplete history and provider errors do not confirm a send', async () => {
@@ -48,11 +46,13 @@ test('multiple candidates, incomplete history and provider errors do not confirm
 test('AgentMail looks up the exact source inbox, recipient and outbound label', async () => {
   const sender = 'agent@example.test';
   const message = { inbox_id: sender, from: `Agent <${sender}>`, to: [`Lead <${lookup.recipient}>`],
-    message_id: 'agentmail-id', labels: [lookup.reference], timestamp: row.createdAt };
+    message_id: 'agentmail-id', labels: [lookup.reference, 'sent'], timestamp: row.createdAt };
   agentMail.mockResolvedValue({ messages: [{ ...message, from: 'another@example.test' }, message] });
   await expect(verifyProviderDelivery({ ...lookup, provider: 'agent_email', sender })).resolves.toEqual({
     state: 'sent', messageId: message.message_id, sentAt: message.timestamp,
   });
+  agentMail.mockResolvedValue({ messages: [{ ...message, labels: [lookup.reference] }] });
+  await expect(verifyProviderDelivery({ ...lookup, provider: 'agent_email', sender })).resolves.toEqual({ state: 'uncertain', reason: 'unconfirmed' });
   expect(agentMail.mock.calls[0][0]).toBe(sender);
   expect(agentMail.mock.calls[0][1].get('labels')).toBe(lookup.reference);
   expect(zavu).not.toHaveBeenCalled();

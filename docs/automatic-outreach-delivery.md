@@ -52,7 +52,7 @@ availableOutreachRecipients({ siteId, lead, channels, conversations? })
 - Historical webhook `lead.phone` used as platform ID is accepted only with exact matching `lead.origin`, a valid non-telephone identity and no social-comment ambiguity. No prefix stripping or `+52` corruption recovery is attempted.
 - Public comments and Outstand metadata never establish direct Zavu chat reachability. If same-channel comments or lead `social_handle`/`social_network` metadata make a profile ambiguous, a known explicit direct conversation is required; its identity takes precedence.
 
-The send request remains `{site_id,message_id}`. Confirmed responses and central markers include optional `channel` / `recipient` for accurate workflow bookkeeping. Missing/unsafe recipient returns a deferral without fallback or deleting contact data.
+New sends use `{site_id,message_id}`. Confirmed responses and central markers include optional `channel` / `recipient` for accurate workflow bookkeeping. Missing/unsafe recipient returns a deferral without fallback or deleting contact data.
 
 ### Voice and media
 
@@ -92,7 +92,12 @@ Before transport, a compare-and-set writes `custom_data.outreach_delivery` with 
 
 Transport is called once. Confirmed provider identity writes `state: sent`/`sent_at` and finalizes Redis. Any timeout/error/missing provider ID retains the durable marker and non-expiring lease. On a later call (at least one minute after the attempt began), the delivery-verification library selects the original provider adapter and reads the provider's history. Zavu messaging stores an attempt reference in message metadata (also used as its idempotency key); AgentMail stores it as a message label. An exact positive match finalizes that same attempt in DB and Redis without calling send again. `sent` here confirms provider submission; it does not imply inbox receipt.
 
-The API exposes the lookup outcome as `verification`. `not_found` means the matching history was exhausted without a record, not proof of non-delivery. A missing record, an ambiguous match, a failed/incomplete lookup, or an unsupported provider never releases the lease or enqueues a resend. Legacy attempts without a reference can be inspected for absence but cannot be automatically marked sent. SMTP, legacy Twilio/WhatsApp and Zavu voice currently require manual reconciliation because this flow has no exact lookup for an ambiguous attempt on those transports. Only proven never-delivered attempts can be manually released after checking both DB and Redis.
+The worker passes `verify_only: true` with `site_id` and `message_id` when checking a previously attempted message. This mode never reserves a slot or dispatches, even if the evidence disappears. The endpoint returns HTTP 200 for both outcomes:
+
+- `success: false, deferred: true, reason: "delivery_uncertain", retryAt`: wait; for a durable attempt retry **verification only**. A fresh attempt gets at least one minute to finish. A missing record, transient lookup failure or pending exact record may be checked again within 24 hours of dispatch. Absence does not establish non-delivery.
+- `success: false, deferred: false, reason: "delivery_unverified"`: stop. A legacy attempt without a pinned sender/provider/reference, unsupported transport, ambiguous record, exhausted verification window or incomplete scan cannot be automatically marked sent. The worker should persist `custom_data.status = "unverified"` only after a fresh guarded read matching `attemptId` (or `receiptFingerprint` for a receipt-only legacy row). Keep **all** receipt clues and `outreach_delivery.state = "dispatching"`; never release the lease or requeue a send. Provider results, when available, are in `verification`.
+
+Only an exact positive provider match permits reconciliation to `sent`. A local receipt clue alone is never confirmation.
 
 History paginates tenant conversation joins; histories at/above 20,000 rows defer rather than silently undercount. Recipient removal/unsubscribe/assignment/quarantine and inactive/segment/day changes defer without deleting contact data.
 

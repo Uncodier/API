@@ -34,3 +34,16 @@ test('central accepted-call marker preserves voice terminal callback status and 
   expect(update).toHaveBeenCalledWith({ custom_data: expect.objectContaining({ status: 'failed', call_status: 'no_answer', duration_seconds: 12,
     provider_call_id: 'call', outreach_delivery: expect.objectContaining({ state: 'sent' }) }) });
 });
+
+test('reconciliation cannot overwrite changed evidence even when the attempt ID is unchanged', async () => {
+  const data = { status: 'sending', outreach_delivery: { state: 'dispatching', attempt_id: 'attempt' } };
+  const update = jest.fn();
+  (supabaseAdmin.from as jest.Mock).mockImplementation(() => {
+    const q: any = { select: () => q, eq: () => q, update,
+      single: async () => ({ data: { custom_data: { ...data, provider_message_id: 'new-clue' } } }) };
+    return q;
+  });
+  await expect(outreachRepository.mark({ id: 'message', conversation_id: 'conversation', custom_data: data },
+    { state: 'sent', attempt_id: 'attempt' })).rejects.toThrow('evidence changed');
+  expect(update).not.toHaveBeenCalled();
+});

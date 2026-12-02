@@ -32,6 +32,8 @@ curl -X POST "https://backend.makinari.com/api/agents/cmo/message" \
 
 Other role prefixes follow the same pattern: `/api/agents/sales/...`, `/api/agents/customerSupport/message`, `/api/agents/email/reply`, `/api/agents/copywriter/content-editor`.
 
+The content editor requires a signed-in workspace user with permission to edit the document. A successful edit saves the new copy and its revision history in the same update. The history keeps the original and up to three recent full versions, with older versions summarized. Existing instructions remain separate from the managed history. A `409` means the document changed during generation; reload it before trying again.
+
 ### Inbound channel messages
 
 `POST /api/agent/message` is for admission, not direct chat. Its first supported input is an original Zavu inbound message envelope with its `X-Zavu-Signature`. Do not send a site API key or choose an agent in the body. Keep the existing Zavu webhook registered for lifecycle and delivery events; its inbound messages already use the same admission path. The chat widget keeps its workflow and status URLs.
