@@ -31,6 +31,20 @@ beforeEach(() => {
   });
 });
 
+it('stores the exact worker owner while submission is still in flight and preserves it when pending', async () => {
+  const owner = { workflow_id: 'workflow', run_id: 'run' };
+  const template = { id: 'template', language: 'en' };
+  attempt.mockImplementationOnce(async input => {
+    await input.bindZavuTemplate(template);
+    await input.verifyBinding();
+    expect(ctx.metadata.whatsapp_text_delivery).toMatchObject({ state: 'attempting', workflow_owner: owner, template });
+    return { kind: 'pending', template };
+  });
+  expect(await sendRoutedText(id, owner)).toMatchObject({ status: 'template_pending', template_id: 'template' });
+  expect(ctx.metadata.whatsapp_text_delivery).toMatchObject({ state: 'pending', workflow_owner: owner,
+    route: { provider: 'zavu' }, template: { id: 'template' } });
+});
+
 it('unbound refusal tries the next eligible connection once, including a different provider; replay never sends', async () => {
   attempt.mockResolvedValueOnce({ kind: 'unavailable', reason: 'sender unavailable' })
     .mockResolvedValueOnce({ kind: 'unavailable', reason: 'sender unavailable' })

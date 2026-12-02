@@ -2,6 +2,7 @@ import { receiveZavuWebhook } from '@/lib/services/zavu/receive-webhook';
 import { reconcilePinnedDeliveryEvent } from '@/lib/services/zavu/pinned-delivery-events';
 import { reconcileAudioDeliveryEvent } from '@/lib/services/zavu/audio-delivery-events';
 import { reconcileTemplateDeliveryEvent } from '@/lib/services/zavu/template-delivery-events';
+import { wakeApprovedRoutedTemplate } from '@/lib/services/zavu/template-approval-event';
 import { handleWhatsAppAppEcho, isWhatsAppAppEcho } from '@/lib/services/zavu/whatsapp-app-echo';
 import { handleDomainStatusChanged, handleInvitationStatusChanged, handleVoiceCallEvent } from '@/lib/services/zavu/webhook-handlers';
 
@@ -15,6 +16,9 @@ async function handleLifecycleEvent(event: any, verifiedSiteId?: string, verifie
     return;
   }
   switch (event.type) {
+    case 'template.status_changed':
+      await wakeApprovedRoutedTemplate(event, verifiedSiteId);
+      break;
     case 'invitation.status_changed':
       await handleInvitationStatusChanged(event.data || {});
       break;

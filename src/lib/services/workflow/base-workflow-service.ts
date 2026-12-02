@@ -1,4 +1,4 @@
-import { Connection, Client } from '@temporalio/client';
+import { Connection, Client, WorkflowNotFoundError } from '@temporalio/client';
 
 export interface WorkflowExecutionOptions {
   priority?: 'low' | 'medium' | 'high';
@@ -300,6 +300,18 @@ export abstract class BaseWorkflowService {
           validationResult: config.validationResult
         }
       };
+    }
+  }
+
+  public async wakeRoutedZavuTemplate(owner: { workflow_id: string; run_id: string },
+    wake: { message_id: string; template_id: string; connection_id: string }): Promise<void> {
+    const client = await this.initializeClient();
+    try {
+      await client.withDeadline(Date.now() + 5_000, () => client.workflow.getHandle(owner.workflow_id, owner.run_id)
+        .signal('zavuRoutedWhatsAppTemplateApproved', wake));
+    } catch (error) {
+      // Never start a new run or signal a replacement execution.
+      if (!(error instanceof WorkflowNotFoundError)) throw error;
     }
   }
 

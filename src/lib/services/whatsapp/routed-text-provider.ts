@@ -22,6 +22,7 @@ export type RoutedTextResult =
 type Input = {
   siteId: string; messageId: string; conversationId: string; recipient: string; text: string;
   route: TextRoute; template?: TextTemplate; forceTemplate: boolean; verifyBinding: () => Promise<void>;
+  bindZavuTemplate: (template: TextTemplate) => Promise<void>;
 };
 type StopResult = Exclude<RoutedTextResult, { kind: 'accepted' }>;
 type TwilioConfig = NonNullable<Awaited<ReturnType<typeof exactWhatsAppConfig>>>;
@@ -141,10 +142,13 @@ async function zavu(input: Input, language?: string): Promise<RoutedTextResult> 
   if (!input.template) {
     const created = await io(() => createZavuTemplate({ name, language, body: input.text }), error => mutationError(error, 'template creation'));
     if (created.status !== 'draft' || !matches(created, created.id)) return mismatch();
+    const ref = { id: created.id, name, language };
+    // Provider approval can reach the webhook before the submit response.
+    await input.bindZavuTemplate(ref);
     await admitZavu(input);
     const submitted = await io(() => submitZavuTemplate(created.id, senderId), error => mutationError(error, 'template submission'));
     if (!matches(submitted, created.id)) return mismatch();
-    return terminal(submitted) ? rejected() : pending({ id: created.id, name, language });
+    return terminal(submitted) ? rejected() : pending(ref);
   }
 
   const ref = input.template;

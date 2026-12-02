@@ -26,6 +26,16 @@ it('does not turn a storage conflict into permission to resend', async () => {
   expect(await res.json()).toMatchObject({ success: false, status: 'needs_reconciliation', message_id: id.message_id });
 });
 
+it('passes an exact Temporal owner separately from the saved message identity', async () => {
+  const owner = { workflow_id: 'routed-workflow', run_id: '00000000-0000-4000-8000-000000000004' };
+  jest.mocked(sendRoutedText).mockResolvedValue({ status: 'template_pending', success: true, message_id: id.message_id,
+    provider: 'zavu', connection_id: 'connection', template_id: 'template', provider_message_id: undefined, reason: undefined });
+  expect((await post({ ...id, workflow_owner: { ...owner, recipient: 'override' } })).status).toBe(400);
+  expect((await post({ ...id, workflow_owner: owner })).status).toBe(202);
+  expect(sendRoutedText).toHaveBeenCalledTimes(1);
+  expect(sendRoutedText).toHaveBeenCalledWith(id, owner);
+});
+
 const binding = { connection_id: 'chosen', provider: 'zavu', template_id: 'tpl', attempt_id: '00000000-0000-4000-8000-000000000004' };
 const get = () => GET(new Request(`https://example.test/send?${new URLSearchParams(id)}`));
 const patch = (body: object) => PATCH(new Request('https://example.test/send', { method: 'PATCH', body: JSON.stringify(body) }));

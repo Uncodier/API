@@ -22,7 +22,7 @@ const body = ' Áda,  aquí está tu respuesta.\n**Gracias** 👩‍💻  ';
 const verify = jest.fn(async () => { events.push('verify'); });
 const input = (route: TextRoute = zRoute, changes: Partial<Input> = {}): Input => ({
   siteId: 'site', conversationId: 'chat', messageId: 'saved', recipient, text: body, route,
-  forceTemplate: false, verifyBinding: verify, ...changes,
+  forceTemplate: false, verifyBinding: verify, bindZavuTemplate: async () => {}, ...changes,
 });
 const contentUrl = 'https://content.twilio.com/v1/Content';
 const tSend = `https://api.twilio.com/2010-04-01/Accounts/${account}/Messages.json`;
@@ -108,6 +108,18 @@ async function submitted(route: TextRoute): Promise<TextTemplate> {
   if (result.kind !== 'pending') throw new Error('Expected a pending template');
   return result.template;
 }
+
+it('binds the exact Zavu template before submit, and never submits if binding fails', async () => {
+  const bind = jest.fn(async (ref: TextTemplate) => {
+    expect(ref.id).toBe('tpl_z');
+    expect(urls()).toEqual([`POST ${zApi}/templates`]);
+    throw new Error('Lost receipt ownership');
+  });
+  await expect(attemptRoutedText(input(zRoute, { forceTemplate: true, bindZavuTemplate: bind })))
+    .rejects.toThrow('Lost receipt ownership');
+  expect(bind).toHaveBeenCalledTimes(1);
+  expect(urls()).toEqual([`POST ${zApi}/templates`]);
+});
 function expectSafe(result: RoutedTextResult, kind: string) {
   expect(result.kind).toBe(kind);
   for (const value of [token, otherToken, zKey, body, recipient]) expect(JSON.stringify(result)).not.toContain(value);

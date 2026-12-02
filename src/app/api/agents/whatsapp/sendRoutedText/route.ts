@@ -6,6 +6,8 @@ import { sendRoutedText } from '@/lib/services/whatsapp/routed-text';
 import { readRoutedTextOutcome, stopRoutedTextPoll } from '@/lib/services/whatsapp/routed-text-recovery';
 
 const identity = z.object({ site_id: z.string().uuid(), conversation_id: z.string().uuid(), message_id: z.string().uuid() }).strict();
+const sendIdentity = identity.extend({ workflow_owner: z.object({ workflow_id: z.string().min(1).max(1000),
+  run_id: z.string().uuid() }).strict().optional() });
 const binding = identity.extend({ attempt_id: z.string().uuid(), connection_id: z.string().min(1).max(200),
   provider: z.enum(['zavu', 'twilio']), template_id: z.string().min(1).max(200) });
 const headers = { 'Cache-Control': 'no-store, private' };
@@ -32,10 +34,11 @@ export async function PATCH(request: Request) {
 /** Internal worker only. Never accept a caller-supplied route, recipient or template SID. */
 export async function POST(request: Request) {
   if (!isInternalServiceRequest(request)) return NextResponse.json({ success: false }, { status: 403 });
-  const input = identity.safeParse(await request.json().catch(() => null));
+  const input = sendIdentity.safeParse(await request.json().catch(() => null));
   if (!input.success) return NextResponse.json({ success: false, error: 'Invalid WhatsApp message identity' }, { status: 400 });
   try {
-    const result = await sendRoutedText(input.data);
+    const { workflow_owner, ...id } = input.data;
+    const result = await (workflow_owner ? sendRoutedText(id, workflow_owner) : sendRoutedText(id));
     return NextResponse.json(result, { status: result.status === 'template_pending' ? 202 : 200 });
   } catch (err) {
     if (err instanceof AutomationSendSuppressed) return NextResponse.json({ success: true, status: 'skipped', skipped: true,

@@ -2,6 +2,8 @@ import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/integrations/zavu/webhook/route";
 import { reconcileTemplateDeliveryEvent } from '@/lib/services/zavu/template-delivery-events';
+import { wakeApprovedRoutedTemplate } from '@/lib/services/zavu/template-approval-event';
+jest.mock('@/lib/services/zavu/template-approval-event', () => ({ wakeApprovedRoutedTemplate: jest.fn() }));
 import { reconcilePinnedDeliveryEvent } from '@/lib/services/zavu/pinned-delivery-events';
 jest.mock('@/lib/services/zavu/pinned-delivery-events', () => ({ reconcilePinnedDeliveryEvent: jest.fn() }));
 import { reconcileAudioDeliveryEvent } from '@/lib/services/zavu/audio-delivery-events';
@@ -86,6 +88,18 @@ describe("Zavu Webhook Dispatch", () => {
       body: rawBody,
     });
   };
+
+  it('only dispatches an authenticated, newly claimed template status event', async () => {
+    const payload = { id: 'evt-approval', type: 'template.status_changed', senderId: 'snd_123',
+      data: { templateId: 'template', currentStatus: 'approved' } };
+    expect((await POST(createRequest(payload, 'invalid-secret'))).status).toBe(401);
+    expect(wakeApprovedRoutedTemplate).not.toHaveBeenCalled();
+    expect((await POST(createRequest(payload))).status).toBe(200);
+    expect(wakeApprovedRoutedTemplate).toHaveBeenCalledWith(payload, undefined);
+    jest.mocked(webhookClaims.claimProviderWebhookEvent).mockResolvedValueOnce({ state: 'completed' });
+    expect((await POST(createRequest(payload))).status).toBe(200);
+    expect(wakeApprovedRoutedTemplate).toHaveBeenCalledTimes(1);
+  });
 
   it("should dispatch message.inbound to handleInboundMessage", async () => {
     const payload = {

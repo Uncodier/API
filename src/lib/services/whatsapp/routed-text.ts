@@ -14,6 +14,8 @@ const scopeKey = (id: RoutedIdentity, ctx: RoutedContext) => createHash('sha256'
   id.site_id, id.conversation_id, id.message_id, ctx.role, ctx.content, ctx.text, ctx.recipient,
 ])).digest('hex');
 
+type WorkflowOwner = { workflow_id: string; run_id: string };
+
 interface Receipt {
   key: string;
   state: 'ready' | 'attempting' | 'pending' | 'accepted' | 'failed' | 'unknown';
@@ -23,6 +25,7 @@ interface Receipt {
   recipient: string;
   route?: TextRoute;
   attempt_id?: string;
+  workflow_owner?: WorkflowOwner;
   template?: TextTemplate;
   provider_message_id?: string;
   reason?: string;
@@ -51,7 +54,7 @@ async function currentPlan(siteId: string, ctx: RoutedContext) {
   return textRoutePlan(textRoutes(channels), ctx.metadata, ctx.conversation, ctx.inbound, channels);
 }
 
-export async function sendRoutedText(id: RoutedIdentity) {
+export async function sendRoutedText(id: RoutedIdentity, owner?: WorkflowOwner) {
   // A fresh read + CAS per transition also serializes manual and scheduled workflows for one message.
   for (;;) {
     let ctx: RoutedContext;
@@ -113,9 +116,9 @@ export async function sendRoutedText(id: RoutedIdentity) {
       if (previous[field]) throw conflict();
       await reconcileRoutedLeadPhone(id, ctx);
     }
-    const claim: Receipt = { ...receipt, route, attempt_id: randomUUID(), state: 'attempting' };
+    let claim: Receipt = { ...receipt, route, workflow_owner: owner, attempt_id: randomUUID(), state: 'attempting' };
     // Not `sending`: the hourly stuck-message reset must not release a live/ambiguous provider attempt.
-    const owned = { ...previous, [field]: claim, status: 'placement_unknown', command_status: 'pending' };
+    let owned = { ...previous, [field]: claim, status: 'placement_unknown', command_status: 'pending' };
     await writeRoutedText(id, ctx, previous, owned);
     const forceTemplate = receipt.refused.length > 0 || !hasTextWindow(route, ctx.inbound, ctx.recipient, Date.now());
     const verifyBinding = async () => {
@@ -130,7 +133,15 @@ export async function sendRoutedText(id: RoutedIdentity) {
     let result: Awaited<ReturnType<typeof attemptRoutedText>>;
     try {
       result = await attemptRoutedText({ siteId: id.site_id, conversationId: id.conversation_id, messageId: id.message_id,
-        text: ctx.text, recipient: ctx.recipient, route, template: receipt.template, forceTemplate, verifyBinding });
+        text: ctx.text, recipient: ctx.recipient, route, template: receipt.template, forceTemplate, verifyBinding,
+        async bindZavuTemplate(template) {
+          const bound = { ...claim, template };
+          const next = { ...owned, [field]: bound };
+          await writeRoutedText(id, ctx, owned, next);
+          claim = bound;
+          owned = next;
+        },
+      });
     } catch (err) {
       if (err instanceof AutomationSendSuppressed) throw err;
       result = { kind: 'unknown', reason: 'WhatsApp attempt could not be confirmed.' };
