@@ -92,8 +92,9 @@ export function harness() {
       './assistant-respawn-steps': { countRecentRespawnsStep, spawnSilentContinueStep },
       './assistant-recovery-steps': {
         prepareRecoveryStep,
+        beginRecoveryStep: async () => 'saved',
         guardRecoveryStep: async () => true,
-        checkpointRecoveryStep: async () => true,
+        checkpointRecoveryStep: async () => 'saved',
       },
     },
   );

@@ -3,6 +3,7 @@
 import {
   initializeAssistantRecovery, loadAssistantRecovery, assertAssistantRecoveryActive,
   markAssistantRecoveryInFlight, checkpointAssistantRecovery,
+  RecoveryError,
   type AssistantRecoveryScope, type AssistantRecoveryExecution,
 } from '@/lib/services/robot-instance/assistant-recovery';
 import { withAssistantRouting } from './execution-routing';
@@ -25,28 +26,38 @@ export async function prepareRecoveryStep(
   }
 }
 
-export async function guardRecoveryStep(
-  scope: AssistantRecoveryScope, startTurn = false, messages?: unknown[], kind: 'turn' | 'plan' = 'turn',
-): Promise<boolean> {
+export async function guardRecoveryStep(scope: AssistantRecoveryScope): Promise<boolean> {
   'use step';
   try {
-    if (startTurn) await markAssistantRecoveryInFlight(scope, messages, kind);
-    else await assertAssistantRecoveryActive(scope);
+    await assertAssistantRecoveryActive(scope);
     return true;
   } catch { return false; }
 }
 
+type CheckpointOutcome = 'saved' | 'paused' | 'superseded' | 'unconfirmed';
+
+function writeOutcome(error: unknown): 'superseded' | 'unconfirmed' {
+  return error instanceof RecoveryError && ['inactive', 'superseded', 'conflict'].includes(error.code)
+    ? 'superseded' : 'unconfirmed';
+}
+
+export async function beginRecoveryStep(scope: AssistantRecoveryScope, messages?: unknown[], kind: 'turn' | 'plan' = 'turn'): Promise<CheckpointOutcome> {
+  'use step';
+  try { return await markAssistantRecoveryInFlight(scope, messages, kind); }
+  catch (error) { return writeOutcome(error); }
+}
+
 export async function checkpointRecoveryStep(
   scope: AssistantRecoveryScope, messages: unknown[], continuation?: { responseNodeIds: string[] },
-): Promise<boolean> {
+): Promise<CheckpointOutcome> {
   'use step';
   try {
-    await checkpointAssistantRecovery(scope, { messages, continuation });
-    return true;
-  } catch { return false; }
+    return await checkpointAssistantRecovery(scope, { messages, continuation });
+  } catch (error) { return writeOutcome(error); }
 }
 
 // Retrying these read-modify-write steps could consume another generation's claim.
 prepareRecoveryStep.maxRetries = 0;
 guardRecoveryStep.maxRetries = 0;
+beginRecoveryStep.maxRetries = 0;
 checkpointRecoveryStep.maxRetries = 0;

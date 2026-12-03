@@ -57,13 +57,23 @@ describe('lossless recovery serialization', () => {
     expect(({} as any).polluted).toBeUndefined();
   });
 
-  it.each(['data:image/png;base64,AAAA', 'prefix DATA:application/json,secret', '{"image":"data:image/png;base64,AA"}'])('rejects data URLs even within JSON receipt strings', value => {
+  it.each([
+    'data:image/png;base64,AAAA', 'prefix DATA:application/json,receipt', '{"image":"data:image/png;base64,AA"}',
+    '![attachment](data:;BASE64,AA==)', 'url(data:,percent%20encoded)', 'data:text/plain,',
+    'data:;charset=utf-8,hello', 'url("data:image/svg+xml;utf8,%3Csvg%3E")',
+    '<a href="data:application/vnd.example+json;version=2;BASE64,e30=">',
+    JSON.stringify({ link: 'data:image/svg+xml;name="vector image";charset=utf-8,%3Csvg%3E' }),
+  ])('rejects data URLs in receipt text and keys: %s', value => {
     expect(() => parseRecoveryCheckpoint({ messages: [{ role: 'tool', content: value }] })).toThrow(RecoveryError);
+    expect(() => parseRecoveryCheckpoint({ messages: [{ [value]: 'attachment' }] })).toThrow(RecoveryError);
   });
 
   it('permits ordinary data: text in instructions, code, and property names', () => {
-    const value = { messages: [{ role: 'system', content: 'Return data: value. Type { data: Record<string, unknown> }', 'data:': 'not an inline URI' }] };
+    const code = 'const {data:rows,error}=await query(); return {data:rows.map(f),count:rows.length};';
+    const value = { messages: [{ role: 'system', content: 'Return data: value. Type { data: Record<string, unknown> }', 'data:': 'not an inline URI' },
+      { role: 'tool', content: JSON.stringify({ code, [code]: 'query', schema: 'type Result = { data:string; count:number }' }) }] };
     expect(parseRecoveryCheckpoint(value)).toEqual(value);
+    expect(parseRecoverySnapshot({ ...snapshot, ...value, interruptionContext: code }).messages).toEqual(value.messages);
   });
 
   it('preserves streaming provider thought signatures and omitted optional message properties', () => {

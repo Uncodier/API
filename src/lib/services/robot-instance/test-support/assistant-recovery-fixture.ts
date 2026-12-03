@@ -65,6 +65,7 @@ export function recoveryDatabase() {
           const path = filter.column.split(/->>?/);
           const value = path.reduce((current, key) => current?.[key], row);
           if (filter.operator === 'is' && filter.value === null) return value === null || value === undefined;
+          if (filter.column.includes('->>') && value != null) return String(value) === filter.value;
           return value === filter.value;
         }));
         rows.sort((a, b) => {

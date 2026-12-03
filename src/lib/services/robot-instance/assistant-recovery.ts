@@ -21,6 +21,7 @@ export type {
 } from './assistant-recovery-schema';
 
 const ACTION_COLUMNS = 'id,instance_id,site_id,user_id,log_type,trusted_user_action,details,created_at,message';
+const MAX_ACTION_DETAILS_BYTES = 4 * 1024 * 1024;
 type Action = { details: Record<string, unknown>; createdAt?: string; message?: string };
 type ActiveRecovery = Action & { snapshot: AssistantRecoverySnapshot };
 
@@ -41,40 +42,42 @@ async function assertLatest(scope: AssistantRecoveryScope, details: Record<strin
     .eq('instance_id', scope.instanceId).eq('site_id', scope.siteId)
     .eq('log_type', 'user_action').eq('trusted_user_action', true)
     .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1);
-  if (error) throw new RecoveryError('conflict');
+  if (error) throw new RecoveryError('storage_unavailable');
   if (!data?.length || data[0].id !== scope.userMessageLogId) throw new RecoveryError('inactive');
 }
 
-async function readAction(scope: AssistantRecoveryScope, initializing = false, admission?: AssistantRecoveryExecution): Promise<Action> {
+async function readAction(scope: AssistantRecoveryScope, options: { admission?: AssistantRecoveryExecution; allowPaused?: boolean } = {}): Promise<Action> {
   assertRecoveryScope(scope);
   const { data, error } = await scopedAction(scope).maybeSingle();
-  if (error) throw new RecoveryError('conflict');
+  if (error) throw new RecoveryError('storage_unavailable');
   if (!data || data.id !== scope.userMessageLogId || data.instance_id !== scope.instanceId ||
       data.site_id !== scope.siteId || data.user_id !== scope.userId ||
       data.log_type !== 'user_action' || data.trusted_user_action !== true) throw new RecoveryError('missing');
   if (data.details !== null && !isRecord(data.details)) throw new RecoveryError('invalid_state');
-  const originalDetails = cloneRecoveryJson(data.details, 4 * 1024 * 1024, false);
+  const originalDetails = cloneRecoveryJson(data.details, MAX_ACTION_DETAILS_BYTES, false);
   const details: Record<string, unknown> = originalDetails ?? {};
-  if (details.status !== 'running' && !(initializing && !Object.hasOwn(details, 'status'))) {
+  if (details.status !== 'running' && !(options.allowPaused && details.status === 'paused') &&
+      !(options.admission && !Object.hasOwn(details, 'status'))) {
     throw new RecoveryError('inactive');
   }
   // Before a checkpoint exists, only the server workflow's Gear/direct admission
   // may bind independence. A mutable metadata flag cannot authorize another host.
-  const admissionDetails = initializing && admission && !Object.hasOwn(details, 'assistant_recovery')
-    ? { ...details, assistant_recovery: { execution: admission } } : details;
+  const admissionDetails = options.admission && !Object.hasOwn(details, 'assistant_recovery')
+    ? { ...details, assistant_recovery: { execution: options.admission } } : details;
   await assertLatest(scope, admissionDetails);
   return { details, createdAt: data.created_at, message: data.message };
 }
 
-async function readRecovery(scope: AssistantRecoveryScope): Promise<ActiveRecovery> {
-  const action = await readAction(scope);
+async function readRecovery(scope: AssistantRecoveryScope, options?: { allowPaused: boolean }): Promise<ActiveRecovery> {
+  const read = () => readAction(scope, options);
+  const action = await read();
   if (!Object.hasOwn(action.details, 'assistant_recovery')) throw new RecoveryError('missing');
   const snapshot = parseRecoverySnapshot(action.details.assistant_recovery);
   if (snapshot.execution.instanceNodeId) {
     const fingerprint = await captureRecoveryNodeFingerprint(scope, snapshot.execution.instanceNodeId);
     if (fingerprint !== snapshot.nodeFingerprint) throw new RecoveryError('context_changed');
     // A cancellation/new action during the multi-query fingerprint read must not be overlooked.
-    const current = await readAction(scope);
+    const current = await read();
     if (canonicalRecoveryJson(current.details) !== canonicalRecoveryJson(action.details)) {
       throw new RecoveryError('conflict');
     }
@@ -88,14 +91,18 @@ function assertOwner(scope: AssistantRecoveryScope, snapshot: AssistantRecoveryS
   }
 }
 
+function scopedUpdate(scope: AssistantRecoveryScope, details: Record<string, unknown>) {
+  return supabaseAdmin.from('instance_logs').update({ details })
+    .eq('id', scope.userMessageLogId).eq('instance_id', scope.instanceId)
+    .eq('site_id', scope.siteId).eq('user_id', scope.userId)
+    .eq('log_type', 'user_action').eq('trusted_user_action', true);
+}
+
 async function compareAndSwap(scope: AssistantRecoveryScope, action: Action, snapshot: AssistantRecoverySnapshot): Promise<AssistantRecoverySnapshot> {
   const next = { ...snapshot, revision: randomUUID() };
   const details = { ...action.details, status: 'running', assistant_recovery: next };
   await assertLatest(scope, details);
-  let query = supabaseAdmin.from('instance_logs').update({ details })
-    .eq('id', scope.userMessageLogId).eq('instance_id', scope.instanceId)
-    .eq('site_id', scope.siteId).eq('user_id', scope.userId)
-    .eq('log_type', 'user_action').eq('trusted_user_action', true);
+  let query = scopedUpdate(scope, details);
   // Bounded JSON-path filters work even with multi-MiB receipts. Recovery writers
   // own the revision; all status writers must CAS the observed status/revision.
   // Unrelated details are preserved from this read, not merged transactionally.
@@ -124,14 +131,14 @@ async function safeRecovery<T>(operation: () => Promise<T>): Promise<T> {
     return await operation();
   } catch (error) {
     if (error instanceof RecoveryError) throw error;
-    throw new RecoveryError('conflict');
+    throw new RecoveryError('storage_unavailable');
   }
 }
 
 export async function initializeAssistantRecovery(scope: AssistantRecoveryScope, execution: AssistantRecoveryExecution): Promise<void> {
   return safeRecovery(async () => {
     const frozenExecution = parseRecoveryExecution(execution);
-    const action = await readAction(scope, true, frozenExecution);
+    const action = await readAction(scope, { admission: frozenExecution });
     const nodeFingerprint = frozenExecution.instanceNodeId
       ? await captureRecoveryNodeFingerprint(scope, frozenExecution.instanceNodeId) : undefined;
     const snapshot: AssistantRecoverySnapshot = {
@@ -161,17 +168,16 @@ export async function assertAssistantRecoveryActive(scope: AssistantRecoveryScop
 
 export async function markAssistantRecoveryInFlight(
   scope: AssistantRecoveryScope, messages?: unknown[], kind: 'turn' | 'plan' = 'turn',
-): Promise<void> {
+): Promise<'saved' | 'paused'> {
   return safeRecovery(async () => {
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
     if (active.snapshot.inFlight) throw new RecoveryError('in_flight');
     if (active.snapshot.conversationOnly && kind === 'plan') throw new RecoveryError('inactive');
     const now = new Date().toISOString();
-    const checkpoint = messages ? parseRecoveryCheckpoint({ messages }) : undefined;
-    if (checkpoint) protectConnectorCheckpoint(checkpoint, active.snapshot.execution.catalogUserSession === true);
-    await compareAndSwap(scope, active, { ...active.snapshot, ...checkpoint, inFlight: true,
-      inFlightSince: now, inFlightKind: kind, lastActivityAt: now, toolObservations: [] });
+    return saveOwnedCheckpoint(scope, active, () => ({ ...active.snapshot,
+      ...(messages && projectCheckpoint({ messages }, active.snapshot.execution)), inFlight: true,
+      inFlightSince: now, inFlightKind: kind, lastActivityAt: now, toolObservations: [] }));
   });
 }
 
@@ -197,22 +203,84 @@ export async function releaseFailedAssistantTurn(scope: AssistantRecoveryScope, 
   });
 }
 
+function projectCheckpoint(input: unknown, execution: AssistantRecoveryExecution) {
+  // Keep JSON shape and byte budgets on both sides of the privacy projection.
+  const frozen = parseRecoveryCheckpoint(input, false);
+  protectConnectorCheckpoint(frozen, execution.catalogUserSession === true);
+  return frozen;
+}
+
+/** A single logical write: both the body (including its new revision) and the
+ * filter on the original revision stay identical even if the response is lost. */
+async function persistCheckpoint(scope: AssistantRecoveryScope, active: ActiveRecovery, details: Record<string, unknown>) {
+  const expected = canonicalRecoveryJson(details);
+  await assertLatest(scope, active.details);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let ambiguous = false;
+    try {
+      const { error, status } = await scopedUpdate(scope, details)
+        .eq('details->>status', 'running')
+        .eq('details->assistant_recovery->>revision', active.snapshot.revision)
+        .eq('details->assistant_recovery->>respawnCount', String(active.snapshot.respawnCount))
+        .is('details->assistant_recovery->>lease_token', null).select('id');
+      // No point resending a definite client/permission rejection. Transport
+      // failures may arrive as status 0 rather than a rejected promise.
+      ambiguous = Boolean(error && (!status || status >= 500 || [408, 429].includes(status)));
+    } catch { ambiguous = true; }
+
+    // Reconcile even on success or a zero-row result. This also checks latest
+    // trusted action, node fingerprint, owner and cancellation before retrying.
+    const current = await readRecovery(scope, { allowPaused: details.status === 'paused' });
+    assertOwner(scope, current.snapshot);
+    const observed = canonicalRecoveryJson(current.details);
+    if (observed === expected) return;
+    if (observed !== canonicalRecoveryJson(active.details)) throw new RecoveryError('superseded');
+    if (!ambiguous) break;
+  }
+  throw new RecoveryError('storage_unavailable');
+}
+
+type CheckpointInput = { messages: unknown[]; continuation?: { responseNodeIds: string[] } };
+
+/** Both edges of a model turn use exactly the same validate/write/settle rule. */
+async function saveOwnedCheckpoint(scope: AssistantRecoveryScope, active: ActiveRecovery, build: () => AssistantRecoverySnapshot): Promise<'saved' | 'paused'> {
+  let details: Record<string, unknown>;
+  try {
+    const next = parseRecoverySnapshot({ ...build(), revision: randomUUID() });
+    details = cloneRecoveryJson({ ...active.details, assistant_recovery: next }, MAX_ACTION_DETAILS_BYTES, false);
+  } catch (error) {
+    if (!(error instanceof RecoveryError) || error.code !== 'invalid_state') throw error;
+    // Do not persist the rejected input or lose the prior tool evidence.
+    await persistCheckpoint(scope, active, { ...active.details, status: 'paused', recovery_pause_reason: 'checkpoint_rejected' });
+    return 'paused';
+  }
+  await persistCheckpoint(scope, active, details);
+  return 'saved';
+}
+
+/** Reports a pause only when the exact owner-fenced rejection write is confirmed. */
 export async function checkpointAssistantRecovery(
   scope: AssistantRecoveryScope,
-  checkpoint: { messages: unknown[]; continuation?: { responseNodeIds: string[] } },
-): Promise<void> {
-  return safeRecovery(async () => {
+  checkpoint: CheckpointInput,
+): Promise<'saved' | 'paused'> {
+  try {
+    // Snapshot caller-owned identity before the first await, just as the write
+    // body and old revision are pinned before the first CAS.
+    scope = { ...scope };
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
-    const frozen = parseRecoveryCheckpoint({
-      messages: checkpoint.messages,
-      ...(checkpoint.continuation !== undefined ? { continuation: checkpoint.continuation } : {}),
+    return await saveOwnedCheckpoint(scope, active, () => {
+      const frozen = projectCheckpoint({ messages: checkpoint.messages,
+        ...(checkpoint.continuation !== undefined ? { continuation: checkpoint.continuation } : {}),
+      }, active.snapshot.execution);
+      const { inFlightSince: _started, inFlightKind: _kind, toolObservations: _tools, ...snapshot } = active.snapshot;
+      return { ...snapshot, ...frozen, inFlight: false, lastActivityAt: new Date().toISOString() };
     });
-    protectConnectorCheckpoint(frozen, active.snapshot.execution.catalogUserSession === true);
-    // Interrupted evidence remains until the action ends, including across another respawn.
-    const { inFlightSince: _started, inFlightKind: _kind, toolObservations: _tools, ...snapshot } = active.snapshot;
-    await compareAndSwap(scope, active, { ...snapshot, ...frozen, inFlight: false, lastActivityAt: new Date().toISOString() });
-  });
+  } catch (error) {
+    if (!(error instanceof RecoveryError)) throw new RecoveryError('storage_unavailable');
+    if (['conflict', 'inactive', 'missing'].includes(error.code)) throw new RecoveryError('superseded');
+    throw error;
+  }
 }
 
 /** Persist bounded evidence before/after an effect, without claiming it is a checkpoint. */

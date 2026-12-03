@@ -83,10 +83,14 @@ export function assistantResponseStream(
                   });
                 } else if ((result as { code?: string }).code === 'ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE') {
                   fail('ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE', 'The assistant paused because it could not verify access to all private sources. No tools were retried.');
+                } else if ((result as { code?: string }).code === 'ASSISTANT_CHECKPOINT_REJECTED') {
+                  fail('ASSISTANT_CHECKPOINT_REJECTED', 'The assistant paused because its latest result could not be saved safely. Check the last operation before retrying.');
+                } else if (executionStatus === 'superseded') {
+                  fail('ASSISTANT_WORKFLOW_SUPERSEDED', 'This execution no longer owns the turn. Check the current session status.');
                 } else if ((result as { execution_status?: string }).execution_status === 'continuing') {
                   fail('ASSISTANT_WORKFLOW_CONTINUING', 'Assistant execution is continuing in the background. Check this session before sending again.');
                 } else {
-                  fail('ASSISTANT_WORKFLOW_INCOMPLETE', 'Assistant execution paused before completion. Its progress is saved in this session.');
+                  fail('ASSISTANT_WORKFLOW_INCOMPLETE', 'Assistant execution did not finish. Check the current session status.');
                 }
               } else {
                 event('completed', { success: true, data: result });

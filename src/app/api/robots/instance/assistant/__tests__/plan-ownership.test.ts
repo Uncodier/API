@@ -143,7 +143,7 @@ describe('post-conversation plan ownership', () => {
         return { isDone: true, text: 'Research queued', messages, usage: {} };
       } },
       './persist-and-fail-steps': { completeUserMessageStep: complete, markAssistantFailedStep: fail },
-      './assistant-recovery-steps': { prepareRecoveryStep: async () => ({ ok: true }), guardRecoveryStep: async () => true, checkpointRecoveryStep: async () => true },
+      './assistant-recovery-steps': { prepareRecoveryStep: async () => ({ ok: true }), beginRecoveryStep: async () => 'saved', guardRecoveryStep: async () => true, checkpointRecoveryStep: async () => 'saved' },
       './assistant-respawn-steps': {},
       '@/lib/services/robot-instance/assistant-respawn-policy': { isIncompleteTurn: () => false },
       '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },

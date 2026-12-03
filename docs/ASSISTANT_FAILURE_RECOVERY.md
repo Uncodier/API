@@ -69,7 +69,7 @@ checking the original error name only in the workflow catch is not sufficient.
 Without this envelope, a temporary checkpoint outage after a tool effect could
 incorrectly mark the user action `failed` and exclude it from stale recovery.
 
-These interruptions return a paused workflow outcome without inserting a public
+These interruptions return an unconfirmed workflow outcome without inserting a public
 failure log, completing/pausing/failing the trusted action, releasing the in-flight
 turn, overwriting its transcript, or replaying tools. Eligible running conversations
 remain discoverable by the existing 15-minute stale-turn recovery and retain their
@@ -84,6 +84,27 @@ effect followed by a persistence outage, recovery before the ownership check,
 refusal before the inactivity deadline, and eventual agent continuation with
 unknown-outcome evidence rather than an invented receipt. The existing build
 suite separately compiles the workflow with the real SDK plugins.
+
+### After the tools have returned
+
+Saving the next checkpoint is a persistence operation, not another assistant
+turn. The live transcript and the durable copy are distinct: apply structural
+and size bounds, project private connector content on a detached copy, then
+validate the resulting checkpoint. Text in native tool replies stays exact;
+an inline media URL is not inferred from an ordinary `data:` property in code.
+The saved transcript retains the original call IDs, replies and continuation.
+
+The workflow advances only after a confirmed save. On an ambiguous write,
+read back the scoped checkpoint; recognize an already-applied write, or retry
+the same write once against the same revision if it still belongs to this turn.
+Neither operation calls a model or a tool. A proposed result that cannot be
+persisted safely leaves the previous evidence intact and sets **only the owned
+action** to `paused` with `recovery_pause_reason=checkpoint_rejected`. Report
+the pause only once it is confirmed. Losing ownership is not a pause; a
+database outcome that cannot be established is an operational failure, not a
+successful workflow with an invented terminal status. The existing inactivity
+watchdog remains a fallback for abandoned workers. A provider-side effect that
+was already accepted cannot be undone by a checkpoint write.
 
 Offline validation:
 

@@ -13,7 +13,7 @@ import {
 } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { spawnSilentContinueStep } from './assistant-respawn-steps';
 import type { AssistantSkillSelection } from './skill-selection';
-import { prepareRecoveryStep, guardRecoveryStep, checkpointRecoveryStep } from './assistant-recovery-steps';
+import { prepareRecoveryStep, guardRecoveryStep, beginRecoveryStep, checkpointRecoveryStep } from './assistant-recovery-steps';
 import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import type { AssistantExecutionMode } from './execution-mode';
@@ -40,15 +40,26 @@ export async function runAssistantWorkflow(
   // The HTTP route supplies only the ID it just persisted (not a client ID).
   let userMessageLogId: string | null = options?.userMessageLogId ?? null;
   let recoveryScope: AssistantRecoveryScope | undefined;
+  const checkpointUnconfirmed = new Error('Assistant checkpoint could not be confirmed; reconciliation required');
+  const blockedResult = {
+    instance_id: instanceId, success: false, execution_status: 'unconfirmed',
+    assistant_response: undefined,
+    message: 'This execution could not confirm its checkpoint or ownership. Check the current turn before retrying.',
+    instance_node_id: instanceNodeId,
+  };
+  // A write step reports 'paused' only after persistence. If the database or
+  // step transport can't confirm the outcome, stop the workflow operationally
+  // instead of running the generic model-failure handler against that revision.
+  async function stoppedAfter(write: Promise<Awaited<ReturnType<typeof checkpointRecoveryStep>>>) {
+    const result = await write.catch(() => 'unconfirmed' as const);
+    if (result === 'paused') return { ...blockedResult, execution_status: 'paused', code: 'ASSISTANT_CHECKPOINT_REJECTED',
+      message: 'The turn paused because its checkpoint could not be saved safely. Check the last operation before retrying.' };
+    if (result === 'superseded') return { ...blockedResult, execution_status: 'superseded', message: 'This execution no longer owns the checkpoint.' };
+    if (result !== 'saved') throw checkpointUnconfirmed;
+  }
   try {
     const isSilentContinue =
       options?.silentContinue === true || message === SILENT_CONTINUE_PROMPT;
-    const blockedResult = {
-      instance_id: instanceId, success: false, execution_status: 'paused',
-      message: 'Execution context is unavailable, changed, inactive, or already claimed; no automatic restart was performed',
-      assistant_response: 'This execution cannot continue safely with its original node and content. Check its status before retrying.',
-      instance_node_id: instanceNodeId,
-    };
     if (isSilentContinue && (!userMessageLogId || !options?.resumeToken)) return blockedResult;
     if (!isSilentContinue && !userMessageLogId) {
       const logResult = await persistUserMessageStep(instanceId, message, siteId, userId, {
@@ -178,7 +189,8 @@ Connected accounts in private Ask:
   let turns = 0;
 
   while (!isDone && turns < MAX_TURNS) {
-    if (!await guardRecoveryStep(recoveryScope, true, messages)) return blockedResult;
+    const beforeTurn = await stoppedAfter(beginRecoveryStep(recoveryScope, messages));
+    if (beforeTurn) return beforeTurn;
     turns++;
     const stepResult = await processAssistantTurn(context, messages);
     if (stepResult.recoveryUnavailable) {
@@ -192,9 +204,7 @@ Connected accounts in private Ask:
       // Do not terminalize an interrupted action or save a fabricated completed
       // turn. Eligible conversations remain available to the fenced stale cron;
       // node/plan recovery, cancellation and ownership restrictions still apply.
-      return { instance_id: instanceId, success: false, execution_status: 'paused',
-        code: 'ASSISTANT_RECOVERY_UNAVAILABLE', instance_node_id: instanceNodeId,
-        message: 'Assistant execution was interrupted; its recovery checkpoint was retained without replaying tools' };
+      return { ...blockedResult, code: 'ASSISTANT_RECOVERY_UNAVAILABLE' };
     }
     if (stepResult.recoverableFailure) {
       // Also fence envelopes produced by an older step implementation.
@@ -222,7 +232,8 @@ Connected accounts in private Ask:
     messages = stepResult.messages;
     isDone = stepResult.isDone && Boolean(stepResult.text?.trim());
     context.nodeContinuation = stepResult.continuation;
-    if (!await checkpointRecoveryStep(recoveryScope, messages, stepResult.continuation)) return blockedResult;
+    const afterTurn = await stoppedAfter(checkpointRecoveryStep(recoveryScope, messages, stepResult.continuation));
+    if (afterTurn) return afterTurn;
     
     // Update final result
     finalResult = stepResult;
@@ -252,7 +263,8 @@ Connected accounts in private Ask:
         };
       }
     }
-    if (await guardRecoveryStep(recoveryScope)) await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+    if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
+    await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
     return { ...blockedResult, execution_status: 'exhausted',
       message: 'Execution paused without a final answer; original context and completed tool results were retained' };
   }
@@ -312,7 +324,8 @@ Connected accounts in private Ask:
       try {
         // Plan steps own their continuation; the generic cron must not replay
         // the preceding assistant conversation while a plan performs effects.
-        if (!await guardRecoveryStep(recoveryScope, true, undefined, 'plan')) return blockedResult;
+        const beforePlan = await stoppedAfter(beginRecoveryStep(recoveryScope, undefined, 'plan'));
+        if (beforePlan) return beforePlan;
         for (const step of stepsToExecute) {
           console.log(`[Workflow] processing plan step: ${step.title}`);
           
@@ -419,16 +432,10 @@ Connected accounts in private Ask:
     instance_node_id: instanceNodeId,
   };
   } catch (error: any) {
+    if (error === checkpointUnconfirmed) throw error;
     // A late failure from the abandoned generation must not stop its continuation.
-    if (recoveryScope && !await guardRecoveryStep(recoveryScope)) {
-      return { instance_id: instanceId, success: false, execution_status: 'paused',
-        message: 'Execution ownership changed; the current continuation was left untouched' };
-    }
-    if (error?.name === 'RecoveryError') {
-      return { instance_id: instanceId, success: false, execution_status: 'paused', instance_node_id: instanceNodeId,
-        message: 'Original execution is inactive or its bound context changed; no automatic restart was performed',
-        assistant_response: 'This execution was stopped because its original action or node context is no longer active.' };
-    }
+    if (recoveryScope && !await guardRecoveryStep(recoveryScope)) return blockedResult;
+    if (error?.name === 'RecoveryError') return blockedResult;
     if (isInsufficientCreditsError(error) && userMessageLogId) {
       const notice = await pauseAssistantForCreditsStep(
         instanceId, siteId, userId, userMessageLogId, recoveryScope?.generation ?? 0,

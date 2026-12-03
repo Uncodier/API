@@ -124,7 +124,7 @@ describe('node recovery fingerprint', () => {
     database.beforeQuery = query => {
       if (query.table === 'instance_node_contexts') database.error = { message: 'private URL' };
     };
-    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toMatchObject({ code: 'context_changed' });
+    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toMatchObject({ code: 'storage_unavailable' });
     database.error = undefined;
     database.beforeQuery = undefined;
     database.tables.instance_nodes[1].result = { image: 'data:image/png;base64,AA' };

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { containsRecoveryDataUrl } from './recovery-data-url';
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 import { sanitizeMigrationRepairContext } from '../apps-platform/migration-repair-policy';
 import { connectorObservation, observedToolName } from '@/lib/connectors/connector-observation';
@@ -51,7 +52,7 @@ function redactText(value: string): string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
   // Omit the whole leaf: wrapped base64 and quoted URI metadata make guessing
   // a payload's endpoint unsafe. JSON strings were already parsed by visit().
-  if (/\bdata:[^\s,;]*[;,]/i.test(text)) return '[data URI omitted]';
+  if (containsRecoveryDataUrl(text)) return '[data URI omitted]';
   text = text
     // Strip userinfo BEFORE email redaction can consume the @ delimiter.
     .replace(/((?:\b[a-z][a-z0-9+.-]*:)?\/\/)[^\s/?#]*@/gi, '$1')

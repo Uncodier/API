@@ -168,7 +168,8 @@ describe('summarizeRecoveryTool', () => {
     const payload = randomBytes(64).toString('base64');
     const wrapped = generated();
     const values = [`data:image/png;base64,${payload}`, `prefix DATA:application/json,${payload}`,
-      `image data:image/png;base64,${payload}\n${wrapped}`,
+      `image data:image/png;base64,${payload}\n${wrapped}`, `url(data:;charset=UTF-8,${payload})`,
+      { [`data:,${payload}`]: 'attachment' },
       { image: `data:image/svg+xml;charset="utf-8",${payload}`, safe: 'retained' },
       JSON.stringify({ image: `data:image/png;base64,${payload}`, safe: 'retained' })];
     for (const value of values) {
@@ -179,6 +180,8 @@ describe('summarizeRecoveryTool', () => {
     }
     expect(summarizeRecoveryTool({ ...input, args: 'Return data: value. Type { data: Record<string, unknown> }' }).args)
       .toContain('Return data: value.');
+    const code = 'const {data:rows,error}=await read(); return {data:rows,count:rows.length};';
+    expect(summarizeRecoveryTool({ ...input, args: code, result: code })).toMatchObject({ args: code, result: code });
   });
 
   it('removes raw SDK screenshot and binary payload fields, even below the size limit', () => {

@@ -59,7 +59,7 @@ it('cron claims its original Gear/direct conversation without any shared plan or
 
 it('cannot claim a newer fresh checkpoint saved between scan and claim, even after its turn ended', async () => {
   const observed = database.snapshot().revision;
-  afterSelection = () => recovery.checkpointAssistantRecovery(scope, { messages });
+  afterSelection = async () => { expect(await recovery.checkpointAssistantRecovery(scope, { messages })).toBe('saved'); };
   expect(await recover(now)).toEqual([{ instance_id: scope.instanceId, user_message_log_id: scope.userMessageLogId,
     status: 'skipped_unsafe_checkpoint' }]);
   expect(database.snapshot().revision).not.toBe(observed);

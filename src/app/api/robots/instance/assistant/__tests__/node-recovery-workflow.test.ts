@@ -15,8 +15,9 @@ function setup() {
     instanceNodeId: 'node', imageAssets: [], expectedResultsAmount: 1, executionOptions: {}, hasLinkedRequirement: false };
   const processAssistantTurn = jest.fn<AsyncMock>();
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
+  const beginRecoveryStep = jest.fn<typeof import('../assistant-recovery-steps').beginRecoveryStep>().mockResolvedValue('saved');
   const guardRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue(true);
-  const checkpointRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue(true);
+  const checkpointRecoveryStep = jest.fn<typeof import('../assistant-recovery-steps').checkpointRecoveryStep>().mockResolvedValue('saved');
   const spawnSilentContinueStep = jest.fn<AsyncMock>().mockResolvedValue(true);
   const sleep = jest.fn<AsyncMock>().mockResolvedValue(undefined);
   const completeUserMessageStep = jest.fn<AsyncMock>();
@@ -42,14 +43,14 @@ function setup() {
       isIncompleteTurn: (r: any) => !r.isDone || !r.text?.trim(), SILENT_CONTINUE_PROMPT: 'silent continue',
     },
     './assistant-respawn-steps': { spawnSilentContinueStep },
-    './assistant-recovery-steps': { prepareRecoveryStep, guardRecoveryStep, checkpointRecoveryStep },
+    './assistant-recovery-steps': { prepareRecoveryStep, beginRecoveryStep, guardRecoveryStep, checkpointRecoveryStep },
   });
   const run = (options: any = { userMessageLogId: 'user-log' }) => workflow.runAssistantWorkflow(
     'instance', 'Publish the connected video', 'site', 'user', execution.customTools, false,
     execution.systemPrompt, undefined, undefined, context.instanceNodeId, 1,
     execution.contextString, execution.toolOverrides, options,
   );
-  return { run, context, execution, transcript, processAssistantTurn, prepareRecoveryStep, guardRecoveryStep,
+  return { run, context, execution, transcript, processAssistantTurn, prepareRecoveryStep, beginRecoveryStep, guardRecoveryStep,
     checkpointRecoveryStep, spawnSilentContinueStep, completeUserMessageStep, pauseUserMessageStep,
     markAssistantFailedStep, prepareAssistantContext, bindDirectPromptAgentStep, getActiveInstancePlan, executePlanStep, result, sleep };
 }
@@ -102,7 +103,7 @@ describe('node execution continuation workflow', () => {
     h.processAssistantTurn.mockResolvedValue({
       recoveryUnavailable: true, recoveryCode: 'conflict', isDone: false, text: '',
     });
-    expect(await h.run()).toMatchObject({ success: false, execution_status: 'paused' });
+    expect(await h.run()).toMatchObject({ success: false, execution_status: 'unconfirmed' });
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
     expect(h.checkpointRecoveryStep).not.toHaveBeenCalled();
@@ -143,8 +144,8 @@ describe('node execution continuation workflow', () => {
     const h = setup();
     h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true });
     h.spawnSilentContinueStep.mockResolvedValue(false);
-    h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
-    expect(await h.run()).toMatchObject({ execution_status: 'paused' });
+    h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValue(false);
+    expect(await h.run()).toMatchObject({ execution_status: 'unconfirmed' });
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
   });
 
@@ -163,8 +164,8 @@ describe('node execution continuation workflow', () => {
   it('does not continue after cancellation during the provider wait', async () => {
     const h = setup();
     h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true, retryNotBefore: Date.now() + 1000 });
-    h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValue(false);
-    expect(await h.run()).toMatchObject({ execution_status: 'paused' });
+    h.guardRecoveryStep.mockResolvedValue(false);
+    expect(await h.run()).toMatchObject({ execution_status: 'unconfirmed' });
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 
@@ -231,18 +232,18 @@ describe('node execution continuation workflow', () => {
   });
 
   it('stops before the next model chunk when a user cancels, supersedes or changes the node', async () => {
-    const h = setup(); h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValue(false);
+    const h = setup(); h.beginRecoveryStep.mockResolvedValueOnce('saved').mockResolvedValue('superseded');
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages));
-    expect((await h.run()).success).toBe(false);
+    expect(await h.run()).toMatchObject({ success: false, execution_status: 'superseded' });
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
   });
 
   it('never retries a tool-effect chunk whose checkpoint failed', async () => {
-    const h = setup(); h.checkpointRecoveryStep.mockResolvedValue(false);
+    const h = setup(); h.checkpointRecoveryStep.mockResolvedValue('unconfirmed');
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages));
-    expect((await h.run()).success).toBe(false);
+    await expect(h.run()).rejects.toThrow(/checkpoint could not be confirmed/i);
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
@@ -291,7 +292,7 @@ describe('node execution continuation workflow', () => {
   it('does not let a late abandoned worker failure mark the continuation failed', async () => {
     const h = setup();
     h.processAssistantTurn.mockRejectedValue(new Error('late provider error'));
-    h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValue(false);
+    h.guardRecoveryStep.mockResolvedValue(false);
     expect((await h.run()).success).toBe(false);
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
   });
@@ -300,9 +301,9 @@ describe('node execution continuation workflow', () => {
     const h = setup();
     if (mode !== 'node') h.context.instanceNodeId = undefined;
     h.processAssistantTurn.mockResolvedValue(h.result(h.transcript, 'Done', true));
-    h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValue(false);
+    h.guardRecoveryStep.mockResolvedValue(false);
     expect(await h.run({ userMessageLogId: 'user-log', ...(mode !== 'node' ? { executionMode: mode } : {}) }))
-      .toMatchObject({ execution_status: 'paused' });
+      .toMatchObject({ execution_status: 'unconfirmed' });
     expect(h.checkpointRecoveryStep).toHaveBeenCalledTimes(1);
     expect(h.getActiveInstancePlan).not.toHaveBeenCalled();
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
@@ -313,7 +314,8 @@ describe('node execution continuation workflow', () => {
     h.context.instanceNodeId = undefined;
     h.processAssistantTurn.mockResolvedValue(h.result(h.transcript, 'Done', true));
     await h.run({ userMessageLogId: 'user-log', executionMode: 'direct' });
-    expect(h.guardRecoveryStep).toHaveBeenCalledTimes(2); // start turn, then finalize
+    expect(h.beginRecoveryStep).toHaveBeenCalledTimes(1);
+    expect(h.guardRecoveryStep).toHaveBeenCalledTimes(1); // finalize
     expect(h.getActiveInstancePlan).not.toHaveBeenCalled();
     expect(h.completeUserMessageStep).toHaveBeenCalledWith('user-log', 0);
   });

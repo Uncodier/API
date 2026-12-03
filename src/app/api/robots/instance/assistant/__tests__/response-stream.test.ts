@@ -44,6 +44,17 @@ describe('assistant lifecycle SSE', () => {
     expect(text).not.toContain('ASSISTANT_WORKFLOW_INCOMPLETE');
   });
 
+  it.each([
+    ['paused', 'ASSISTANT_CHECKPOINT_REJECTED', 'ASSISTANT_CHECKPOINT_REJECTED'],
+    ['superseded', undefined, 'ASSISTANT_WORKFLOW_SUPERSEDED'],
+  ])('does not deliver or expose a rejected result: %s', async (execution_status, code, expected) => {
+    const text = await assistantResponseStream({runId: 'run', status: Promise.resolve('completed'),
+      returnValue: Promise.resolve({success: false, execution_status, code, message: 'raw tool content'})}, 'instance', 'log').text();
+    expect(text).toContain(expected);
+    expect(text).not.toContain('event: completed');
+    expect(text).not.toContain('raw tool content');
+  });
+
   it('reports the credit-specific error and renewal date, then reaches EOF', async () => {
     const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
       returnValue: Promise.resolve({ success: false, code: 'INSUFFICIENT_CREDITS', execution_status: 'paused',

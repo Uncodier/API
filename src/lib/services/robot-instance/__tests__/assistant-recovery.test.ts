@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { execution, recoveryDatabase, scope } from '../test-support/assistant-recovery-fixture';
+import { execution, recoveryDatabase, scope, seedRecoveryNodes } from '../test-support/assistant-recovery-fixture';
 import { MAX_RECOVERY_MESSAGES_BYTES, MAX_RECOVERY_RESPAWNS } from '../assistant-recovery-schema';
 
 let database: ReturnType<typeof recoveryDatabase>;
@@ -20,6 +20,100 @@ async function ready() {
   await recovery.initializeAssistantRecovery(scope, execution);
   await recovery.checkpointAssistantRecovery(scope, { messages: receipts, continuation: { responseNodeIds: ['response-1'] } });
 }
+
+describe('exact checkpoint persistence', () => {
+  beforeEach(async () => {
+    await ready();
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    database.queries.length = 0;
+  });
+
+  it('resends only the identical guarded write when the first request failed before commit', async () => {
+    const messages = [{ role: 'assistant', content: 'original reply' }];
+    const originalOwner = { ...scope };
+    const revision = database.snapshot().revision;
+    database.beforeUpdate = () => {
+      messages[0].content = 'mutated after dispatch';
+      originalOwner.userMessageLogId = 'different-owner';
+      throw new Error('transport unavailable');
+    };
+    await recovery.checkpointAssistantRecovery(originalOwner, { messages });
+    const [first, second] = database.writes();
+    expect(database.writes()).toHaveLength(2);
+    expect(second).toEqual(first); // same body, revision, activity time, scope and filters
+    expect(second.filters).toEqual(expect.arrayContaining([
+      { column: 'details->assistant_recovery->>revision', value: revision, operator: 'eq' },
+      { column: 'details->assistant_recovery->>respawnCount', value: '0', operator: 'eq' },
+      { column: 'details->assistant_recovery->>lease_token', value: null, operator: 'is' },
+    ]));
+    expect(database.snapshot().messages[0].content).toBe('original reply');
+  });
+
+  it('recognizes an exact commit despite losing its response', async () => {
+    database.afterUpdate = () => { throw new Error('connection lost'); };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: receipts })).resolves.toBe('saved');
+    expect(database.writes()).toHaveLength(1);
+    expect(database.snapshot().inFlight).toBe(false);
+  });
+
+  it('sanitizes persistent write errors after exactly two attempts and retains old evidence', async () => {
+    const previous = database.snapshot();
+    database.beforeQuery = q => { database.error = q.update ? { message: 'private fault' } : undefined; };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toEqual(new recovery.RecoveryError('storage_unavailable'));
+    expect(database.writes()).toHaveLength(2);
+    expect(database.snapshot()).toEqual(previous);
+  });
+
+  it('does not resend when the first write cannot be reconciled', async () => {
+    database.afterUpdate = () => { database.throwError = true; throw new Error('connection lost'); };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: receipts })).rejects.toMatchObject({ code: 'storage_unavailable' });
+    expect(database.writes()).toHaveLength(1);
+  });
+
+  it.each(['revision', 'status', 'lease', 'latest'])('does not rebase across a changed %s after an ambiguous write', async change => {
+    database.beforeUpdate = () => {
+      if (change === 'revision') database.snapshot().revision = randomUUID();
+      if (change === 'status') database.action().details.status = 'cancelled';
+      if (change === 'lease') database.snapshot().lease_token = randomUUID();
+      if (change === 'latest') database.tables.instance_logs.push({ ...database.action(), id: 'new', created_at: '2026-10-01' });
+      throw new Error('write failed');
+    };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'superseded' });
+    expect(database.writes()).toHaveLength(1);
+    expect(database.snapshot().inFlight).toBe(true);
+  });
+
+  it('does not confirm validation settlement if a newer revision wins the pause CAS', async () => {
+    database.beforeUpdate = () => { database.snapshot().revision = randomUUID(); };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [null, undefined] })).rejects.toMatchObject({ code: 'superseded' });
+    expect(database.action().details.status).toBe('running');
+    expect(database.writes()).toHaveLength(1);
+  });
+
+  it('acknowledges a validation pause even when its response was lost and only the readback succeeds', async () => {
+    database.afterUpdate = () => { throw new Error('connection lost'); };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [undefined] })).resolves.toBe('paused');
+    expect(database.writes()).toHaveLength(1);
+    expect(database.action().details.status).toBe('paused');
+    expect(database.snapshot().messages).toEqual(receipts);
+  });
+
+  it('distinguishes pre-write database failure from already-invalid stored state', async () => {
+    database.error = { message: 'private fault' };
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'storage_unavailable' });
+    database.error = undefined;
+    database.snapshot().revision = 'invalid';
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'invalid_state' });
+    expect(database.writes()).toHaveLength(0);
+  });
+});
+
+it('distinguishes an unavailable node binding read from a changed binding during checkpoint', async () => {
+  await recovery.initializeAssistantRecovery(scope, seedRecoveryNodes(database));
+  database.beforeQuery = q => { database.error = q.table === 'instance_nodes' ? { message: 'read unavailable' } : undefined; };
+  await expect(recovery.checkpointAssistantRecovery(scope, { messages: receipts })).rejects.toMatchObject({ code: 'storage_unavailable' });
+  expect(database.writes()).toHaveLength(1);
+});
 
 describe('trusted action lifecycle and CAS', () => {
   it.each([null, {}])('initializes missing status safely from %j', async details => {
@@ -66,11 +160,11 @@ describe('trusted action lifecycle and CAS', () => {
       () => recovery.initializeAssistantRecovery(scope, execution),
       () => recovery.assertAssistantRecoveryActive(scope),
       () => recovery.markAssistantRecoveryInFlight(scope),
-      () => recovery.checkpointAssistantRecovery(scope, { messages: receipts }),
       () => recovery.claimAssistantRecovery(scope),
       () => recovery.loadAssistantRecovery(scope, 'token'),
     ];
     for (const operation of operations) await expect(operation()).rejects.toMatchObject({ code: 'inactive' });
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: receipts })).rejects.toMatchObject({ code: 'superseded' });
     expect(database.writes()).toHaveLength(2);
   });
 
@@ -119,7 +213,7 @@ describe('trusted action lifecycle and CAS', () => {
   it.each(['cancelled', 'stopped', 'paused', 'completed'])('CAS cannot overwrite concurrent %s', async status => {
     await ready();
     database.beforeUpdate = () => { database.action().details.status = status; };
-    await expect(recovery.markAssistantRecoveryInFlight(scope)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(recovery.markAssistantRecoveryInFlight(scope)).rejects.toMatchObject({ code: 'inactive' });
     expect(database.action().details.status).toBe(status);
     expect(database.snapshot().inFlight).toBe(false);
   });
@@ -217,15 +311,15 @@ describe('trusted action lifecycle and CAS', () => {
     await expect(recovery.markAssistantRecoveryInFlight(scope)).rejects.toMatchObject({ code: 'inactive' });
     database.action().details.status = 'running';
     database.afterUpdate = () => database.tables.instance_logs.push({ ...database.action(), id: 'new', created_at: '2026-10-01' });
-    await expect(recovery.checkpointAssistantRecovery(scope, { messages: receipts })).rejects.toMatchObject({ code: 'inactive' });
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: receipts })).rejects.toMatchObject({ code: 'superseded' });
   });
 
   it('sanitizes DB errors and thrown failures', async () => {
     database.error = { message: 'secret database URL' };
-    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toEqual(new recovery.RecoveryError('conflict'));
+    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toEqual(new recovery.RecoveryError('storage_unavailable'));
     database.error = undefined;
     database.throwError = true;
-    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toEqual(new recovery.RecoveryError('conflict'));
+    await expect(recovery.initializeAssistantRecovery(scope, execution)).rejects.toEqual(new recovery.RecoveryError('storage_unavailable'));
   });
 });
 
@@ -326,7 +420,7 @@ describe('checkpoint, token ownership, and effect fencing', () => {
     await expect(recovery.claimAssistantRecovery(scope)).rejects.toMatchObject({ code: 'conflict' });
     await expect(recovery.assertAssistantRecoveryActive(scope)).rejects.toMatchObject({ code: 'conflict' });
     await expect(recovery.markAssistantRecoveryInFlight(scope)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'superseded' });
     await expect(recovery.loadAssistantRecovery(scope, 'wrong-token')).rejects.toMatchObject({ code: 'conflict' });
     const snapshot = await recovery.loadAssistantRecovery(scope, claim.resumeToken);
     expect(snapshot.lease_token).toBeUndefined();
@@ -334,7 +428,7 @@ describe('checkpoint, token ownership, and effect fencing', () => {
     await expect(recovery.loadAssistantRecovery(scope, claim.resumeToken)).rejects.toMatchObject({ code: 'conflict' });
     await expect(recovery.assertAssistantRecoveryActive(scope)).rejects.toMatchObject({ code: 'conflict' });
     await expect(recovery.markAssistantRecoveryInFlight(scope)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'superseded' });
     const resumed = { ...scope, generation: snapshot.respawnCount };
     await recovery.markAssistantRecoveryInFlight(resumed);
     await recovery.checkpointAssistantRecovery(resumed, { messages: [...receipts, { role: 'assistant', content: 'Done' }] });
@@ -386,7 +480,8 @@ describe('checkpoint, token ownership, and effect fencing', () => {
   ])('rejects unsafe messages without losing the previous receipt or in-flight fence', async message => {
     await ready();
     await recovery.markAssistantRecoveryInFlight(scope);
-    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [message] })).rejects.toMatchObject({ code: 'invalid_state' });
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages: [message] })).resolves.toBe('paused');
+    expect(database.action().details).toMatchObject({ status: 'paused', recovery_pause_reason: 'checkpoint_rejected' });
     expect(database.snapshot().messages).toEqual(receipts);
     expect(database.snapshot().inFlight).toBe(true);
   });
@@ -440,7 +535,7 @@ it('excludes the answer and all derived follow-up content from shared recovery s
   const connector = randomUUID(), claim = randomUUID();
   const messages = [{role:'user',content:'Show my numbers'},
     {role:'assistant',tool_calls:[{id:'sql',type:'function',function:{name:'tools',arguments:JSON.stringify({action:'call',name:`connector:${connector}:SUPABASE_RUN_READ_ONLY_QUERY`})}}]},
-    {role:'tool',tool_call_id:'sql',content:JSON.stringify({success:true,result_visibility:'ask_owner',result_connector_id:connector,result_claim_id:claim,result:{rows:[{label:text}]}})},
+    {role:'tool',tool_call_id:'sql',content:JSON.stringify({success:true,result_visibility:'ask_owner',result_connector_id:connector,result_claim_id:claim,result:{rows:[{label:text, asset:'data:image/png;base64,AA=='}]}})},
     {role:'assistant',content:`Derived from ${text}`,reasoning_details:[{text}]}];
   const original = JSON.stringify(messages);
   await recovery.initializeAssistantRecovery(scope,{...execution,callerSource:'interactive',catalogUserSession:true});
@@ -449,6 +544,7 @@ it('excludes the answer and all derived follow-up content from shared recovery s
   await recovery.checkpointAssistantRecovery(scope,{messages});
   expect(JSON.stringify(database.writes())).not.toContain(text);
   expect(JSON.stringify(database.writes())).not.toContain(claim);
+  expect(JSON.stringify(database.writes())).not.toContain('data:image/');
   expect(database.snapshot().messages).toEqual([{role:'user',content:'Show my numbers'},
     {role:'assistant',content:expect.stringContaining('Do not replay')}]);
   expect(JSON.stringify(messages)).toBe(original);

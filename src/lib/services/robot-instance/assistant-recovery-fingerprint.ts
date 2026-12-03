@@ -33,9 +33,8 @@ export async function captureRecoveryNodeFingerprint(scope: AssistantRecoverySco
       supabaseAdmin.from('instance_node_contexts').select('target_node_id,context_node_id,type,site_id')
         .eq('target_node_id', nodeId),
     ]);
-    if (targetResult.error || refsResult.error || !Array.isArray(refsResult.data)) {
-      throw new RecoveryError('context_changed');
-    }
+    if (targetResult.error || refsResult.error) throw new RecoveryError('storage_unavailable');
+    if (!Array.isArray(refsResult.data)) throw new RecoveryError('context_changed');
     const target = checkedNode(targetResult.data, nodeId, scope);
     const refs = refsResult.data as Record<string, unknown>[];
     if (refs.some(ref => !isRecord(ref) || ref.target_node_id !== nodeId || ref.site_id !== scope.siteId ||
@@ -55,7 +54,8 @@ export async function captureRecoveryNodeFingerprint(scope: AssistantRecoverySco
     if (ids.length) {
       const result = await supabaseAdmin.from('instance_nodes').select(NODE_COLUMNS)
         .in('id', ids).eq('instance_id', scope.instanceId).eq('site_id', scope.siteId);
-      if (result.error || !Array.isArray(result.data) || result.data.length !== ids.length) {
+      if (result.error) throw new RecoveryError('storage_unavailable');
+      if (!Array.isArray(result.data) || result.data.length !== ids.length) {
         throw new RecoveryError('context_changed');
       }
       nodes = result.data;
@@ -76,7 +76,9 @@ export async function captureRecoveryNodeFingerprint(scope: AssistantRecoverySco
       linked,
     }, 2 * 1024 * 1024);
     return createHash('sha256').update(canonicalRecoveryJson(snapshot)).digest('hex');
-  } catch {
+  } catch (error) {
+    if (!(error instanceof RecoveryError)) throw new RecoveryError('storage_unavailable');
+    if (error.code === 'storage_unavailable') throw error;
     throw new RecoveryError('context_changed');
   }
 }

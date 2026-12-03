@@ -84,7 +84,7 @@ beforeEach(() => {
         if (token) return { ok: true, snapshot };
         admitted = parseRecoveryExecution(JSON.parse(JSON.stringify(execution)));
         return { ok: true };
-      }, guardRecoveryStep: async () => true, checkpointRecoveryStep: async () => true,
+      }, beginRecoveryStep: async () => 'saved', guardRecoveryStep: async () => true, checkpointRecoveryStep: async () => 'saved',
     },
     '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent: (v: any) => v },
   }).runAssistantWorkflow;

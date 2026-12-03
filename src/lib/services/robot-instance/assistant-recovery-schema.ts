@@ -1,4 +1,5 @@
 import type { RecoveryToolObservation } from './assistant-recovery-context';
+import { containsRecoveryDataUrl } from './recovery-data-url';
 import { MAX_RESPAWNS } from './assistant-respawn-policy';
 import { isAssistantExecutionMode, type AssistantExecutionMode } from '@/app/api/robots/instance/assistant/execution-mode';
 
@@ -58,7 +59,7 @@ export type AssistantRecoverySnapshot = {
 
 export type RecoveryErrorCode =
   | 'inactive' | 'missing' | 'context_changed' | 'in_flight'
-  | 'limit' | 'conflict' | 'invalid_state' | 'private_context_unavailable';
+  | 'limit' | 'conflict' | 'invalid_state' | 'private_context_unavailable' | 'superseded' | 'storage_unavailable';
 
 /** Safe to surface as a pause reason; never includes prompts, URLs, or DB errors. */
 export class RecoveryError extends Error {
@@ -79,7 +80,6 @@ export const MAX_RECOVERY_EXECUTION_BYTES = 512 * 1024;
 export const MAX_RECOVERY_SNAPSHOT_BYTES = MAX_RECOVERY_MESSAGES_BYTES + MAX_RECOVERY_EXECUTION_BYTES + 64 * 1024;
 export const MAX_RECOVERY_RESPAWNS = MAX_RESPAWNS;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DATA_URL = /\bdata:[^\s,;]*[;,]/i;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -96,7 +96,7 @@ export function cloneRecoveryJson<T>(value: T, maxBytes: number, rejectDataUrls 
     if (input === null || typeof input === 'boolean') return input;
     if (typeof input === 'number' && Number.isFinite(input)) return input;
     if (typeof input === 'string') {
-      if (Buffer.byteLength(input, 'utf8') > maxBytes || (rejectDataUrls && DATA_URL.test(input))) {
+      if (Buffer.byteLength(input, 'utf8') > maxBytes || (rejectDataUrls && containsRecoveryDataUrl(input))) {
         throw new RecoveryError('invalid_state');
       }
       return input;
@@ -111,7 +111,7 @@ export function cloneRecoveryJson<T>(value: T, maxBytes: number, rejectDataUrls 
     if (Array.isArray(input) && keys.length !== input.length + 1) throw new RecoveryError('invalid_state');
     for (const key of keys) {
       if (Array.isArray(input) && key === 'length') continue;
-      if (typeof key !== 'string' || (rejectDataUrls && DATA_URL.test(key))) {
+      if (typeof key !== 'string' || Buffer.byteLength(key, 'utf8') > maxBytes || (rejectDataUrls && containsRecoveryDataUrl(key))) {
         throw new RecoveryError('invalid_state');
       }
       const descriptor = Object.getOwnPropertyDescriptor(input, key)!;
@@ -202,11 +202,11 @@ export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecuti
   return result as AssistantRecoveryExecution;
 }
 
-export function parseRecoveryCheckpoint(value: unknown): Pick<AssistantRecoverySnapshot, 'messages' | 'continuation'> {
-  const result = cloneRecoveryJson(value, MAX_RECOVERY_MESSAGES_BYTES + 64 * 1024);
+export function parseRecoveryCheckpoint(value: unknown, rejectDataUrls = true): Pick<AssistantRecoverySnapshot, 'messages' | 'continuation'> {
+  const result = cloneRecoveryJson(value, MAX_RECOVERY_MESSAGES_BYTES + 64 * 1024, rejectDataUrls);
   if (!isRecord(result) || !Array.isArray(result.messages)) throw new RecoveryError('invalid_state');
   onlyKeys(result, ['messages', 'continuation']);
-  cloneRecoveryJson(result.messages, MAX_RECOVERY_MESSAGES_BYTES);
+  cloneRecoveryJson(result.messages, MAX_RECOVERY_MESSAGES_BYTES, rejectDataUrls);
   if ('continuation' in result) {
     const continuation = result.continuation;
     if (!isRecord(continuation)) throw new RecoveryError('invalid_state');
@@ -241,7 +241,7 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
     throw new RecoveryError('invalid_state');
   }
   if ('interruptionContext' in result && (typeof result.interruptionContext !== 'string' ||
-      Buffer.byteLength(result.interruptionContext, 'utf8') > 24 * 1024 || DATA_URL.test(result.interruptionContext))) {
+      Buffer.byteLength(result.interruptionContext, 'utf8') > 24 * 1024 || containsRecoveryDataUrl(result.interruptionContext))) {
     throw new RecoveryError('invalid_state');
   }
   if ('toolObservations' in result) {

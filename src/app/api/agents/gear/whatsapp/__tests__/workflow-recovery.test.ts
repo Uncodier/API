@@ -85,19 +85,19 @@ describe('Gear WhatsApp assistant recovery binding', () => {
   it.each(['cancelled', 'stopped', 'completed'])('preserves the safety stop for an action that is %s', async status => {
     database.action().details.status = status;
     const result = await run(input);
-    expect(result).toMatchObject({ success: false, execution_status: 'paused' });
+    expect(result).toMatchObject({ success: false, execution_status: 'unconfirmed' });
     expect(persist).not.toHaveBeenCalled();
     expect(model).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();
     expect(database.action().details.status).toBe(status);
-    expect(result.assistant_response).toContain('cannot continue safely');
+    expect(result.assistant_response).toBeUndefined();
     expect(send).not.toHaveBeenCalled();
     expect(sendError).not.toHaveBeenCalled();
   });
 
   it('does not resurrect an action superseded by a newer WhatsApp message', async () => {
     database.tables.instance_logs.push({ ...database.action(), id: 'newer-action', created_at: '2026-09-30T12:00:10Z' });
-    expect(await run(input)).toMatchObject({ success: false, execution_status: 'paused' });
+    expect(await run(input)).toMatchObject({ success: false, execution_status: 'unconfirmed' });
     expect(model).not.toHaveBeenCalled();
     expect(persist).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -106,7 +106,7 @@ describe('Gear WhatsApp assistant recovery binding', () => {
 
   it('does not replace a missing bound action with a newly persisted action', async () => {
     database.tables.instance_logs.shift();
-    expect(await run(input)).toMatchObject({ success: false, execution_status: 'paused' });
+    expect(await run(input)).toMatchObject({ success: false, execution_status: 'unconfirmed' });
     expect(persist).not.toHaveBeenCalled();
     expect(model).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -143,7 +143,7 @@ describe('Gear WhatsApp assistant recovery binding', () => {
       database.tables.instance_logs.push({ ...database.action(), id: 'new-action', created_at: '2026-09-30T12:00:10Z' });
       return { messages, text: 'Outdated answer', isDone: true, usage: {} };
     });
-    expect(await run(input)).toMatchObject({ success: false, execution_status: 'paused' });
+    expect(await run(input)).toMatchObject({ success: false, execution_status: 'superseded' });
     expect(send).not.toHaveBeenCalled();
     expect(sendError).not.toHaveBeenCalled();
   });

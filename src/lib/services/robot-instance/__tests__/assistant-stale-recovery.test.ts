@@ -45,7 +45,7 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     expect(database.writes().at(-1)?.filters).toContainEqual({ column: 'details->>status', value: 'running', operator: 'eq' });
     await expect(recovery.assertAssistantRecoveryActive(scope)).rejects.toMatchObject({ code: 'conflict' });
     await recovery.loadAssistantRecovery(scope, claim.resumeToken);
-    await expect(recovery.checkpointAssistantRecovery(scope, { messages })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(recovery.checkpointAssistantRecovery(scope, { messages })).rejects.toMatchObject({ code: 'superseded' });
     await recovery.assertAssistantRecoveryActive({ ...scope, generation: 1 });
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
@@ -307,7 +307,7 @@ describe('per-tool recovery evidence', () => {
       effects++;
       database.error = { message: 'Temporary database outage after provider accepted' };
       return { accepted: true };
-    })).rejects.toMatchObject({ name: 'RecoveryError', code: 'conflict' });
+    })).rejects.toMatchObject({ name: 'RecoveryError', code: 'storage_unavailable' });
     expect(effects).toBe(1);
     expect(database.snapshot().toolObservations[0].outcome).toBe('unknown');
     expect(database.snapshot().inFlight).toBe(true);
