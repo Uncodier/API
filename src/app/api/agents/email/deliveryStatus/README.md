@@ -6,6 +6,16 @@ Esta API procesa correos de "Mail Delivery Subsystem" (emails rebotados) para id
 
 ## Endpoint
 
+### Avisos de Amazon SES recibidos por webhook
+
+SMTP/IMAP conserva su procesamiento por lote. En **Zavu** (`message.inbound`, canal `email`) y **AgentMail** (`message.received`), un mensaje de `mailer-daemon@amazonses.com` se consume antes del flujo de chat: no se crea un contacto para el daemon y no se envía respuesta.
+
+Se lee cada bloque DSN por separado (`Final-Recipient`, `Action`, `Status`). Solo los estados que indican una dirección o buzón inválido, como `5.1.1`, pueden iniciar `leadInvalidationWorkflow`. Un `4.4.7` (tiempo de entrega agotado) o `5.3.0` (fallo del sistema de correo) no invalidan al lead. No se usan direcciones encontradas en el texto citado. Para estos correos entrantes se exige evidencia de un envío previo a esa dirección en el mismo sitio. Si falta evidencia, el aviso se consume sin cambiar ningún lead.
+
+La firma del webhook no autentica el remitente interno del correo. Antes de iniciar la invalidación por un DSN recibido, se comprueba el buzón con el validador NeverBounce existente (`NEVER_BOUNCE_API_KEY`); solo `invalid` permite continuar. Los eventos nativos de rebote permanente usan directamente los destinatarios fallidos que informa el proveedor. El historial y los contactos se gestionan mediante el workflow existente, no mediante borrados directos desde el webhook. El cambio no reprocesa conversaciones anteriores.
+
+### Consulta por lote (SMTP/IMAP)
+
 **POST** `/api/agents/email/deliveryStatus`
 
 ## Funcionalidad

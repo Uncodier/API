@@ -27,33 +27,33 @@ function inboxIdFromUntrustedBody(rawBody: string): string | null {
   }
 }
 
-async function findSiteIdByInboxPath(
+async function findSiteIdsByInboxPath(
   path: string,
   inboxId: string,
-): Promise<string | null> {
+): Promise<string[]> {
   const { data, error } = await supabaseAdmin
     .from("settings")
     .select("site_id")
     .filter(path, "eq", inboxId)
-    .limit(1)
-    .maybeSingle()
+    .limit(2)
 
   if (error) {
     console.error("[AgentMail] Failed to resolve webhook inbox owner:", error)
-    return null
+    throw new Error('Could not resolve AgentMail inbox owner')
   }
 
-  return typeof data?.site_id === "string" ? data.site_id : null
+  return (data || []).map(row => row.site_id)
 }
 
 export async function findAgentMailSiteIdByInbox(
   inboxId: string,
 ): Promise<string | null> {
-  return (
-    await findSiteIdByInboxPath("channels->agent_email->>inbox_id", inboxId)
-  ) || (
-    await findSiteIdByInboxPath("channels->agent_email->data->>inbox_id", inboxId)
-  )
+  const owners = new Set((await Promise.all([
+    findSiteIdsByInboxPath("channels->agent_email->>inbox_id", inboxId),
+    findSiteIdsByInboxPath("channels->agent_email->data->>inbox_id", inboxId),
+  ])).flat())
+  if (owners.size > 1) throw new Error('Ambiguous AgentMail inbox owner')
+  return owners.values().next().value ?? null
 }
 
 export async function resolveAgentMailWebhookVerificationContext(

@@ -16,7 +16,7 @@ import {
 /** Both URLs use the same signature, receipt namespace and inbound handler. Only
  * the registered provider callback supplies a handler for non-message events. */
 export async function receiveZavuWebhook(request: Request,
-  otherEvent?: (event: any, verifiedSiteId?: string, verifiedConnectionId?: string) => Promise<void>) {
+  otherEvent?: (event: any, eventId: string, verifiedSiteId?: string, verifiedConnectionId?: string) => Promise<void>) {
   try {
     const signature = request.headers.get("x-zavu-signature");
     if (!signature) return new NextResponse('Missing signature', { status: 401 });
@@ -125,7 +125,7 @@ export async function receiveZavuWebhook(request: Request,
         // identity (eventId or signed-body digest); never generate a second work ID.
         await handleInboundMessage({ ...event, id: eventId }, verifiedSiteId, { binding, reconcileOnly: claim.reconcileOnly });
       } else {
-        await otherEvent!(event, verifiedSiteId, verifiedConnectionId);
+        await otherEvent!(event, eventId, verifiedSiteId, verifiedConnectionId);
       }
       const completed = await finishProviderWebhookEvent(
         provider,

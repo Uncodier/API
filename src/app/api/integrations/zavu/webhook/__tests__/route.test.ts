@@ -1,6 +1,8 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/integrations/zavu/webhook/route";
+import { handleProviderDeliveryNotice } from '@/lib/services/email/provider-delivery-notice';
+jest.mock('@/lib/services/email/provider-delivery-notice', () => ({ handleProviderDeliveryNotice: jest.fn() }));
 import { reconcileTemplateDeliveryEvent } from '@/lib/services/zavu/template-delivery-events';
 import { wakeApprovedRoutedTemplate } from '@/lib/services/zavu/template-approval-event';
 jest.mock('@/lib/services/zavu/template-approval-event', () => ({ wakeApprovedRoutedTemplate: jest.fn() }));
@@ -99,6 +101,45 @@ describe("Zavu Webhook Dispatch", () => {
     jest.mocked(webhookClaims.claimProviderWebhookEvent).mockResolvedValueOnce({ state: 'completed' });
     expect((await POST(createRequest(payload))).status).toBe(200);
     expect(wakeApprovedRoutedTemplate).toHaveBeenCalledTimes(1);
+  });
+
+  const failedEmail = { type: 'message.failed', senderId: 'snd_123', data: { messageId: 'msg-failed',
+    to: 'recipient@example.test', channel: 'email', status: 'failed', errorCode: 'EMAIL_DOMAIN_NOT_FOUND', siteId: 'untrusted' } };
+
+  it.each(['EMAIL_INVALID_RECIPIENT', 'EMAIL_DOMAIN_NOT_FOUND'])(
+    'routes an explicit permanent email error (%s) to the bound site without losing receipt reconciliation', async errorCode => {
+      jest.mocked(reconcilePinnedDeliveryEvent).mockResolvedValueOnce(true);
+      jest.mocked(webhookHandlers.findSettingsForSender).mockResolvedValue([{ site_id: 'site-bound', channels: {
+        connections: [{ id: 'mail-1', type: 'email', zavu_sender_id: 'snd_123' }],
+      } }]);
+      const payload = { ...failedEmail, data: { ...failedEmail.data, errorCode } };
+      expect((await POST(createRequest(payload))).status).toBe(200);
+      expect(handleProviderDeliveryNotice).toHaveBeenCalledWith({ provider: 'zavu', siteId: 'site-bound',
+        eventId: 'message.failed:msg-failed', permanentRecipients: ['recipient@example.test'] });
+      expect(reconcilePinnedDeliveryEvent).toHaveBeenCalledWith(payload, undefined, undefined);
+    });
+
+  it.each([['email', 'bounce'], ['email', 'soft_bounce'], ['email', 'EMAIL_RECIPIENT_SUPPRESSED'],
+    ['email', 'hard_bounce'], ['email', 'EMAIL_RATE_LIMIT_DAILY'], ['telegram', 'EMAIL_INVALID_RECIPIENT']])(
+    'does not suppress %s failures with code %s', async (channel, errorCode) => {
+      const payload = { ...failedEmail, data: { ...failedEmail.data, channel, errorCode } };
+      expect((await POST(createRequest(payload))).status).toBe(200);
+      expect(webhookHandlers.findSettingsForSender).not.toHaveBeenCalled();
+      expect(handleProviderDeliveryNotice).not.toHaveBeenCalled();
+    });
+
+  it('does not apply an email failure to a sender lacking a bound email connection', async () => {
+    expect((await POST(createRequest(failedEmail))).status).toBe(200);
+    expect(handleProviderDeliveryNotice).not.toHaveBeenCalled();
+  });
+
+  it('does not follow a sender secret to a replacement email connection after verification', async () => {
+    const settings = (id: string) => [{ site_id: 'site-mail', channels: { connections: [{ id, type: 'email',
+      zavu_sender_id: 'snd_123', metadata: { zavu_webhook_secret: `encrypted:${senderSecret}` } }] } }];
+    jest.mocked(webhookHandlers.findSettingsForSender)
+      .mockResolvedValueOnce(settings('original')).mockResolvedValueOnce(settings('replacement'));
+    expect((await POST(createRequest(failedEmail, senderSecret))).status).toBe(500);
+    expect(handleProviderDeliveryNotice).not.toHaveBeenCalled();
   });
 
   it("should dispatch message.inbound to handleInboundMessage", async () => {

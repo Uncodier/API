@@ -286,6 +286,16 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
             text, htmlBody, ...(attachments?.length ? { attachments } : {}),
             ...(params.message_id ? { idempotencyKey: `send-email:${site_id}:${params.message_id}` } : {}) });
           if (!isAcceptedZavuMessage(sent)) throw new Error('Zavu did not confirm acceptance');
+          // As on SMTP/AgentMail, keep evidence for later DSNs even for sends
+          // without a conversation. A receipt write failure must not resend.
+          try {
+            await SyncedObjectsService.createObject({
+              external_id: sent.message.id, site_id, object_type: 'sent_email', status: 'processed', provider: 'zavu',
+              metadata: { recipient: email, sent_at: new Date().toISOString(), conversation_id, lead_id, sender_id: senderId },
+            });
+          } catch {
+            console.warn('[SEND_EMAIL] Could not save the accepted Zavu email receipt');
+          }
           return { success: true, status: sent.message.status, email_id: sent.message.id, external_message_id: sent.message.id };
         };
         const result = attachments?.length ? await dispatchNativeMedia(params, 'zavu', dispatch, sent => ({

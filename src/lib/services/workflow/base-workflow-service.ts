@@ -6,6 +6,8 @@ export interface WorkflowExecutionOptions {
   retryAttempts?: number;
   taskQueue?: string;
   workflowId?: string;
+  /** For idempotent asynchronous lead invalidation on provider webhook replay. */
+  deduplicateStart?: boolean;
 }
 
 export interface WorkflowExecutionResponse {

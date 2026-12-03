@@ -1,6 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifySvixWebhook } from '@/lib/integrations/agentmail/svix-verification';
 import { findMessageWithFallback, updateMessageWithAgentMailEvent } from '@/lib/integrations/agentmail/message-updater';
+import { findAgentMailSiteIdByInbox } from '@/lib/integrations/agentmail/site-webhook-secret';
+import { handleProviderDeliveryNotice } from '@/lib/services/email/provider-delivery-notice';
+
+type BounceRecipient = { address?: unknown; status?: unknown };
+
+function permanentFailedRecipients(type: unknown, subType: unknown, recipients: BounceRecipient[]): string[] {
+  if (typeof type !== 'string' || type.toLowerCase() !== 'permanent') return [];
+  // Suppression (including prior complaints), policy and unknown subtypes are
+  // not evidence that this recipient's mailbox is invalid.
+  if (typeof subType !== 'string' || !/^(?:General|NoEmail)$/i.test(subType)) return [];
+  return recipients.flatMap(r => {
+    if (typeof r?.address !== 'string' || typeof r.status !== 'string') return [];
+    // AgentMail documents status "bounced" for Permanent/General. If a code
+    // is supplied instead, require an address-specific failure, not any 5xx.
+    return /^(?:bounced|failed|5\.(?:1\.(?:1|2|3|6)|2\.1))$/i.test(r.status.trim())
+      ? [r.address] : [];
+  });
+}
 
 /**
  * POST handler for AgentMail message.bounced webhook event
@@ -33,11 +51,12 @@ export async function POST(request: NextRequest) {
     }
 
     let message = payload.message;
+    const bounce = payload.bounce;
+    const bounceRecipients: BounceRecipient[] = Array.isArray(bounce?.recipients) ? bounce.recipients : [];
 
     // Handle 'bounce' object structure if 'message' is missing (common in some provider payloads)
-    if (!message && payload.bounce) {
-      const bounce = payload.bounce;
-      const recipients = bounce.recipients?.map((r: any) => r.address) || [];
+    if (!message && bounce) {
+      const recipients = bounceRecipients.map(r => r?.address).filter(address => typeof address === 'string');
       
       // Construct a descriptive bounce reason combining type and sub_type
       let bounceReason = bounce.type || 'Unknown';
@@ -64,6 +83,18 @@ export async function POST(request: NextRequest) {
         { success: false, error: 'Missing message.message_id in payload' },
         { status: 400 }
       );
+    }
+
+    // A standalone send might not have a tracking message. Scope the notice to
+    // the owner of the *signed bounce inbox*, never to the recipient or tracker.
+    const permanentRecipients = permanentFailedRecipients(bounce?.type, bounce?.sub_type, bounceRecipients);
+    if (permanentRecipients.length && typeof bounce.inbox_id === 'string' && bounce.inbox_id.trim()) {
+      const siteId = await findAgentMailSiteIdByInbox(bounce.inbox_id);
+      if (siteId) {
+        await handleProviderDeliveryNotice({
+          provider: 'agentmail', siteId, eventId: payload.event_id || message.message_id, permanentRecipients,
+        });
+      }
     }
 
     // Find message in database with fallback mechanism

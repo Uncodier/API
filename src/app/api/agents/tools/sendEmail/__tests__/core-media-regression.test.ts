@@ -27,6 +27,7 @@ import { validateOutboundMedia } from '@/lib/services/channels/outbound-media';
 import { resolveEmailMediaAttachment } from '@/lib/services/channels/email-media';
 import { getSiteLicensedResources } from '@/lib/billing/licensed-resources';
 import { sendChannelMessage } from '@/lib/services/zavu/client';
+import { SyncedObjectsService } from '@/lib/services/synced-objects/SyncedObjectsService';
 
 jest.mock('@/lib/billing/licensed-resources', () => ({
   ...jest.requireActual('@/lib/billing/licensed-resources'), getSiteLicensedResources: jest.fn(),
@@ -82,6 +83,10 @@ it('uses an eligible Zavu email before SMTP when AgentMail fails, even without S
   agent.mockRejectedValue(new Error('provider unavailable'));
   await expect(sendEmailCore(params)).resolves.toMatchObject({ success: true, status: 'queued', external_message_id: 'zavu-id' });
   expect(inventory).toHaveBeenCalledWith(params.site_id);
+  expect(SyncedObjectsService.createObject).toHaveBeenCalledWith(expect.objectContaining({
+    site_id: params.site_id, external_id: 'zavu-id', provider: 'zavu', object_type: 'sent_email',
+    metadata: expect.objectContaining({ recipient: params.email }),
+  }));
   expect(zavu).toHaveBeenCalledWith(expect.objectContaining({ channel: 'email', senderId: zavuEmail.zavu_sender_id,
     subject: params.subject, to: params.email, idempotencyKey: `send-email:${params.site_id}:${params.message_id}` }));
   expect(smtp).not.toHaveBeenCalled();
@@ -107,6 +112,7 @@ it('does not use SMTP after an unconfirmed Zavu attempt', async () => {
   configureZavu(zavuEmail);
   zavu.mockRejectedValue(new Error('timeout after request'));
   await expect(sendEmailCore(params)).resolves.toMatchObject({ success: false, error: { code: 'ZAVU_EMAIL_FAILED' } });
+  expect(SyncedObjectsService.createObject).not.toHaveBeenCalled();
   expect(smtp).not.toHaveBeenCalled();
 });
 afterAll(() => { if (originalKey === undefined) delete process.env.AGENTMAIL_API_KEY; else process.env.AGENTMAIL_API_KEY = originalKey; });

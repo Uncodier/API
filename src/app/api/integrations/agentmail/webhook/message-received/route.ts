@@ -5,6 +5,7 @@ import { WorkflowService } from '@/lib/services/workflow-service';
 import { findMessageByAgentMailId } from '@/lib/integrations/agentmail/message-updater';
 import { ConversationService } from '@/lib/services/conversation-service';
 import { resolveAgentMailWebhookVerificationContext } from '@/lib/integrations/agentmail/site-webhook-secret';
+import { handleProviderDeliveryNotice } from '@/lib/services/email/provider-delivery-notice';
 import { recordTelemetry } from '@/lib/status/telemetry';
 
 /**
@@ -65,6 +66,25 @@ export async function POST(request: NextRequest) {
 
     console.log(`📨 [AgentMail] Processing incoming message: ${message.message_id}`);
 
+    // Inspect the original notice, before chat text cleanup, deduplication or Gear routing.
+    // Never use a domain guess or a site identifier supplied by the sender for suppression.
+    const sender = Array.isArray(message.from) ? message.from[0] : message.from;
+    const noticeFrom = typeof sender === 'object' && sender !== null
+      ? sender.email || sender.address || sender.text : sender;
+    if (await handleProviderDeliveryNotice({
+      provider: 'agentmail',
+      siteId: verificationContext.siteId,
+      eventId: payload.event_id || message.message_id,
+      from: typeof noticeFrom === 'string' ? noticeFrom : undefined,
+      subject: typeof message.subject === 'string' ? message.subject : undefined,
+      text: [message.text, message.extracted_text, message.body, message.content].find(
+        value => typeof value === 'string' && value.length > 0,
+      ),
+    })) {
+      await recordTelemetry('integrations_agentmail', 'up', 'Authenticated AgentMail delivery notice acknowledged', Date.now() - startedAt);
+      return NextResponse.json({ success: true, message_id: message.message_id, event_type: 'message.received', handled_by: 'delivery_notice' });
+    }
+
     // Check if message was already processed (prevent duplicates)
     const existingMessage = await findMessageByAgentMailId(message.message_id);
     if (existingMessage) {
@@ -87,18 +107,8 @@ export async function POST(request: NextRequest) {
     let email: string | undefined;
     let name: string | undefined;
 
-    if (message.from) {
-      // Ensure we have a string to match against
-      let fromStr = '';
-      if (typeof message.from === 'string') {
-        fromStr = message.from;
-      } else if (Array.isArray(message.from) && message.from.length > 0) {
-        fromStr = typeof message.from[0] === 'string' ? message.from[0] : JSON.stringify(message.from[0]);
-      } else if (typeof message.from === 'object') {
-        fromStr = message.from.email || message.from.address || message.from.text || JSON.stringify(message.from);
-      }
-
-      const fromMatch = fromStr.match(/^(.+?)\s*<(.+?)>$|^(.+?)$/);
+    if (typeof noticeFrom === 'string') {
+      const fromMatch = noticeFrom.match(/^(.+?)\s*<(.+?)>$|^(.+?)$/);
       if (fromMatch) {
         if (fromMatch[2]) {
           // Format: "Name <email@example.com>"

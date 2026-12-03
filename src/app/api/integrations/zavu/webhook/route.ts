@@ -1,6 +1,7 @@
 import { receiveZavuWebhook } from '@/lib/services/zavu/receive-webhook';
 import { reconcilePinnedDeliveryEvent } from '@/lib/services/zavu/pinned-delivery-events';
 import { reconcileAudioDeliveryEvent } from '@/lib/services/zavu/audio-delivery-events';
+import { handleZavuEmailFailure } from '@/lib/services/zavu/email-delivery-events';
 import { reconcileTemplateDeliveryEvent } from '@/lib/services/zavu/template-delivery-events';
 import { wakeApprovedRoutedTemplate } from '@/lib/services/zavu/template-approval-event';
 import { handleWhatsAppAppEcho, isWhatsAppAppEcho } from '@/lib/services/zavu/whatsapp-app-echo';
@@ -10,7 +11,7 @@ export async function POST(request: Request) {
   return receiveZavuWebhook(request, handleLifecycleEvent);
 }
 
-async function handleLifecycleEvent(event: any, verifiedSiteId?: string, verifiedConnectionId?: string) {
+async function handleLifecycleEvent(event: any, eventId: string, verifiedSiteId?: string, verifiedConnectionId?: string) {
   if (isWhatsAppAppEcho(event)) {
     await handleWhatsAppAppEcho(event);
     return;
@@ -33,11 +34,16 @@ async function handleLifecycleEvent(event: any, verifiedSiteId?: string, verifie
     case 'message.sent':
     case 'message.delivered':
     case 'message.read':
-    case 'message.failed':
-      if (await reconcilePinnedDeliveryEvent(event, verifiedSiteId, verifiedConnectionId)) break;
+    case 'message.failed': {
+      const pinned = await reconcilePinnedDeliveryEvent(event, verifiedSiteId, verifiedConnectionId);
+      if (event.type === 'message.failed' && event.data?.channel === 'email') {
+        await handleZavuEmailFailure(event, eventId, verifiedSiteId, verifiedConnectionId);
+      }
+      if (pinned) break;
       await reconcileTemplateDeliveryEvent(event);
       await reconcileAudioDeliveryEvent(event);
       break;
+    }
     case 'call.initiated':
     case 'call.answered':
     case 'call.completed':

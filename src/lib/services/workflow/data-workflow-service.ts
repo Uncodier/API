@@ -1,4 +1,5 @@
 import { BaseWorkflowService, WorkflowExecutionOptions, WorkflowExecutionResponse } from './base-workflow-service';
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 
 export class DataWorkflowService extends BaseWorkflowService {
   private static instance: DataWorkflowService;
@@ -768,6 +769,7 @@ export class DataWorkflowService extends BaseWorkflowService {
           args: [args],
           taskQueue,
           workflowId,
+          ...(options?.deduplicateStart ? { workflowIdReusePolicy: 'REJECT_DUPLICATE' as const } : {}),
         });
 
         return {
@@ -793,6 +795,9 @@ export class DataWorkflowService extends BaseWorkflowService {
       }
 
     } catch (error) {
+      if (options?.deduplicateStart && options.workflowId && error instanceof WorkflowExecutionAlreadyStartedError) {
+        return { success: true, workflowId: options.workflowId, status: 'already_submitted' };
+      }
       console.error('❌ Error al ejecutar workflow de invalidación de lead:', error);
       return {
         success: false,

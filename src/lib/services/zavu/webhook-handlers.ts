@@ -7,6 +7,7 @@ import { admitZavuInboundAutomation } from './inbound-message-license';
 import { resolveInboundAudioMedia } from './inbound-audio-media';
 import { inboundBinding, type InboundBinding } from './inbound-claim';
 import { inboundZavuRecipient } from './inbound-recipient';
+import { handleProviderDeliveryNotice } from '@/lib/services/email/provider-delivery-notice';
 import { persistDeniedZavuInbound } from './inbound-message-history';
 export {
   handleVoiceCallEvent,
@@ -88,6 +89,14 @@ export async function handleInboundMessage(event: any, verifiedSiteId?: string, 
   const source = { provider: 'zavu' as const, senderId, from: rawFrom };
   const originMessageId = data.messageId || event.id;
   if (typeof originMessageId !== 'string' || !originMessageId.trim()) return;
+  let messageText = data.text || data.body || data.caption;
+  // Failed or expired receipts are reclaimed as reconcileOnly. Delivery notices
+  // have no chat turn to reconcile: retry the idempotent notice handler first.
+  if (channel === 'email' && (!data.direction || data.direction === 'inbound') && await handleProviderDeliveryNotice({
+    siteId, provider: 'zavu', eventId: event.id || originMessageId, from: rawFrom.replace(/^email:/i, ''),
+    subject: typeof data.subject === 'string' ? data.subject : undefined,
+    text: typeof messageText === 'string' ? messageText : undefined,
+  })) return;
   if (options?.reconcileOnly) {
     // Read the previously admitted turn only. Changed content, a changed
     // license or missing media cannot turn an unresolved delivery into an ACK.
@@ -97,9 +106,8 @@ export async function handleInboundMessage(event: any, verifiedSiteId?: string, 
   }
   // Voice and outbound echoes never start a text turn.
   if (channel === 'voice' || (data.direction && data.direction !== 'inbound')) return;
+
   // Handle cases where media comes without text
-  let messageText = data.text || data.body || data.caption;
-  
   if (!messageText) {
     if (data.messageType === "image" || data.messageType === "video" || data.messageType === "audio" || data.messageType === "document" || data.messageType === "sticker" || data.messageType === "location" || data.messageType === "contact") {
       messageText = `[${data.messageType}]`;
