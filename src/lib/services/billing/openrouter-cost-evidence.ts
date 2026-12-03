@@ -1,7 +1,5 @@
-/** Provider-reported accounting evidence, not a new customer tariff.
- * BYOK upstream spend is billed outside the gateway and must be reconciled
- * separately. Never substitute it for usage.cost or add the two blindly.
- */
+/** Keep gateway and upstream expenses separately auditable against invoices.
+ * Payer ownership and platform pricing are resolved outside this projection. */
 export function openRouterCostEvidence(usage: unknown): Record<string, number | boolean> {
   if (!usage || typeof usage !== 'object') return {};
   const value = usage as Record<string, unknown>;

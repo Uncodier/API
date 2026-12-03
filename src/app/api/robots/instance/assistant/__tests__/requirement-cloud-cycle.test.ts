@@ -191,8 +191,9 @@ test('canonical cloud adapters expose action-specific recovery policy, never rec
   jest.mocked(createCloudFileTools).mockImplementation(realTools.createCloudFileTools);
   await f.cycle();
   const tools = jest.mocked(runRequirementAssistantSlice).mock.calls[0][0].tools;
-  expect(tools.map(tool => tool.name)).toEqual(['read_cloud_file', 'list_cloud_files', 'write_cloud_file']);
+  expect(tools.map(tool => tool.name).sort()).toEqual(['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file']);
   for (const tool of tools) expect(tool).not.toHaveProperty('reconcile');
+  expect(tools.find(tool => tool.name === 'inspect_cloud_file')).toMatchObject({ effect: 'write' });
   const policy = tools.find(tool => tool.name === 'write_cloud_file')!.recoveryPolicy;
   expect(typeof policy).toBe('function');
   if (typeof policy !== 'function') throw new Error('Expected host-owned policy function');
@@ -214,6 +215,7 @@ test('canonical cloud adapters expose action-specific recovery policy, never rec
 test.each([
   ['read_cloud_file', 'before'], ['read_cloud_file', 'after'],
   ['list_cloud_files', 'before'], ['list_cloud_files', 'after'],
+  ['inspect_cloud_file', 'before'], ['inspect_cloud_file', 'after'],
 ] as const)('%s permission denied %s inspection never returns private content or metadata', async (name, phase) => {
   const f = fixture();
   const content = randomBytes(32).toString('hex');
@@ -236,7 +238,7 @@ test.each([
   jest.mocked(runRequirementAssistantSlice).mockImplementation(async input => {
     const tool = input.tools.find(tool => tool.name === name)!;
     try {
-      result = await tool.execute(name === 'read_cloud_file' ? { file_id: revision.file_id } : {},
+      result = await tool.execute(name === 'list_cloud_files' ? {} : { file_id: revision.file_id, version: 1 },
         { sessionId: input.session.id, operationId: randomUUID(), signal: input.signal, assertActive: f.assertActive });
     } catch (error) { rejection = error; }
     return input.session;
@@ -244,7 +246,7 @@ test.each([
   expect((await f.cycle()).status).toBe('running');
   expect(rejection).toBe(denied);
   expect(result).toBeUndefined();
-  expect(name === 'read_cloud_file' ? read : list).toHaveBeenCalledTimes(phase === 'before' ? 0 : 1);
+  expect(name === 'list_cloud_files' ? list : read).toHaveBeenCalledTimes(phase === 'before' ? 0 : 1);
   expect(assertToolScreenAccess).toHaveBeenLastCalledWith(name, { siteId: f.run.siteId, userId: f.run.userId,
     instanceId: f.run.instanceId, requirementId: f.run.requirementId });
   expect(write).not.toHaveBeenCalled();
@@ -303,7 +305,7 @@ test('direct cloud catalog descriptors dispatch through the canonical boundary e
       execute: (value: any) => adapter.executeHarnessTool(tool.name, value) }));
     const routed = routeTools([...wrappers, { name: 'offline_unrelated', description: '', parameters: {}, execute: async () => ({}) }],
       { siteId: f.run.siteId, userId: f.run.userId });
-    const cloudNames = ['read_cloud_file', 'list_cloud_files', 'write_cloud_file'];
+    const cloudNames = ['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file'];
     for (const name of cloudNames) expect(routed.filter(tool => tool.name === name)).toHaveLength(1);
     const router = routed.find(tool => tool.name === 'tools')!;
     const listing = await router.execute({ action: 'list' });

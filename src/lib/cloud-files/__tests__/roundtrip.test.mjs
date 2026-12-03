@@ -110,6 +110,8 @@ test('connected cloud tools roundtrip: actual store and unmodified PostgreSQL mi
     });
 
     await t.test('2 read: exact content, Unicode pagination, immutable version, not found', async () => {
+      const preview = await call('inspect_cloud_file', { file_id: fileId, version: 1, viewport: 'mobile' });
+      assert.equal(preview.error.code, 'unsupported_preview'); // Markdown stays private text, never rendered as HTML.
       const result = await read(fileId, 1);
       assert.equal(result.ok, true); assert.equal(result.output.content, '# Research\nUnique résumé 🌎');
       let offset = 0, collected = '';
@@ -201,7 +203,7 @@ test('connected cloud tools roundtrip: actual store and unmodified PostgreSQL mi
       const count = await db.query('SELECT count(*)::int total FROM cloud_file_revisions');
       assert.equal(count.rows[0].total, 4);
       assert.ok(screen.checks.length > 0);
-      assert.ok(screen.checks.every(check => ['read_cloud_file', 'list_cloud_files', 'write_cloud_file'].includes(check.name)));
+      assert.ok(screen.checks.every(check => ['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file'].includes(check.name)));
     });
   } finally { screen.deny(false); await db.close(); }
 });

@@ -1,5 +1,5 @@
 /** Sum the decimal representations delivered by JSON without binary addition drift.
- * This is an admission projection, not a replacement for PostgreSQL numeric debits.
+ * Used for admission and provider cost components; PostgreSQL numeric owns the final debit.
  */
 export function sumCreditBalances(...values: number[]): number {
   if (!values.length || values.some(value => !Number.isFinite(value))) return NaN;

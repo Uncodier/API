@@ -12,6 +12,8 @@ Create investor-ready pitch deck visuals via [inference.sh](https://inference.sh
 
 ## Quick Start
 
+For an existing private HTML deck, do not send its source to an external screenshot service. Load `file-delivery`, inspect its saved `file_id` and `version` using `inspect_cloud_file` or `deliver_file(action="inspect")`, and review the initial slide and browser diagnostics. A screenshot of the opening slide does not verify the rest of the deck.
+
 ```bash
 curl -fsSL https://cli.inference.sh | sh && infsh login
 

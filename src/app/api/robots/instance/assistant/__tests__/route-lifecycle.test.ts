@@ -1,3 +1,4 @@
+import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { CreditService } from '@/lib/services/billing/CreditService';
@@ -14,7 +15,7 @@ import { normalizePublishToolOverrides } from '../publish-tool-overrides';
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn() } }));
-jest.mock('@/lib/services/billing/CreditService', () => ({ CreditService: { validateCredits: jest.fn() } }));
+jest.mock('@/lib/services/billing/CreditService', () => ({ CreditService: { requireAssistantInferenceCredits: jest.fn() } }));
 jest.mock('workflow/api', () => ({ start: jest.fn() }));
 jest.mock('../workflow', () => ({ runAssistantWorkflow: jest.fn() }));
 jest.mock('@/lib/services/requirement-cron-reset', () => ({ resetRequirementOnUserAction: jest.fn() }));
@@ -50,7 +51,7 @@ beforeEach(() => {
   (assistantInstanceAccess as jest.Mock).mockResolvedValue(200);
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
-  (CreditService.validateCredits as jest.Mock).mockResolvedValue(true);
+  (CreditService.requireAssistantInferenceCredits as jest.Mock).mockResolvedValue(undefined);
   (insertUserActionLog as jest.Mock).mockReset().mockImplementation(async ({ actionId }) => ({ id: actionId ?? LOG }));
   (markRemoteInstanceError as jest.Mock).mockResolvedValue(undefined);
   (resetRequirementOnUserAction as jest.Mock).mockResolvedValue(undefined);
@@ -154,7 +155,7 @@ it('rejects missing principal and cross-site access before workflow or credit si
   expect((await POST(request(payload))).status).toBe(403);
   expect(start).not.toHaveBeenCalled();
   expect(insertUserActionLog).not.toHaveBeenCalled();
-  expect(CreditService.validateCredits).not.toHaveBeenCalled();
+  expect(CreditService.requireAssistantInferenceCredits).not.toHaveBeenCalled();
 });
 
 it('persists the initiating node identity with the trusted user action', async () => {
@@ -262,12 +263,22 @@ it('does not revive an archived instance when archival races user-action admissi
 it('does not write a session log for invalid input or insufficient credits', async () => {
   const invalid = await POST(request({}));
   expect(invalid.status).toBe(400);
-  (CreditService.validateCredits as jest.Mock).mockResolvedValue(false);
-  const denied = await POST(request(payload));
-  expect(denied.status).toBe(402);
+  (CreditService.requireAssistantInferenceCredits as jest.Mock).mockRejectedValue(new InsufficientCreditsError('Insufficient credits'));
+  for (const request_id of [payload.request_id, 'new-ask']) {
+    const denied = await POST(request({ ...payload, request_id }));
+    expect(denied.status).toBe(402);
+    expect((await denied.json()).code).toBe('INSUFFICIENT_CREDITS');
+  }
   expect(insertUserActionLog).not.toHaveBeenCalled();
   expect(start).not.toHaveBeenCalled();
   expect(markRemoteInstanceError).not.toHaveBeenCalled();
+});
+
+it('does not treat an unavailable admission RPC as permission to start or a confirmed shortage', async () => {
+  jest.mocked(CreditService.requireAssistantInferenceCredits).mockRejectedValueOnce(new Error('Unable to verify assistant inference credits'));
+  expect((await POST(request(payload))).status).toBe(500);
+  expect(insertUserActionLog).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -287,7 +298,7 @@ it.each([
       message: expect.stringContaining('instance_node_id'),
     });
   }
-  expect(CreditService.validateCredits).not.toHaveBeenCalled();
+  expect(CreditService.requireAssistantInferenceCredits).not.toHaveBeenCalled();
   expect(supabaseAdmin.from).not.toHaveBeenCalled();
   expect(normalizePublishToolOverrides).not.toHaveBeenCalled();
   expect(insertUserActionLog).not.toHaveBeenCalled();

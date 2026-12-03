@@ -66,7 +66,7 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
       input.context || '',
       REQUIREMENT_RECOVERY_GUIDANCE,
       input.workspace ? `Owned workspace: ${input.workspace.ref.root}. Its existence does not require repository changes or deployment.`
-        : 'Document requirement: use list_cloud_files, read_cloud_file and write_cloud_file. Default scope is this requirement. No app, checkout, shell or sandbox. Never search workspace files for this task. Saved documents and Git evidence have separate statuses; report pending Git honestly.',
+        : 'Document requirement: use list_cloud_files, read_cloud_file and write_cloud_file. For visual QA of saved HTML, call inspect_cloud_file with the saved file_id and version; report only checks the tool completed. Default scope is this requirement. No app, checkout, shell or sandbox. Never search workspace files for this task. Saved documents and Git evidence have separate statuses; report pending Git honestly.',
       await input.getContext?.() || '',
     ].filter(Boolean).join('\n\n')),
   });

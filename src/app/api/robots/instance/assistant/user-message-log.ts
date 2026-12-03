@@ -140,7 +140,8 @@ export async function setUserMessageStatus(
     .eq('id', logId).eq('log_type', 'user_action').single();
   if (error || !data) throw new Error('Failed to read the user message status');
   // An explicit cancellation must not be undone by a late workflow checkpoint.
-  if (data.details?.status === 'cancelled' || data.details?.status === 'stopped') return false;
+  if (data.details?.status === 'cancelled' || data.details?.status === 'stopped' ||
+      (data.details?.status === 'paused' && data.details.recovery_pause_reason)) return false;
   if (expectedGeneration !== undefined) {
     if (data.details?.assistant_recovery?.respawnCount !== expectedGeneration || data.details?.assistant_recovery?.lease_token) return false;
     // Durable retries may finish the remaining error-log/instance writes for this owner.

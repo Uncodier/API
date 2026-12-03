@@ -9,7 +9,7 @@ import { createAssistantOnStepHandler } from '@/lib/services/robot-instance/assi
 
 jest.mock('../ai-agent-executor', () => ({ AIAgentExecutor: jest.fn() }));
 jest.mock('@/lib/services/robot-instance/assistant-executor-legacy', () => ({ executeAssistant: jest.fn() }));
-jest.mock('@/lib/services/billing/CreditService', () => ({ CreditService: { requireCredits: jest.fn() } }));
+jest.mock('@/lib/services/billing/CreditService', () => ({ CreditService: { requireAssistantInferenceCredits: jest.fn() } }));
 jest.mock('@/lib/services/robot-instance/assistant-logging', () => ({
   createAssistantOnStepHandler: jest.fn(), batchCreateResponseNodes: jest.fn(async () => ['response-1', 'response-2']),
 }));

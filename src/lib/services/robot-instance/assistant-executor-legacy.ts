@@ -27,7 +27,7 @@ export async function executeAssistant(
 
   if (site_id && requiresPlatformInferenceCredits(site_id)) {
     try {
-      await CreditService.requireCredits(site_id, 0.001);
+      await CreditService.requireAssistantInferenceCredits(site_id);
     } catch (e: any) {
       console.error('Credit validation failed:', e.message);
       throw e;

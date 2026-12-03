@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { assertToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import { createCloudFileStore, CloudFileStoreError } from '@/lib/cloud-files/store';
 import { archiveCloudRevision, readAuthorizedCloudRevision, validateCloudRevision } from '@/lib/cloud-files/archive';
+import { readCloudScreenshot } from '@/lib/cloud-files/inspect-storage';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,7 +14,9 @@ export async function GET(request: NextRequest, context: { params: Promise<{ ins
   const ids = z.object({ instanceId: z.string().uuid(), fileId: z.string().uuid() }).safeParse(await context.params);
   const version = z.coerce.number().int().positive().max(2147483647).safeParse(request.nextUrl.searchParams.get('version'));
   const format = request.nextUrl.searchParams.get('format') ?? 'text';
-  if (!ids.success || !version.success || !['text', 'zip'].includes(format)) {
+  const viewport = request.nextUrl.searchParams.get('viewport');
+  const digest = request.nextUrl.searchParams.get('digest');
+  if (!ids.success || !version.success || !['text', 'zip', 'screenshot'].includes(format)) {
     return NextResponse.json({ error: 'Invalid cloud revision request' }, { status: 400 });
   }
   const authorization = request.headers.get('authorization');
@@ -31,6 +34,22 @@ export async function GET(request: NextRequest, context: { params: Promise<{ ins
     const store = createCloudFileStore();
     const revision = await store.read(scope, ids.data.fileId, version.data);
     if (!revision) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (format === 'screenshot') {
+      if ((viewport !== 'desktop' && viewport !== 'mobile') || !digest || !/^[a-f0-9]{64}$/.test(digest)) {
+        return NextResponse.json({ error: 'Invalid screenshot request' }, { status: 400 });
+      }
+      if (revision.file_id !== ids.data.fileId || revision.version !== version.data || revision.instance_id !== scope.instanceId) {
+        return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      }
+      const image = await readCloudScreenshot(ids.data.fileId, version.data, viewport, digest);
+      if (!image) return NextResponse.json({ error: 'Screenshot not found or superseded' }, { status: 404 });
+      await readAuthorizedCloudRevision(scope, revision, { store, assertActive });
+      await assertActive();
+      return new NextResponse(new Uint8Array(image), { headers: {
+        'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      } });
+    }
     const bytes = format === 'zip' ? await archiveCloudRevision(scope, revision, { store, assertActive })
       : validateCloudRevision(await readAuthorizedCloudRevision(scope, revision, { store, assertActive }));
     await assertActive();

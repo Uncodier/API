@@ -6,6 +6,9 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { assertToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import { createCloudFileStore, CloudFileStoreError } from '@/lib/cloud-files/store';
 import type { CloudRevision } from '@/lib/cloud-files/types';
+import { readCloudScreenshot } from '@/lib/cloud-files/inspect-storage';
+
+jest.mock('@/lib/cloud-files/inspect-storage', () => ({ readCloudScreenshot: jest.fn() }));
 
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { auth: { getUser: jest.fn() }, from: jest.fn() } }));
 jest.mock('@/app/api/agents/tools/router/screen-access', () => ({ assertToolScreenAccess: jest.fn() }));
@@ -44,6 +47,24 @@ function fixture() {
 }
 
 beforeEach(() => jest.resetAllMocks());
+
+test('a screenshot receipt authorizes the exact revision and returns only the matching private JPEG', async () => {
+  const f = fixture();
+  const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const digest = createHash('sha256').update(image).digest('hex');
+  const query = `?version=7&format=screenshot&viewport=desktop&digest=${digest}`;
+  jest.mocked(readCloudScreenshot).mockResolvedValueOnce(image).mockResolvedValueOnce(null);
+  const response = await f.request({ query });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toBe('image/jpeg');
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(image);
+  expect(readCloudScreenshot).toHaveBeenCalledWith(f.fileId, 7, 'desktop', digest);
+  expect((await f.request({ query })).status).toBe(404);
+  f.read.mockResolvedValue(null);
+  expect((await f.request({ query })).status).toBe(404);
+  expect(readCloudScreenshot).toHaveBeenCalledTimes(2);
+});
 
 test.each([null, 'Basic ignored'])('download without bearer identity (%s) is denied before any data access', async authorization => {
   const f = fixture();

@@ -6,6 +6,7 @@ import { routeTools } from '@/app/api/agents/tools/router/assistantProtocol';
 import { assertToolScreenAccess, ToolScreenAccessDenied } from '@/app/api/agents/tools/router/screen-access';
 import { createCloudFileStore } from '../store';
 import { publishCloudRevision } from '../git';
+import { inspectCloudRevision } from '../inspect';
 import type { CloudRevision } from '../types';
 
 jest.mock('@/app/api/robots/instance/assistant/cloud-context', () => ({ resolveAssistantFileEnvironment: jest.fn() }));
@@ -13,6 +14,7 @@ jest.mock('../store', () => ({
   ...jest.requireActual('../store'), createCloudFileStore: jest.fn(),
 }));
 jest.mock('../git', () => ({ ...jest.requireActual('../git'), publishCloudRevision: jest.fn() }));
+jest.mock('../inspect', () => ({ inspectCloudRevision: jest.fn() }));
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: {} }));
 jest.mock('@/lib/services/embeddings-service', () => ({}));
 jest.mock('@/app/api/agents/tools/router/screen-access', () => ({
@@ -77,6 +79,31 @@ it.each(['list', 'read'])('supports %s without triggering a push', async action 
   expect(store.write).not.toHaveBeenCalled();
   expect(publishCloudRevision).not.toHaveBeenCalled();
 });
+
+it('inspects the requested saved revision and viewport without writing or pushing the document', async () => {
+  const delivery = tool();
+  expect(delivery.parameters.properties.action).toMatchObject({ enum: expect.arrayContaining(['inspect']) });
+  expect(delivery.parameters.properties.viewport).toMatchObject({ enum: ['desktop', 'mobile'] });
+  const args = { file_id: revision.file_id, version: revision.version, viewport: 'mobile' as const };
+  const receipt = { ...args, sha256: revision.sha256, screenshot_status: 'saved',
+    screenshot_url: `/api/robots/instance/${scope.instanceId}/cloud-files/${args.file_id}?version=1&format=screenshot`,
+    console: [], page_errors: [], failed_requests: [], coverage: 'Initial viewport only.' };
+  jest.mocked(inspectCloudRevision).mockResolvedValue({ ...receipt, visual: 'unavailable' });
+  expect(await delivery.execute({ action: 'inspect', ...args })).toMatchObject({ ok: true, output: receipt });
+  expect(inspectCloudRevision).toHaveBeenCalledWith({ ...scope, requirementId }, revision, 'mobile', expect.any(Function), expect.any(String));
+  expect(store.read).toHaveBeenCalledWith({ ...scope, requirementId }, args.file_id, args.version);
+  expect(assertToolScreenAccess).toHaveBeenCalledWith('inspect_cloud_file', { ...scope, requirementId });
+  expect(store.write).not.toHaveBeenCalled();
+  expect(publishCloudRevision).not.toHaveBeenCalled();
+});
+
+it.each([{ version: undefined }, { viewport: 'other' }, { requirement_id: randomUUID() }])(
+  'rejects invalid inspection arguments before reading or rendering', async override => {
+    const result = await tool().execute({ action: 'inspect', file_id: revision.file_id, version: 1, ...override });
+    expect(result).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(store.read).not.toHaveBeenCalled();
+    expect(inspectCloudRevision).not.toHaveBeenCalled();
+  });
 
 it('preserves the saved receipt when Git is unavailable', async () => {
   jest.mocked(publishCloudRevision).mockRejectedValue(new Error('Offline Git unavailable'));

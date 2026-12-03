@@ -12,13 +12,14 @@ export function deliverFileTool(siteId: string, userId: string | undefined, inst
   // Preserve dynamically composed schema keys in the public inferred type.
   const properties: Record<string, unknown> = {
     ...schema('write_cloud_file').properties,
+    ...schema('inspect_cloud_file').properties,
     ...schema('list_cloud_files').properties,
     ...schema('read_cloud_file').properties,
-    action: { type: 'string', enum: ['list', 'read', 'create', 'replace', 'patch'] },
+    action: { type: 'string', enum: ['list', 'read', 'inspect', 'create', 'replace', 'patch'] },
   };
   return {
     name: 'deliver_file',
-    description: 'Save and push a private document to the configured non-deploy Git repository, or list/read its versions. Available to every agent role, including workspace and workflow agents; no sandbox or coding agent needed. Load skill_lookup skill_name="file-delivery" for presentations (HTML), documents (Markdown/HTML), and sheets (CSV). UTF-8 text only, maximum 262144 bytes. Does not edit the app branch, deploy a preview, or accept binary Office files. Returns saved/download receipts and actual Git status. Do not ask for a repository.',
+    description: 'Save and push a private document to the configured non-deploy Git repository, or list/read its versions. For visual QA, inspect requires a saved HTML file_id and version; viewport is desktop (default) or mobile. Inspection covers the initial viewport only. Available to every agent role without a workspace or coding agent. Load skill_lookup skill_name="file-delivery" for presentations (HTML), documents (Markdown/HTML), and sheets (CSV). UTF-8 text only, maximum 262144 bytes. Does not edit the app branch, deploy a preview, or accept binary Office files. Returns saved/download receipts and actual Git status. Do not ask for a repository.',
     parameters: {
       type: 'object',
       properties,
@@ -32,6 +33,7 @@ export function deliverFileTool(siteId: string, userId: string | undefined, inst
       }
       const { action, ...args } = raw;
       const name = action === 'list' ? 'list_cloud_files' : action === 'read' ? 'read_cloud_file'
+        : action === 'inspect' ? 'inspect_cloud_file'
         : ['create', 'replace', 'patch'].includes(action as string) ? 'write_cloud_file' : undefined;
       if (!name) return { ok: false, error: { code: 'invalid_input', effectStarted: false } };
       // Persisted ownership, never a model-selected requirement or repository.

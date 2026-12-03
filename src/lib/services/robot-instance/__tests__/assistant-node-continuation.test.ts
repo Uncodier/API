@@ -8,7 +8,7 @@ const createResponse = jest.fn<() => Promise<string>>();
 const createBatch = jest.fn<(...args: any[]) => Promise<string[]>>();
 const hydrate = jest.fn<(messages: any[]) => Promise<any[]>>();
 const validateCredits = jest.fn<(...args: any[]) => Promise<boolean>>();
-const requireCredits = jest.fn<(...args: any[]) => Promise<void>>();
+const requireAssistantInferenceCredits = jest.fn<(...args: any[]) => Promise<void>>();
 const deductCredits = jest.fn<(...args: any[]) => Promise<void>>();
 const streamChunk = jest.fn<(...args: any[]) => Promise<void>>();
 const createCallbacks = jest.fn<(...args: any[]) => any>(() => ({ onNodeStreamStart: createResponse }));
@@ -53,7 +53,7 @@ jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmi
 jest.unstable_mockModule('@/lib/integrations/openrouter/store', () => ({ resolveCustomerCredential }));
 jest.unstable_mockModule('@/lib/services/billing/CreditService', () => ({
   CreditService: {
-    validateCredits, requireCredits, deductCredits,
+    validateCredits, requireAssistantInferenceCredits, deductCredits,
     PRICING: { ASSISTANT_INPUT_TOKEN_MILLION: 1, ASSISTANT_OUTPUT_TOKEN_MILLION: 2 },
   },
   InsufficientCreditsError: class extends Error {},
@@ -115,7 +115,7 @@ beforeEach(() => {
   };
   nodes['response-2'] = { ...nodes['response-1'], id: 'response-2' };
   validateCredits.mockResolvedValue(true);
-  requireCredits.mockResolvedValue(undefined);
+  requireAssistantInferenceCredits.mockResolvedValue(undefined);
   deductCredits.mockResolvedValue();
   hydrate.mockImplementation(async messages => messages);
   fetchContexts.mockResolvedValue([]);
@@ -132,23 +132,23 @@ describe('node executor chunk continuation', () => {
   it('skips only platform inference admission under a revalidated customer scope', async () => {
     const { withExecutionRouting } = await import('@/lib/services/ai/customer-routing');
     resolveCustomerCredential.mockResolvedValue({});
-    requireCredits.mockRejectedValue(new Error('Platform balance unavailable'));
+    requireAssistantInferenceCredits.mockRejectedValue(new Error('Platform balance unavailable'));
     await withExecutionRouting({ payer:'customer',siteId:'site-1',connectionId:'connection-1',policyVersion:1,credentialVersion:1 },'site-1', async () => {
       await executeAssistantStep([prompt],null,options);
     });
     expect(resolveCustomerCredential).toHaveBeenCalled();
-    expect(requireCredits).not.toHaveBeenCalled();
+    expect(requireAssistantInferenceCredits).not.toHaveBeenCalled();
     expect(act).toHaveBeenCalledTimes(1);
     expect(deductCredits).not.toHaveBeenCalled();
   });
   it('preserves the legacy assistant contract without a customer platform-balance gate', async () => {
     const { withExecutionRouting } = await import('@/lib/services/ai/customer-routing');
     resolveCustomerCredential.mockResolvedValue({});
-    requireCredits.mockRejectedValue(new Error('Platform balance unavailable'));
+    requireAssistantInferenceCredits.mockRejectedValue(new Error('Platform balance unavailable'));
     await withExecutionRouting({payer:'customer',siteId:'site-1',connectionId:'connection-1',policyVersion:1,credentialVersion:1},'site-1',async()=>{
       await executeAssistant('Offline request',null,{site_id:'site-1'});
     });
-    expect(requireCredits).not.toHaveBeenCalled();expect(deductCredits).not.toHaveBeenCalled();expect(act).toHaveBeenCalledTimes(1);
+    expect(requireAssistantInferenceCredits).not.toHaveBeenCalled();expect(deductCredits).not.toHaveBeenCalled();expect(act).toHaveBeenCalledTimes(1);
   });
   it('propagates a per-generation billing rejection instead of permitting another turn', async () => {
     const error = Object.assign(new Error('billing requires reconciliation'), { name: 'OpenRouterBillingError' });
@@ -159,7 +159,7 @@ describe('node executor chunk continuation', () => {
   });
 
   it('does not call a model if credit verification is unavailable', async () => {
-    requireCredits.mockRejectedValueOnce(new Error('Unable to verify billing credits'));
+    requireAssistantInferenceCredits.mockRejectedValueOnce(new Error('Unable to verify billing credits'));
     await expect(executeAssistantStep([prompt], null, options)).rejects.toThrow('Unable to verify billing credits');
     expect(act).not.toHaveBeenCalled();
     expect(deductCredits).not.toHaveBeenCalled();
@@ -449,6 +449,6 @@ describe('parallel nodes and legacy compatibility', () => {
     const result = await executeAssistant('Legacy prompt', null, { site_id: 'site-1' });
     expect(result.usage).toEqual(usage);
     expect(deductCredits).not.toHaveBeenCalled();
-    expect(requireCredits).toHaveBeenCalledWith('site-1', 0.001);
+    expect(requireAssistantInferenceCredits).toHaveBeenCalledWith('site-1');
   });
 });

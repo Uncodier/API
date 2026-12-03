@@ -3,7 +3,7 @@
 ## Commercial policy
 
 - One product credit represents **USD 1**.
-- OpenRouter agent work costs **reported `usage.cost` × 1.25** credits.
+- OpenRouter agent work costs **reported platform cost × 1.25** credits.
   This is a 25% markup on provider cost (20% gross margin on the selling price,
   before payment fees, infrastructure, taxes and other expenses).
 - Sandbox VMs cost **0.5 credits per active VM hour**, prorated by actual session
@@ -38,27 +38,21 @@ they must not be used to bill a completed generation.
 
 ## Model accounting boundaries
 
-Final charges use the gateway's reported account cost, not
-`cost_details.upstream_inference_cost`, token estimates, cached-token counters or
-additional reasoning-token counts. Reasoning/cache/routing discounts or premiums
-are already reflected by the reported total. Explicit zero cost is valid; missing,
-negative or nonfinite cost is unknown and requires reconciliation.
+Apply the 25% markup once to the platform's reported cost per generation:
 
-### BYOK is a separate expense boundary
+- Ordinary platform route: use `usage.cost` only; upstream breakdowns can overlap.
+- Platform route with `is_byok: true`: the backend owns the provider key.
+  Add the separate gateway account fee (`usage.cost`) and the direct inference
+  expense (`cost_details.upstream_inference_cost`). Both must be reported, finite
+  and nonnegative. Never add prompt/completion subtotals or reconstruct token prices.
+- Customer-funded route: require a verified customer receipt; no platform
+  inference charge. The provider's BYOK flag is not proof of customer ownership.
 
-An OpenRouter account charge of zero is **not** evidence of zero Azure spend.
-With BYOK, the upstream provider can bill the platform directly while the
-gateway reports `usage.cost = 0`. Standalone generation receipts now preserve
-allowlisted `is_byok`, `gateway_account_cost`, `upstream_inference_cost` and
-`external_cost_reconciliation_required` evidence separately. Arbitrary provider
-payloads, credentials and caller-supplied cost metadata are not persisted.
-
-These fields do not introduce a tariff or amend historical credit balances.
-Reconcile BYOK generation IDs against the provider's usage/invoice before
-changing customer pricing. Do not blindly add gateway and upstream totals:
-their accounting boundaries can overlap on non-BYOK routes. Historical receipts
-without BYOK evidence remain unknown; do not label them free or retroactively
-charge customers from token estimates.
+For example, a zero gateway fee plus USD 0.0158375 in global BYOK inference
+costs 0.019796875 credits. Unknown cost stays pending, not free. The gateway
+and upstream fields remain separate on standalone receipts for invoice audits;
+`external_cost_reconciliation_required` does not waive the site charge. This
+policy change does not replay settled generations or debit historical balances.
 
 The generation ledger has a global identity and an atomic service-only billing
 RPC. Repeating the same generation settlement cannot charge it twice. A different

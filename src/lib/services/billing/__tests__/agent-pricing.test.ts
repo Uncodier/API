@@ -1,10 +1,23 @@
-import { calculateOpenRouterCreditCharge, OPENROUTER_COST_MULTIPLIER } from '../agent-pricing';
+import { calculateOpenRouterCreditCharge, platformOpenRouterProviderCost, OPENROUTER_COST_MULTIPLIER } from '../agent-pricing';
 
 describe('OpenRouter product credit pricing', () => {
   it('uses provider cost with the approved 25% markup', () => {
     expect(OPENROUTER_COST_MULTIPLIER).toBe(1.25);
     expect(calculateOpenRouterCreditCharge({ cost: 0.04, prompt_tokens: 10000, completion_tokens: 2000 }))
       .toBeCloseTo(0.05, 12);
+  });
+  it.each([
+    [0, 0.0158375, 0.019796875],
+    [0.002, 0.04, 0.0525],
+    [0, 0, 0],
+  ])('prices platform BYOK gateway %s plus upstream %s once', (cost, upstream, expected) => {
+    expect(calculateOpenRouterCreditCharge({ cost, is_byok: true,
+      cost_details: { upstream_inference_cost: upstream, upstream_inference_prompt_cost: upstream } }))
+      .toBeCloseTo(expected, 14);
+  });
+  it('passes the decimal sum to the ledger without binary addition drift', () => {
+    expect(platformOpenRouterProviderCost({ cost: 0.1, is_byok: true,
+      cost_details: { upstream_inference_cost: 0.2 } })).toBe(0.3);
   });
   it('keeps reported zero distinct from missing actual cost', () => {
     expect(calculateOpenRouterCreditCharge({ cost: 0 })).toBe(0);

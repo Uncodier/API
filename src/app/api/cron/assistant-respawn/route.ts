@@ -9,6 +9,7 @@ import {
 import { isRespawnManagedPlan, isWorkflowManagedPlan } from '@/lib/services/workflow-robot/plan-ownership';
 import { withCronObservation } from '@/lib/status/cron-observation';
 import { readStallTail } from './stall-tail';
+import { MAX_RESPAWNS } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { recoverIndependentGearActions } from './independent-gear';
 
 export const maxDuration = 300;
@@ -60,6 +61,9 @@ async function runCron(req: Request) {
           `id,site_id,user_id,status:details->>status,gear_marker:details->gear_independent_turn,
           version:details->assistant_recovery->version,in_flight:details->assistant_recovery->inFlight,
           activity:details->assistant_recovery->>lastActivityAt,kind:details->assistant_recovery->>inFlightKind,
+           revision:details->assistant_recovery->>revision,tries:details->assistant_recovery->respawnCount,
+           catalog:details->assistant_recovery->execution->catalogUserSession,connector:details->assistant_recovery->execution->>connectorIdHint,
+           caller:details->assistant_recovery->execution->>callerSource,
           conversation_only:details->assistant_recovery->conversationOnly,node_id:details->assistant_recovery->execution->>instanceNodeId,
           agent_type:details->assistant_recovery->execution->>agentType,mode:details->assistant_recovery->execution->>executionMode`
         )
@@ -86,7 +90,12 @@ async function runCron(req: Request) {
         lastActivityAt: action.activity ?? undefined,
       });
 
-      if (decision !== 'respawn') {
+      // The rolling instance cap (also used on count lookup errors) is not
+      // evidence of exhaustion. Only the action's persisted generation is.
+      const pauseCandidate = action.in_flight === true && action.kind === 'turn' && !action.node_id && action.revision
+        && ((action.caller === 'interactive' && (action.catalog === true || action.connector)) ||
+          (typeof action.tries === 'number' && action.tries >= MAX_RESPAWNS));
+      if (decision !== 'respawn' && !(pauseCandidate && decision === 'max_respawns_reached')) {
         results.push({ instance_id: instanceId, status: decision });
         continue;
       }
@@ -109,6 +118,15 @@ async function runCron(req: Request) {
         && (action.kind === 'turn' || action.conversation_only === true);
       if (isRespawnManagedPlan(activePlan) && !conversationOnly) {
         results.push({ instance_id: instanceId, status: 'skipped_workflow_managed' });
+        continue;
+      }
+
+      if (pauseCandidate) {
+        const { data: outcome, error } = await supabaseAdmin.rpc('pause_stalled_assistant_turn', {
+          p_action: action.id, p_instance: instanceId, p_site: action.site_id, p_user: action.user_id, p_revision: action.revision,
+        });
+        results.push({ instance_id: instanceId, status: !error && ['paused_session_required', 'paused_recovery_limit', 'skipped_changed_checkpoint'].includes(outcome)
+          ? outcome : 'recovery_check_failed' });
         continue;
       }
 

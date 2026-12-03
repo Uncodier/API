@@ -1,6 +1,7 @@
 import type { AssistantContext } from './types';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
+import { DIRECT_CLOUD_FILE_TOOLS } from '@/app/api/agents/tools/router/tool-routing-policy';
 
 /** Process-local authority. JSON, model arguments and workflow inputs cannot forge it. */
 export interface RequirementAssistantHost {
@@ -38,7 +39,7 @@ export function filterRequirementEnvironmentTools(environment: RequirementAssist
   // not searchable or callable, rather than relying on a prompt to avoid it.
   return tools.filter(tool => environment === 'cloud'
     ? !workspaceNames.has(tool.name) && !tool.name.startsWith('sandbox_') && !['activate_coding_agents', 'update_repo'].includes(tool.name)
-    : environment === 'workspace' ? !['read_cloud_file', 'list_cloud_files', 'write_cloud_file'].includes(tool.name) : true);
+    : environment === 'workspace' ? !DIRECT_CLOUD_FILE_TOOLS.has(tool.name) : true);
 }
 
 export function guardRequirementAssistantTools(host: RequirementAssistantHost, tools: RoutedTool[]): RoutedTool[] {

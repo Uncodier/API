@@ -37,7 +37,7 @@ beforeEach(() => {
   jest.mocked(OpenAI).mockImplementation(() => ({ chat: { completions: { create } } }) as any);
   rpc.mockImplementation(successfulRpc as any);
   create.mockResolvedValue({ id: 'generation-test', model: capability.modelId,
-    usage: { cost: 0.01 }, choices: [{ message: { content: 'Done' }, finish_reason: 'stop' }] });
+    usage: { cost: 0, is_byok: true, cost_details: { upstream_inference_cost: 0.0158375 } }, choices: [{ message: { content: 'Done' }, finish_reason: 'stop' }] });
 });
 
 it('resolves a credential-free pinned reference; absence alone keeps global selection', async () => {
@@ -201,7 +201,8 @@ it('fails closed when the selected model disappears or its real context budget i
 
 it('does not exempt an ordinary global call based on provider is_byok or zero cost', async () => {
   rpc.mockResolvedValue({ data: { success: true }, error: null } as any);
-  await chargeOpenRouterUsage({ siteId, eventId: randomUUID(), usage: { cost: 0, is_byok: true } });
+  await chargeOpenRouterUsage({ siteId, eventId: randomUUID(), usage: { cost: 0, is_byok: true, cost_details: { upstream_inference_cost: 0.0158375 } } });
+  expect(rpc).toHaveBeenCalledWith('bill_openrouter_generation', expect.objectContaining({ p_provider_cost: 0.0158375 }));
   expect(rpc.mock.calls.map(call => call[0])).toEqual(['bill_openrouter_generation']);
 });
 

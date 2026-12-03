@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { calculateOpenRouterCreditCharge } from './agent-pricing';
+import { platformOpenRouterProviderCost } from './agent-pricing';
 import { openRouterCostEvidence } from './openrouter-cost-evidence';
 import { requirementChargeMetadata } from './requirement-charge-context';
 import { hasCustomerInferenceReceipt } from './customer-inference-receipts';
@@ -37,7 +37,7 @@ export async function chargeOpenRouterUsage(input: OpenRouterUsageCharge): Promi
   if (!input.siteId || !input.eventId) throw new Error('Missing OpenRouter billing ownership');
   if (hasCustomerInferenceReceipt(input.siteId, input.usage, input.generationId)) return;
   let cost: number | null = null;
-  try { calculateOpenRouterCreditCharge(input.usage); cost = (input.usage as { cost: number }).cost; }
+  try { cost = platformOpenRouterProviderCost(input.usage); }
   catch { /* Persist accepted, unpriced work instead of estimating from token counts. */ }
   let result: { data: any; error: unknown };
   try { result = await supabaseAdmin.rpc('bill_openrouter_generation', {

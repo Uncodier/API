@@ -64,6 +64,7 @@ Produce clear, visually intentional 2D/3D explanations and motion graphics, from
    - Bound pixel ratio, texture sizes, geometry and draw calls. Reuse geometry/materials and dispose resources. Profile the heaviest shot. Provide a truthful 2D/static fallback when appropriate, without claiming a 3D result that did not render.
 
 8. **Validate content, still frames and motion before delivery.**
+   - For a saved cloud HTML revision, use `inspect_cloud_file` (or `deliver_file` with `action="inspect"`) with the exact `file_id` and `version`. Check the captured first viewport, console, page errors and failed resources. Repeat on the corrected version. This is a still of the initial load, not a timeline scrub or playback test; report motion checks separately.
    - Check the facts, arithmetic, labels and logical sequence against the source. Confirm copy fits, fonts/assets load, contrast is readable and no unintentional clipping or overlap occurs.
    - Inspect at least the beginning, middle and end of each scene, plus transition boundaries. Play through the whole sequence to catch bad pacing, abrupt camera cuts, flicker, missing holds and audio drift; still screenshots alone cannot prove temporal quality.
    - Test forward/backward seeking and repeated rendering of selected timestamps. Test the intended viewport, keyboard controls and reduced-motion behavior for interactive HTML.

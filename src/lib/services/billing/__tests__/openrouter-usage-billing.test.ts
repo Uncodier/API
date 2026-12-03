@@ -46,19 +46,20 @@ it('does not persist raw usage, URLs, credentials or arbitrary provider metadata
   expect(rpc.mock.calls[0][1].p_metadata).toEqual({ model: 'openai/gpt-6.1-sol', gateway_account_cost: 0.01 });
 });
 
-it('retains separate BYOK evidence without changing the customer tariff or trusting caller metadata', async () => {
+it('charges global BYOK inference once while retaining separate trusted cost evidence', async () => {
   await chargeOpenRouterUsage({ siteId: randomUUID(), eventId: randomUUID(),
     usage: { cost: 0, is_byok: true, cost_details: { upstream_inference_cost: 0.07 } },
     metadata: { gateway_account_cost: 500, upstream_inference_cost: 900, is_byok: false },
   });
   expect(rpc).toHaveBeenCalledWith('bill_openrouter_generation', expect.objectContaining({
-    p_provider_cost: 0,
+    p_provider_cost: 0.07,
     p_metadata: { gateway_account_cost: 0, is_byok: true, upstream_inference_cost: 0.07,
       external_cost_reconciliation_required: true },
   }));
 });
 
-it.each([undefined, {}, { cost: NaN }, { cost: -1 }])('persists unknown cost %j as pending, never substituting token prices', async usage => {
+it.each([undefined, {}, { cost: NaN }, { cost: -1 }, { cost: 0, is_byok: true },
+  { cost: 0, is_byok: true, cost_details: { upstream_inference_cost: -1 } }])('persists unknown cost %j as pending, never substituting token prices', async usage => {
   await expect(chargeOpenRouterUsage({ siteId: randomUUID(), eventId: randomUUID(), usage })).rejects.toThrow('reconciliation');
   expect(rpc).toHaveBeenCalledWith('bill_openrouter_generation', expect.objectContaining({ p_provider_cost: null }));
 });

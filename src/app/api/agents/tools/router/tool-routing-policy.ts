@@ -20,6 +20,11 @@ export function injectThoughtProcess(tool: RoutedTool): RoutedTool {
   };
 }
 
+/** Direct, host-scoped capabilities. deliver_file is a separate on-demand facade. */
+export const DIRECT_CLOUD_FILE_TOOLS: ReadonlySet<string> = new Set([
+  'inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file',
+]);
+
 /**
  * Canonical always-on set (minimal).
  *
@@ -28,7 +33,7 @@ export function injectThoughtProcess(tool: RoutedTool): RoutedTool {
 export const DEFAULT_ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Host-bound requirement capabilities share the same routing/permission guards.
   'read_files', 'list_files', 'search', 'apply_patch', 'exec', 'process_status', 'process_stop',
-  'read_cloud_file', 'list_cloud_files', 'write_cloud_file',
+  ...DIRECT_CLOUD_FILE_TOOLS,
   'tracking_install', 'source_archive', 'deployment_trigger', 'deployment_status',
   'deployment_create', 'deployment_environment_sync', 'platform_key_provision',
   'capability_manifest', 'requirement_context', 'requirement_progress', 'requirement_plan',

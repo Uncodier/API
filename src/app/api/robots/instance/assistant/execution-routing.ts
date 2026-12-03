@@ -1,3 +1,4 @@
+import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { rolloutEnabled } from '@/lib/integrations/openrouter/types';
 import { getExecutionRouting, resolveExecutionRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, type ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
@@ -18,6 +19,12 @@ export function validateAssistantInferenceAdmission(siteId: string, pinned: Exec
   return withAssistantRouting(siteId, pinned, async () => {
     if (!requiresPlatformInferenceCredits(siteId)) return true;
     const { CreditService } = await import('@/lib/services/billing/CreditService');
-    return CreditService.validateCredits(siteId, 0.001);
+    try {
+      await CreditService.requireAssistantInferenceCredits(siteId);
+      return true;
+    } catch (error) {
+      if (error instanceof InsufficientCreditsError) return false;
+      throw error;
+    }
   });
 }

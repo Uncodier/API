@@ -8,7 +8,7 @@ production build were performed for this tranche.
 
 - HTTP admission resolves routing only after site access authorization. Disabled
   rollout does not query the new connection tables. Without a selected connection,
-  the original `0.001` inference-credit preflight remains enforced.
+  platform admission enforces the `0.001` inference floor after known unpaid charges (below).
 - A validated customer reference bypasses only that inference-credit check. VM,
   workspace, resource, and requirement monetary-budget controls remain intact.
 - Public request parsing has no payer/reference field. Host workflow options carry
@@ -43,6 +43,25 @@ production build were performed for this tranche.
 - Canonical turns and summary batches establish stable operation namespaces for
   dispatch deduplication. Node execution authenticates and authorizes the stored
   node site before resolving routing; response-node IDs isolate parallel requests.
+
+## Platform Ask admission after an unpaid generation
+
+Apply `20261202020000_assistant_inference_admission.sql` before rolling out the
+server change. `deduct_credits` returns `Insufficient credits` before debiting any
+funds; `bill_openrouter_generation` keeps the event pending with that result.
+The same request stops on unconfirmed settlement, but a fresh Ask could previously
+pass the unchanged gross balance check. HTTP admission and ordinary platform
+Assistant execution now require renewed credits plus the wallet to cover the sum
+of the site's pending insufficient deductions **and** the `0.001` floor. A top-up
+can cover both; admission does not settle or replay the earlier generation.
+Unknown costs are not classified as insufficient funds, charged rows do not count,
+and reservation-backed work keeps its own accounting. Failure to read the new
+RPC blocks dispatch rather than falling back to the gross balance.
+
+This is a preflight, not a hold or a cap on provider cost. Concurrent requests or
+fan-out already admitted before the unpaid receipt commits can still incur cost.
+Preventing that overlap needs a reservation or serialization through settlement;
+a hard spending cap also needs a pre-dispatch bound on generation cost. No migration was applied remotely.
 
 ## Activation blockers and limits
 

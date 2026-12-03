@@ -31,7 +31,7 @@
     "test:procurement": "node ./node_modules/jest/bin/jest.js --config jest.procurement.config.js --runInBand",
     "test:harness:cloud:contracts": "node scripts/harness-cloud-contracts.mjs",
     "test:harness:cloud:unit": "node --test __tests__/harness-cloud/contracts.test.mjs",
-    "test:assistant-runtime": "node ./node_modules/jest/bin/jest.js --config jest.assistant-runtime.config.js --runInBand && node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.assistant-runtime-esm.config.js --runInBand",
+    "test:assistant-runtime": "node ./node_modules/jest/bin/jest.js --config jest.assistant-runtime.config.js --runInBand && node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.assistant-runtime-esm.config.js --runInBand && node --test src/app/api/cron/assistant-respawn/__tests__/stalled-pause.test.mjs",
     "test:commands": "node ./node_modules/jest/bin/jest.js --config jest.commands.config.js --runInBand",
     "test:voice": "node ./node_modules/jest/bin/jest.js --config jest.voice.config.js --runInBand",
     "test:transactional-email": "node ./node_modules/jest/bin/jest.js --config jest.transactional-email.config.js --runInBand",

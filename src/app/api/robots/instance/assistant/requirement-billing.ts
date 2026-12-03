@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { calculateOpenRouterCreditCharge, OPENROUTER_COST_MULTIPLIER } from '@/lib/services/billing/agent-pricing';
+import { platformOpenRouterProviderCost, OPENROUTER_COST_MULTIPLIER } from '@/lib/services/billing/agent-pricing';
 import { OpenRouterBillingError, RequirementCreditsExhaustedError } from '@/lib/services/billing/openrouter-usage-billing';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/assistant-execution-boundary';
@@ -32,7 +32,7 @@ export function createRequirementAssistantBilling(run: RequirementRun, assertAct
   }) => {
     if (hasCustomerInferenceReceipt(run.siteId, usage, generationId)) return;
     let cost: number | null = null;
-    try { calculateOpenRouterCreditCharge(usage); cost = (usage as { cost: number }).cost; } catch { /* Unknown cost stays held. */ }
+    try { cost = platformOpenRouterProviderCost(usage); } catch { /* Unknown cost stays held. */ }
     // No ownership assertion: paid inference must settle even after a user pause.
     await ledger('settle_harness_model_reservation', { ...identity(eventId), p_cost: cost,
       p_generation_id: generationId ?? null, p_model: model ?? null });

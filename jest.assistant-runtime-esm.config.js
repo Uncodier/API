@@ -3,6 +3,7 @@ import base from './jest.config.js';
 export default {
   ...base,
   testMatch: [
+    '<rootDir>/src/app/api/cron/assistant-respawn/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/workflow-build.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/conversation-recovery-tools.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/publish-node-binding.test.ts',

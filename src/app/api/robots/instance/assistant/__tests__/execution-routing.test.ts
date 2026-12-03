@@ -1,3 +1,4 @@
+import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { admitAssistantRouting, validateAssistantInferenceAdmission, withAssistantRouting } from '../execution-routing';
 import { getExecutionRouting, type ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
@@ -13,7 +14,7 @@ import { createSession } from '@/lib/harness/session';
 
 jest.mock('@/lib/integrations/openrouter/types', () => ({ rolloutEnabled: jest.fn() }));
 jest.mock('@/lib/integrations/openrouter/store', () => ({ getCustomerSelection: jest.fn(), resolveCustomerCredential: jest.fn() }));
-jest.mock('@/lib/services/billing/CreditService', () => ({ CreditService: { validateCredits: jest.fn() } }));
+jest.mock('@/lib/services/billing/CreditService', () => ({ CreditService: { requireAssistantInferenceCredits: jest.fn() } }));
 jest.mock('@/lib/services/robot-instance/assistant-recovery', () => ({ initializeAssistantRecovery: jest.fn(), loadAssistantRecovery: jest.fn() }));
 
 const siteId = randomUUID();
@@ -25,14 +26,14 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(getCustomerSelection).mockResolvedValue(ref as any);
   jest.mocked(resolveCustomerCredential).mockResolvedValue({ apiKey: randomBytes(24).toString('hex') } as any);
-  jest.mocked(CreditService.validateCredits).mockResolvedValue(false);
+  jest.mocked(CreditService.requireAssistantInferenceCredits).mockRejectedValue(new InsufficientCreditsError('Insufficient credits'));
 });
 
 it('closed rollout does not access new storage and preserves the platform admission gate', async () => {
   const pinned = await admitAssistantRouting(siteId);
   expect(pinned).toEqual({ payer: 'platform', siteId });
   expect(await validateAssistantInferenceAdmission(siteId, pinned)).toBe(false);
-  expect(CreditService.validateCredits).toHaveBeenCalledWith(siteId, 0.001);
+  expect(CreditService.requireAssistantInferenceCredits).toHaveBeenCalledWith(siteId);
   expect(getCustomerSelection).not.toHaveBeenCalled();
   expect(resolveCustomerCredential).not.toHaveBeenCalled();
 });
@@ -51,7 +52,7 @@ it('customer admission validates credentials without requiring platform inferenc
   expect(pinned).toEqual(ref);
   expect(await validateAssistantInferenceAdmission(siteId, pinned)).toBe(true);
   expect(resolveCustomerCredential).toHaveBeenCalledWith(ref);
-  expect(CreditService.validateCredits).not.toHaveBeenCalled();
+  expect(CreditService.requireAssistantInferenceCredits).not.toHaveBeenCalled();
 });
 
 it('restores a serialized pin independently for each step, never current selection', async () => {
@@ -72,7 +73,7 @@ it('recovery rejects disconnect even with rollout off, without calling context/m
   expect(await prepareRecoveryStep(scope, { customTools: [], useSdkTools: false }, randomUUID())).toEqual({ ok: false });
   expect(initializeAssistantRecovery).not.toHaveBeenCalled();
   expect(getCustomerSelection).not.toHaveBeenCalled();
-  expect(CreditService.validateCredits).not.toHaveBeenCalled();
+  expect(CreditService.requireAssistantInferenceCredits).not.toHaveBeenCalled();
 });
 
 it('snapshot pin wins over new options and survives recovery initialization', async () => {

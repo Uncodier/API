@@ -13,7 +13,7 @@ it.each(['develop', 'automation', 'content', 'design', 'task', 'integration', 'p
   expect(SkillsService.matchSkillsForRequirement(type).map(skill => skill.slug)).toContain('file-delivery');
 });
 
-it.each(['presentaciones', 'documentos', 'hojas de calculo', 'push file', 'spreadsheet', 'slides', 'HTML'])
+it.each(['presentaciones', 'documentos', 'hojas de calculo', 'push file', 'spreadsheet', 'slides', 'HTML', 'errores de consola', 'screenshot'])
 ('discovers the real skill by %s and loads its on-demand tool instructions', async query => {
   const lookup = skillLookupTool({ siteId: randomUUID() });
   const found = await lookup.execute({ action: 'search', query });
@@ -23,4 +23,6 @@ it.each(['presentaciones', 'documentos', 'hojas de calculo', 'push file', 'sprea
   expect(loaded.content).toContain('`deliver_file`');
   expect(loaded.content).toContain('Native PPTX, DOCX, XLSX, PDF');
   expect(loaded.content).toContain('git_status="committed"');
+  expect(loaded.content).toContain('`inspect_cloud_file`');
+  expect(loaded.content).toContain('`page_errors`');
 });

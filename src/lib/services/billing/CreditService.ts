@@ -315,6 +315,23 @@ export class CreditService {
     }
   }
 
+  /** Platform Assistant preflight, including known unpaid generation deductions. Not a reservation. */
+  static async requireAssistantInferenceCredits(siteId: string): Promise<void> {
+    let decision: { admitted: boolean; available: number; required: number };
+    try {
+      const { data, error } = await supabaseAdmin.rpc('check_assistant_inference_credits', { p_site_id: siteId });
+      if (error || typeof data?.admitted !== 'boolean' || !Number.isFinite(data.available) ||
+          !Number.isFinite(data.required) || data.required < 0.001) throw new Error();
+      decision = data;
+    } catch {
+      throw new Error('Unable to verify assistant inference credits');
+    }
+    if (!decision.admitted) {
+      this.notifyInsufficientCredits(siteId, decision.required, decision.available).catch(console.error);
+      throw new InsufficientCreditsError('Insufficient credits for assistant execution');
+    }
+  }
+
   /** Boolean compatibility API: all validation failures remain false. */
   static async validateCredits(siteId: string, requiredCredits: number): Promise<boolean> {
     try {
@@ -389,7 +406,7 @@ export class CreditService {
     PERSON_ROLE_SEARCH: 0.1,
     PLACES_SEARCH: 0.1,
     WEB_SEARCH: 0.1, // Existing commercial rate; Azure provider usage is reported separately.
-    // Compatibility estimates only. Final agent billing uses usage.cost × 1.25,
+    // Compatibility estimates only. Final agent billing uses platform cost × 1.25,
     // never token counts; see agent-pricing.ts and openrouter-usage-billing.ts.
     ASSISTANT_INPUT_TOKEN_MILLION: 1.0,
     ASSISTANT_OUTPUT_TOKEN_MILLION: 20.0,

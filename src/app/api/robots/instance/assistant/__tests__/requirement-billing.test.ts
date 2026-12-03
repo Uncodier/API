@@ -26,6 +26,16 @@ test('reserves owned requirement credits before dispatch and settles actual cost
   expect(rpc.mock.calls.some(call => call[0] === 'bill_openrouter_generation')).toBe(false);
 });
 
+test('settles platform BYOK inference against the reservation, never as a free gateway call', async () => {
+  const f = fixture();
+  const settle = (cost_details: unknown) => f.billing.settle({ eventId: f.eventId,
+    usage: { cost: 0, is_byok: true, cost_details }, generationId: 'synthetic-byok' });
+  await expect(settle(undefined)).rejects.toBeInstanceOf(OpenRouterBillingError);
+  expect(rpc).toHaveBeenLastCalledWith('settle_harness_model_reservation', expect.objectContaining({ p_cost: null }));
+  await settle({ upstream_inference_cost: 0.0158375 });
+  expect(rpc).toHaveBeenLastCalledWith('settle_harness_model_reservation', expect.objectContaining({ p_cost: 0.0158375 }));
+});
+
 test('ledger transport retries keep event identity; a provider is never invoked by accounting', async () => {
   const f = fixture();
   rpc.mockRejectedValueOnce(new Error('Synthetic transport unavailable'));

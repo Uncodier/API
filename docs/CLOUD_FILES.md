@@ -9,7 +9,7 @@ extensions and model prose never switch a running owner silently. The assistant
 must choose explicitly when creating a requirement:
 
 - **cloud**: documents, reports, Markdown, CSV, JSON and bounded text deliverables
-  with private Git evidence; no application or sandbox.
+  with private Git evidence; no application checkout or agent-controlled sandbox.
 - **workspace**: repository changes, commands, browser work or executable code.
 
 Cloud creation rejects app Git bindings and skips apps repository resolution.
@@ -31,6 +31,15 @@ bindings or an exhausted lookup bound fail closed rather than choosing arbitrari
 | `list_cloud_files` | Optional `requirement_id`, `query`, `offset`, `limit`. Query searches authorized names/content. Bound requirements default to their own ID and cannot override it. Metadata-only results and pagination. |
 | `read_cloud_file` | `file_id`, optional immutable `version`, `offset`, `max_chars`. Bounded content pages plus exact full-file hash/bytes and cursor. |
 | `write_cloud_file` | `action=create/replace/patch`. Create uses name/content/MIME. Edits require ID and `expected_version`; patch uses exact bounded `old_text`/`new_text` changes. |
+| `inspect_cloud_file` | Required `file_id` and immutable `version`, optional `viewport` (`desktop` by default or `mobile`). Inspect the initial load of self-contained `text/html`. Also available via `deliver_file` with `action="inspect"`. |
+
+### Private HTML inspection
+
+The host reads and validates the saved revision with the actor's existing scope. It starts a disposable Vercel Sandbox (standard sandbox host auth), provisions a browser, denies network egress **before** sending the HTML, and returns an authenticated JPEG link plus bounded console, uncaught errors and failed-resource samples. No public preview, production cookies, URL input, app checkout or agent shell. External fonts/scripts, sibling files, React/TSX builds and interactions are not supported. A screenshot of a deck's opening slide does not verify every slide.
+
+For `visual`, the host sends the captured pixels (not a signed link or the source) to the site's configured vision provider via its pinned AI billing route. This is a separate, potentially billable inference, not an offline image check. If routing, permission, credit or inference is unavailable, the tool does not claim a visual verdict. If image persistence fails, `screenshot_status` is `captured_not_stored` and `screenshot_url` is null; the other available evidence still describes the same load.
+
+Apply the `20261202010000_cloud_file_screenshots` migration before enabling inspection. The service-only cache retains one JPEG (up to 512 KiB) per file and viewport. Receipts pin the revision and image digest; superseded images return 404, never another version's pixels. Deleting the source file cascades to its images. Capturing requires sandbox capacity and incurs sandbox usage; a failed inspection leaves the document and its Git receipt unchanged. Visual feedback and browser diagnostics are distinct: never infer that a page looks correct from an empty console.
 
 Site, actor, instance and requirement scope come from the authenticated host.
 Requirement-bound interactive chats read documents but submit changes through the

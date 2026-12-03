@@ -58,7 +58,7 @@ it('reports storage quota denial as a definite no-write failure without Git disp
 
 it('exposes lazy private schemas without actor, operation, sandbox or deployment fields', () => {
   const f = fixture();
-  expect(f.tools.map(tool => tool.name)).toEqual(['read_cloud_file', 'list_cloud_files', 'write_cloud_file']);
+  expect(f.tools.map(tool => tool.name).sort()).toEqual(['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file']);
   expect(f.assertActive).not.toHaveBeenCalled();
   expect(assertToolScreenAccess).not.toHaveBeenCalled();
   expect(f.store.read).not.toHaveBeenCalled();

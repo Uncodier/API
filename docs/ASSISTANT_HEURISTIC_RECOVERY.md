@@ -105,6 +105,25 @@ prevention (for example, payments or email sends). No production data migration
 is required: metadata is stored in the existing recovery JSON. Deploying the new
 code is required before any production instance uses it.
 
+## Interruptions that require a new request
+
+For a stalled standalone in-flight conversation turn, the cron pauses rather
+than replays when the checkpoint requires the original interactive catalog or
+connector session, or when the **action's own** five continuations are spent.
+An instance-wide rolling limit is not a terminal failure. The transaction checks
+the trusted actor, running status, revision, heartbeat, ownership and lease, then
+writes `paused`, `recovery_pause_reason` and a correlated user-visible notice.
+It preserves the original request and receipts. A fresh Ask request must use
+the user's normal authenticated entry point; it does not replay a tool or
+certify that an already submitted external operation failed. The normal queue
+worker can claim the next item once no running action remains. Node/plan work,
+independent Gear and ambiguous dispatch leases retain their own ownership rules.
+
+Deploy migration `20261203010000_pause_stalled_assistant_turn.sql` **before**
+deploying the cron. Without the RPC, the cron reports a failed recovery check;
+it never falls back to an unguarded update. Existing turns in the 24-hour
+discovery window do not need a manual reset.
+
 ## Offline validation
 
 Focused Jest coverage lives in `assistant-stale-recovery.test.ts`,

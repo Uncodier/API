@@ -210,6 +210,14 @@ describe('withRetries', () => {
 describe('setUserMessageStatus', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  it.each([undefined, 0])('rejects late completion after a recovery pause (generation %s)', async generation => {
+    const lookup = createChain({ data: { details: { status: 'paused', recovery_pause_reason: 'session_required',
+      assistant_recovery: { respawnCount: 0 } } }, error: null });
+    (supabaseAdmin.from as jest.Mock).mockReturnValue(lookup);
+    expect(await setUserMessageStatus('user-log', 'completed', generation)).toBe(false);
+    expect(lookup.update).not.toHaveBeenCalled();
+  });
+
   it.each(['completed', 'paused', 'failed'] as const)('rejects a late %s from the previous generation', async status => {
     const lookup = createChain({ data: { details: { status: 'running', assistant_recovery: { respawnCount: 1, revision: 'current' } } }, error: null });
     (supabaseAdmin.from as jest.Mock).mockReturnValue(lookup);

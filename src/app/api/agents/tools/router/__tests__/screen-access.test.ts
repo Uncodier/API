@@ -117,6 +117,17 @@ it('routes document delivery with assets permission, independent of repository o
   expect(delivery.execute).toHaveBeenCalledTimes(1);
 });
 
+it('keeps direct cloud inspection actor-bound and revokes it when assets access is removed', async () => {
+  const inspect = tool('inspect_cloud_file');
+  expect(mapping.tools.inspect_cloud_file).toEqual({ screens: ['assets'], requiresUser: true, bindActor: true });
+  blocked = ['applicationsRepositories'];
+  const direct = routeTools([inspect], scope).find(t => t.name === inspect.name)!;
+  await direct.execute({});
+  blocked = ['assets'];
+  await expect(direct.execute({})).rejects.toMatchObject({ status: 403 });
+  expect(inspect.execute).toHaveBeenCalledTimes(1);
+});
+
 it('allows an editor to discover and create CRM tasks when AI Activities is blocked', async () => {
   blocked = ['activities', 'requirements', 'agentsConfiguration'];
   expect(mapping.tools.tasks.screens).toEqual(['controlCenter']);

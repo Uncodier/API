@@ -7,6 +7,10 @@ storage/Git setup, rollout and limitations.
 `npm run test:harness:cloud` runs tools, versioning, search, requirement filters,
 authentication/download, private Git, ZIP, environment routing and actual Postgres
 RPC tests. No sandbox, live credentials or production data are required.
+HTML-inspection coverage includes the scoped screenshot cache, revision-bound download,
+revocation and renderer isolation guards. With Puppeteer's Chrome installed, the suite
+also runs the actual capture worker against a fixed local HTML fixture. Neither that
+test nor the offline vision tests provision a Vercel VM or contact a model provider.
 `npm run test:harness:cloud:unit` validates the separate contract reporter.
 
 `npm run test:harness:cloud:contracts` intentionally exits 2 and reports

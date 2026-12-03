@@ -3,11 +3,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import * as policy from '@/lib/services/robot-instance/assistant-respawn-policy';
 
 const from = jest.fn<(table: string) => ReturnType<typeof query>>();
+const rpc = jest.fn<(...args: unknown[]) => Promise<{data: string | null; error: unknown}>>();
 const countRecentRespawns = jest.fn<typeof import('@/lib/services/robot-instance/assistant-respawn').countRecentRespawns>();
 const spawnSilentContinueWorkflow = jest.fn<typeof import('@/lib/services/robot-instance/assistant-respawn').spawnSilentContinueWorkflow>();
 // Exercise the real policy and ownership predicate, but never import DB/workflow implementations.
 const evaluateInstanceStall = jest.fn(policy.evaluateInstanceStall);
-jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
+jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from, rpc } }));
 jest.unstable_mockModule('@/lib/status/cron-observation', () => ({
   withCronObservation: (_name: string, handler: unknown) => handler,
 }));
@@ -146,6 +147,20 @@ afterEach(() => {
 });
 
 describe('assistant respawn cron route (offline)', () => {
+  it.each([
+    [{ catalog: true, caller: 'interactive' }, 'paused_session_required'],
+    [{ connector: 'connection', caller: 'interactive' }, 'paused_session_required'],
+    [{ tries: 5 }, 'paused_recovery_limit'],
+  ] as const)('settles a stale non-replayable action %j without starting another workflow', async (fields, result) => {
+    candidates(); checkpoint({ ...activeAction(), kind: 'turn', revision: 'observed', ...fields });
+    enqueue('instance_plans', ok(null), true);
+    countRecentRespawns.mockResolvedValue(5);
+    rpc.mockResolvedValue({data: result, error: null});
+    await expectResult(await GET(request()), result);
+    expect(rpc).toHaveBeenCalledWith('pause_stalled_assistant_turn', { p_action: 'trusted-user-log', p_instance: INSTANCE_ID,
+      p_site: 'trusted-site', p_user: 'trusted-user', p_revision: 'observed' });
+    expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
   it.each([undefined, '', ' \t '])('requires a configured nonblank secret: %j', async (configured) => {
     if (configured === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = configured;
@@ -233,6 +248,9 @@ describe('assistant respawn cron route (offline)', () => {
       'id', 'site_id', 'user_id', 'status:details->>status', 'gear_marker:details->gear_independent_turn',
       'version:details->assistant_recovery->version', 'in_flight:details->assistant_recovery->inFlight',
       'activity:details->assistant_recovery->>lastActivityAt', 'kind:details->assistant_recovery->>inFlightKind',
+      'revision:details->assistant_recovery->>revision', 'tries:details->assistant_recovery->respawnCount',
+      'catalog:details->assistant_recovery->execution->catalogUserSession', 'connector:details->assistant_recovery->execution->>connectorIdHint',
+      'caller:details->assistant_recovery->execution->>callerSource',
       'conversation_only:details->assistant_recovery->conversationOnly', 'node_id:details->assistant_recovery->execution->>instanceNodeId',
       'agent_type:details->assistant_recovery->execution->>agentType', 'mode:details->assistant_recovery->execution->>executionMode',
     ].sort());

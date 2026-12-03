@@ -34,7 +34,8 @@ export async function executeAssistantStep(
 
   if (site_id && requiresPlatformInferenceCredits(site_id)) {
     try {
-      await CreditService.requireCredits(site_id, 0.001);
+      if (options.executionBoundary?.billing) await CreditService.requireCredits(site_id, 0.001);
+      else await CreditService.requireAssistantInferenceCredits(site_id);
     } catch (e: any) {
       console.error('Credit validation failed in step:', e.message);
       throw e;

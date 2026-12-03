@@ -381,7 +381,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
 - General expenses, salaries, and payroll use \`tools\` → \`transactions\` (skill \`makinari-expenses\`). Legacy vendor bills / AP use \`purchases\` (skill \`makinari-purchases\`). Governed procurement orders use \`procurement_*\` (skill \`makinari-procurement\`). Do not mix them.
 - When an uploaded image is attached, use the HTTP URLs from the CRITICAL list as product image fields / references.`;
 
-  const fileDeliveryInstruction = 'For downloadable presentations, documents, reports or sheets, load skill_lookup action="get" skill_name="file-delivery", then discover deliver_file through tools. Every agent role can deliver private UTF-8 documents with Git receipts without a sandbox. This is not application deployment; do not promise a public preview or native Office binaries.';
+  const fileDeliveryInstruction = 'For downloadable presentations, documents, reports or sheets, load skill_lookup action="get" skill_name="file-delivery", then discover deliver_file through tools. Every agent role can deliver private UTF-8 documents with Git receipts without a workspace. For visual QA of saved HTML, pass its file_id and version to inspect_cloud_file if directly available, otherwise to deliver_file action="inspect". Report only the checks completed. This is not application deployment; do not promise a public preview or native Office binaries.';
   const combinedSystemPrompt = isWorkflowMode
     ? [
         systemPrompt || '',
