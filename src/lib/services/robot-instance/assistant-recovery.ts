@@ -184,7 +184,7 @@ export async function markAssistantRecoveryInFlight(
 /** A settled failed model turn is retryable only when no tool could have run.
  * Never discard observations or use this to unlock a timed-out/live worker.
  */
-export async function releaseFailedAssistantTurn(scope: AssistantRecoveryScope, retryAt?: number): Promise<void> {
+export async function releaseFailedAssistantTurn(scope: AssistantRecoveryScope, retryAt?: number): Promise<'released' | 'unconfirmed'> {
   return safeRecovery(async () => {
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
@@ -198,8 +198,18 @@ export async function releaseFailedAssistantTurn(scope: AssistantRecoveryScope, 
         (active.snapshot.execution.expectedResultsAmount ?? 1) !== 1 ||
         !active.snapshot.messages.length) throw new RecoveryError('in_flight');
     const { inFlightSince: _started, inFlightKind: _kind, toolObservations: _tools, ...snapshot } = active.snapshot;
-    await compareAndSwap(scope, active, { ...snapshot, inFlight: false, lastActivityAt: new Date().toISOString(),
-      ...(retryAt !== undefined ? { retryNotBefore: new Date(retryAt).toISOString() } : {}) });
+    // A lost reply is not a failed turn. Reconcile only this release, with a
+    // fixed revision and deadline; never retry the operation that requested it.
+    try {
+      await safeRecovery(() => persistCheckpoint(scope, active, { ...active.details, assistant_recovery: {
+        ...snapshot, revision: randomUUID(), inFlight: false, lastActivityAt: new Date().toISOString(),
+        ...(retryAt !== undefined ? { retryNotBefore: new Date(retryAt).toISOString() } : {}),
+      } }));
+    } catch (error) {
+      if (error instanceof RecoveryError && error.code === 'storage_unavailable') return 'unconfirmed';
+      throw error;
+    }
+    return 'released';
   });
 }
 

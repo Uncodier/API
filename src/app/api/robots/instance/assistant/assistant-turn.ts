@@ -22,7 +22,10 @@ export async function processAssistantTurn(...args: Parameters<typeof processTur
       ? settledTurnRetry(error, scope.generation ?? 0) : undefined;
     if (scope && retry) {
       try {
-        await releaseFailedAssistantTurn(scope, retry.retryAt);
+        const release = await releaseFailedAssistantTurn(scope, retry.retryAt);
+        if (release !== 'released') {
+          return { recoveryUnavailable: true, recoveryCode: 'storage_unavailable', isDone: false, text: '' };
+        }
         // Carry the decision as data: Workflow's FatalError can hide the cause.
         return { recoverableFailure: true, retryNotBefore: retry.retryAt, isDone: false, text: '' };
       } catch {

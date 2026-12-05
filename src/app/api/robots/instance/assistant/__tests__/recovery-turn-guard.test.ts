@@ -103,6 +103,7 @@ describe('per-turn and per-tool recovery guards', () => {
 
   it('carries a settled transient error as recoverable data only after a safe release', async () => {
     execute.mockRejectedValue(new APIError(503, undefined, 'Provider unavailable', undefined));
+    releaseFailedTurn.mockResolvedValueOnce('released');
     expect(await processAssistantTurn(context, [{ role: 'user', content: 'Publish' }])).toMatchObject({ recoverableFailure: true });
     expect(releaseFailedTurn).toHaveBeenCalledWith(scope, expect.any(Number));
     expect(execute).toHaveBeenCalledTimes(1);

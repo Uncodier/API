@@ -22,6 +22,13 @@ configuration and saved conversation. Existing atomic leases and the five-respaw
 limit apply. Ambiguous workflow admission retains its lease; an old generation must
 not mark that continuation failed.
 
+The release itself is a database checkpoint write. After eligibility is established,
+read it back by trusted action and generation. A lost acknowledgement of the exact
+write needs no second write. An ambiguous, unapplied write may be resent **once**
+with the same revision filter, body and deadline. If storage cannot confirm the
+release, report an unconfirmed turn; do not start a continuation or mark it failed
+on that evidence. This does not change which turns qualify or replay a tool.
+
 Generation identity, usage, accepted-stream markers, billing errors, timeouts and
 connection resets block automatic inference retry. All nested causes are checked
 before accepting an outer transient status. Customer-provider rejected dispatches

@@ -202,6 +202,46 @@ describe('recovery failure across the durable assistant boundary', () => {
     await expect(recovery.claimAssistantRecovery(scope, {allowStaleInFlight:true})).rejects.toMatchObject({code:'inactive'});
     expect(spawn).not.toHaveBeenCalled();
   });
+  it.each(['lost acknowledgement', 'first write lost', 'persistent outage'])('settles only the release write on %s', async fault => {
+    const messages = [{ role: 'user', content: request }];
+    await recovery.initializeAssistantRecovery(scope, execution);
+    await recovery.markAssistantRecoveryInFlight(scope, messages);
+    const original = db.snapshot();
+    core.mockRejectedValueOnce(new TransientBindingPreflightError());
+    let writes = 0;
+    db.beforeQuery = query => {
+      db.error = undefined;
+      if (!query.update?.details.assistant_recovery.retryNotBefore) return;
+      writes++;
+      if (fault === 'lost acknowledgement') db.afterUpdate = () => { throw new Error('response lost'); };
+      else if (fault === 'persistent outage' || writes === 1) db.error = { message: 'unavailable' };
+    };
+    const result = await durableTurn({ recoveryScope: scope }, messages);
+    if (fault === 'persistent outage') {
+      expect(result).toEqual({ recoveryUnavailable: true, recoveryCode: 'storage_unavailable', isDone: false, text: '' });
+      expect(db.snapshot()).toEqual(original);
+    } else {
+      expect(result).toMatchObject({ recoverableFailure: true, retryNotBefore: Date.now() + 1000 });
+      expect(db.snapshot()).toMatchObject({ inFlight: false, respawnCount: 0, messages });
+      await expect(recovery.claimAssistantRecovery(scope)).rejects.toMatchObject({ code: 'in_flight' });
+    }
+    expect(writes).toBe(fault === 'lost acknowledgement' ? 1 : 2);
+    if (writes === 2) expect(db.writes().at(-1)).toEqual(db.writes().at(-2));
+    expectNoFurtherWork();
+  });
+
+  it('does not report terminal failure or start a continuation after an applied but unreadable release', async () => {
+    core.mockImplementationOnce(async () => {
+      db.afterUpdate = () => { db.error = { message: 'readback unavailable' }; };
+      throw new TransientBindingPreflightError();
+    });
+    await expect(runAction()).resolves.toMatchObject({ success: false, execution_status: 'unconfirmed' });
+    expect(db.action().details.status).toBe('running');
+    expect(db.snapshot()).toMatchObject({ inFlight: false, respawnCount: 0,
+      retryNotBefore: new Date(Date.now() + 1000).toISOString() });
+    expectNoFurtherWork();
+  });
+
   it('releases a transient preflight once, without serializing the transcript', async () => {
     const messages = [{role: 'user', content: 'Original question'}];
     await recovery.initializeAssistantRecovery(scope, execution);
