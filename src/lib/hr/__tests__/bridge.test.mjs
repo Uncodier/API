@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PGlite } from '@electric-sql/pglite';
+import { withSocketPostgres } from './socket-postgres.mjs';
 
 // Run the API migration unchanged. Only the external Auth / HR schema is a
 // fixture: canonical RPC doubles return deliberately over-rich domain records.
-// Nothing in this suite reads environment variables or contacts a service.
+// No deployed DB, developer cluster, or environment credentials are used.
 const migration = new URL('../../../../supabase/migrations/20261207020000_hr_mcp_bridge.sql', import.meta.url);
 const protectedSessionMigration = new URL('20261120233000_assistant_lead_bulk_operations.sql', migration);
 const db = new PGlite();
@@ -21,6 +23,16 @@ let action;
 const foundation = `
   create role anon; create role authenticated; create role service_role bypassrls;
   create schema auth; create schema fixture;
+  create schema attendance_private;
+  create table attendance_private.pay_calendars(site_id uuid primary key,zone text,currency text);
+  create table attendance_private.pay_terms(site_id uuid,id uuid primary key,employee_id uuid,starts date,ends date,rate numeric);
+  create table public.attendance_employees(site_id uuid,id uuid,display_name text,primary key(site_id,id));
+  -- Record scheduling without a background worker or wall-clock sleep. Tests
+  -- execute the installed job command as the migration owner to prove cleanup.
+  create schema cron;
+  create table cron.job(jobid bigint generated always as identity, jobname text unique, schedule text, command text);
+  create function cron.schedule(text,text,text) returns bigint language sql as $$
+    insert into cron.job(jobname,schedule,command) values ($1,$2,$3) returning jobid $$;
   create table auth.users(id uuid primary key, is_anonymous boolean default false, banned_until timestamptz, deleted_at timestamptz);
   create table sites(id uuid primary key, user_id uuid, archived_at timestamptz);
   create table site_members(id uuid primary key default gen_random_uuid(), site_id uuid, user_id uuid, role text, restricted boolean default false, effective_access boolean default true);
@@ -60,6 +72,8 @@ const directory = `
     return (select jsonb_agg(case when value->>'email' is null then 'missing_email'
       when $3 then 'created' else 'new' end order by n) from jsonb_array_elements($2) with ordinality r(value,n)); end $$;
   create function hr_contracts(uuid,text,text,integer,uuid) returns jsonb language plpgsql security definer as $$ begin
+    -- Mirror market-fit's pay_lock -> lock_site. This is NOT a concurrent-reader RPC.
+    perform 1 from public.sites where id=$1 for update;
     perform fixture.check_actor($1); return jsonb_build_object('currency','USD','count',1,'rows',jsonb_build_array(jsonb_build_object(
       'id','${contract}','employee_id','${employee}','employee','${privateText}','rate',9999,'starts','2025-01-01','ends','9999-12-31','status','active'))); end $$;
   create function payroll_template_assign(uuid,uuid,uuid,date,date,numeric,text) returns uuid language plpgsql security definer as $$ begin
@@ -98,7 +112,7 @@ async function as(role, fn) {
   });
 }
 async function call(op = 'employees.list', items = [{}], apply = false, opts = {}) {
-  const args = [opts.site ?? site, opts.actor ?? actor, opts.instance ?? instance, opts.action ?? action, op, JSON.stringify(items), apply];
+  const args = [opts.site ?? site, opts.actor ?? actor, opts.instance ?? instance, opts.action ?? action, op, items === null ? null : JSON.stringify(items), apply];
   const invoke = async tx => (await tx.query(dispatchSql,args)).rows[0].result;
   return opts.tx ? invoke(opts.tx) : as(opts.role ?? 'service_role', invoke);
 }
@@ -110,38 +124,49 @@ async function addAction(message = 'Look up the roster', details = trusted) {
 }
 const effects = async () => (await db.query('select * from fixture.effects order by ctid')).rows;
 
-before(async () => {
-  await db.exec(foundation + directory + attendance + `
+async function install(exec) {
+  await exec(foundation + directory + attendance + `
     revoke execute on all functions in schema public from public,anon,authenticated,service_role;
     grant execute on all functions in schema public to authenticated;
     grant usage on schema auth to service_role, authenticated;
     grant select, insert, update on instance_logs to authenticated;
   `);
   // Install the existing server-owned session guard, not a same-name trigger stub.
-  await db.exec(await readFile(protectedSessionMigration, 'utf8'));
-  await db.exec(await readFile(migration, 'utf8'));
-});
+  await exec(await readFile(protectedSessionMigration, 'utf8'));
+  await exec(await readFile(migration, 'utf8'));
+}
+before(() => install(sql => db.exec(sql)));
 after(async () => { await db.close(); });
-beforeEach(async () => {
-  await db.exec(`truncate hr_mcp_previews,fixture.effects,fixture.fault,instance_logs,remote_instances,site_members,sites,site_ownership,auth.users;
+const seed = `truncate hr_mcp_previews,fixture.effects,fixture.fault,instance_logs,remote_instances,site_members,sites,site_ownership,auth.users;
+    truncate attendance_private.pay_terms,attendance_private.pay_calendars,public.attendance_employees;
+    insert into attendance_private.pay_calendars values ('${site}','UTC','USD');
+    insert into attendance_private.pay_terms values ('${site}','${contract}','${employee}','2025-01-01','9999-12-31',9999);
+    insert into public.attendance_employees values ('${site}','${employee}','${privateText}');
     insert into auth.users(id) values ('${actor}');
     insert into sites values ('${site}','${actor}',null);
     insert into site_ownership values ('${site}','${actor}');
     insert into site_members(site_id,user_id,role) values ('${site}','${actor}','owner');
-    insert into remote_instances(id,site_id,user_id) values ('${instance}','${site}','${actor}');`);
+    insert into remote_instances(id,site_id,user_id) values ('${instance}','${site}','${actor}');`;
+beforeEach(async () => {
+  await db.exec(seed);
   action = await addAction();
 });
 
-test('only the service role can dispatch; the private receipt and validators are not service APIs', async () => {
+test('only the service role can dispatch; even service_role cannot access drafts or call private routines directly', async () => {
   for (const role of ['anon','authenticated','service_role']) {
     const { rows: [acl] } = await db.query(`select has_function_privilege($1,$2,'execute') dispatch,
       has_function_privilege($1,'public.hr_mcp_check_item(text,jsonb)','execute') validator,
-      has_table_privilege($1,'public.hr_mcp_previews','select,insert,update,delete,truncate') receipt`, [role,signature]);
-    assert.deepEqual(acl, { dispatch: role === 'service_role', validator: false, receipt: false }, role);
+      has_function_privilege($1,'public.hr_mcp_purge_expired()','execute') purge,
+      has_table_privilege($1,'public.hr_mcp_previews','select,insert,update,delete,truncate,references,trigger') draft,
+      has_any_column_privilege($1,'public.hr_mcp_previews','select,insert,update,references') draft_columns`, [role,signature]);
+    assert.deepEqual(acl, { dispatch: role === 'service_role', validator: false, purge:false, draft:false, draft_columns:false }, role);
+    await assert.rejects(as(role, tx => tx.query('select items from public.hr_mcp_previews')), {code:'42501'});
     if (role !== 'service_role') await assert.rejects(call('employees.list',[{}],false,{role}), {code:'42501'});
   }
   await assert.rejects(as('service_role', tx => tx.query('select public.attendance_hr_roster($1,$2,true)',[site,'[]'])), {code:'42501'});
   assert.deepEqual(await call(), { results:[{rows:[{id:employee,employment_active:true,location_id:location,manager_id:null,needs_reassignment:false}]}] });
+  const {rows:[table]} = await db.query(`select relrowsecurity,relpersistence from pg_class where oid='public.hr_mcp_previews'::regclass`);
+  assert.deepEqual(table,{relrowsecurity:true,relpersistence:'u'});
 });
 
 test('trusted running interactive action is bound to the exact actor, site and instance', async () => {
@@ -214,9 +239,7 @@ test('request claims and metadata are isolated inside dispatch and restored afte
 });
 
 test('allowlisted canonical reads omit identity text, pay, branch names and correction narratives', async () => {
-  assert.deepEqual(await call('contracts.list'), {results:[{count:1, rows:[{
-    id:contract, employee_id:employee, starts:'2025-01-01', ends:'9999-12-31', status:'active',
-  }]}]});
+  assert.deepEqual(await call('contracts.list'), {results:[{page_count:1}]});
   assert.deepEqual(await call('attendance.open_shifts'), {results:[{has_more:false,rows:[{
     employee_id:employee, location_id:location, punch_id:punch, time_zone:'UTC', opened_at:instant.replace('Z','+00:00'),
   }]}]});
@@ -229,9 +252,22 @@ test('allowlisted canonical reads omit identity text, pay, branch names and corr
     {results:[{rows:Array(25).fill(queueRecord),has_more:true}]});
 });
 
+test('contract summaries count only this site and filtered page without exposing payroll rows', async () => {
+  const other = randomUUID();
+  await db.exec(`insert into attendance_private.pay_terms
+    select '${site}',gen_random_uuid(),'${employee}','2000-01-01','2001-01-01',9999 from generate_series(1,53);
+    insert into attendance_private.pay_calendars values ('${other}','UTC','USD');
+    insert into public.attendance_employees values ('${other}','${employee}','${privateText}');
+    insert into attendance_private.pay_terms values ('${other}',gen_random_uuid(),'${employee}','2000-01-01','2001-01-01',9999);`);
+  for (const [status,offset,total] of [['all',0,50],['expired',50,3],['active',0,1],['upcoming',0,0]]) {
+    assert.deepEqual(await call('contracts.list',[{status,offset}]),{results:[{page_count:total}]});
+  }
+});
+
 test('the RPC validates operation, bounded batch, item types and nested keys without a tool schema', async () => {
   for (const [op,items,apply] of [
     ['attendance_create_manual_punch',[{}]], ['employees.list',{}], ['employees.list',[]], ['employees.list',Array(26).fill({})],
+    ['employees.list',null], ['contracts.assign_template',null], ['employees.list',null,true],
     ['employees.list',[null]], ['employees.list',[{limit:'1'}]], ['employees.list',[{actor_id:actor}]],
     ['employees.list',[{offset:0},{offset:1}]], ['contracts.assign_template',[assignment,assignment]],
     ['corrections.list',[{cursor:{id:correction,requested_at:instant,site_id:site}}]], ['employees.list',[{}],true],
@@ -272,34 +308,43 @@ async function preview(op,items) {
   const result = await call(op,items);
   assert.deepEqual(Object.keys(result).sort(),['confirmation_message','count']);
   assert.equal(result.count,items.length);
-  assert.equal(typeof result.confirmation_message,'string');
-  assert.ok(!result.confirmation_message.includes(privateText));
+  const prefix = `Confirm HR ${op} (${items.length}): `;
+  assert.ok(result.confirmation_message.startsWith(prefix));
+  assert.match(result.confirmation_message.slice(prefix.length),/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
   return result.confirmation_message;
 }
 const assignment = {template_id:randomUUID(),employee_id:employee,starts:'2026-02-01',ends:null,rate:12.34,reason:privateText};
 
-test('confirmation binds operation and ordered inputs to a later trusted message; an applied receipt cannot be replayed', async () => {
+test('only a later protected confirmation can consume exact stored rows; apply accepts SQL NULL, never caller payloads', async () => {
   const op = 'contracts.assign_template', items = [assignment,{...assignment,employee_id:randomUUID()}];
-  const apply = (id,rows = items) => call(op,rows,true,{action:id});
+  const apply = (id,rows = null) => call(op,rows,true,{action:id});
   const old = await addAction();
   const message = await preview(op,items);
   await db.query('update instance_logs set message=$1 where id in ($2,$3)',[message,action,old]);
+  // Make the preview action newer than issuance to isolate the distinct-action
+  // requirement from the independent action-time check (tested with `old`).
+  await db.query('update instance_logs set created_at=clock_timestamp() where id=$1',[action]);
+  await db.query("update instance_logs set created_at=created_at-interval '1 minute' where id=$1",[old]);
   await assert.rejects(apply(action),{code:'42501'});
   await assert.rejects(apply(old),{code:'42501'});
   await assert.rejects(apply(await addAction(`Please ${message}`)),{code:'42501'});
   const id = await addAction(message);
-  await assert.rejects(call('corrections.review',[{correction_id:correction,decision:'rejected',reason:privateText}],true,{action:id}),{code:'42501'});
+  await assert.rejects(apply(await addAction(message,{...trusted,lead_bulk_user_session:false})),{code:'42501'});
+  await assert.rejects(call('corrections.review',null,true,{action:id}),{code:'42501'});
   const otherInstance = randomUUID(), otherAction = await addAction(message);
   await db.query('insert into remote_instances(id,site_id,user_id) values ($1,$2,$3)',[otherInstance,site,actor]);
   await db.query('update instance_logs set instance_id=$1 where id=$2',[otherInstance,otherAction]);
-  await assert.rejects(call(op,items,true,{instance:otherInstance,action:otherAction}),{code:'42501'});
-  await assert.rejects(apply(id,[...items].reverse()),{code:'42501'});
-  await assert.rejects(apply(id,[{...assignment,rate:100},items[1]]),{code:'42501'});
+  await assert.rejects(call(op,null,true,{instance:otherInstance,action:otherAction}),{code:'42501'});
+  for (const payload of [items,[...items].reverse(),[{...assignment,rate:100},items[1]],[],{},message]) {
+    await assert.rejects(apply(id,payload),{code:'22023'});
+  }
+  await assert.rejects(as('service_role', tx => tx.query(dispatchSql,[site,actor,instance,id,op,'null',true])),{code:'22023'}); // JSON null
   await db.exec("update site_members set role='admin'");
   await assert.rejects(apply(id),{code:'42501'});
   await db.exec("update site_members set role='owner'");
   assert.deepEqual(await effects(),[]);
   assert.deepEqual(await apply(id),{results:items.map(() => ({contract_id:contract}))});
+  assert.deepEqual((await db.query('select * from hr_mcp_previews')).rows,[]);
   await assert.rejects(apply(id),{code:'42501'});
   await assert.rejects(apply(await addAction(message)),{code:'42501'});
   assert.deepEqual(await effects(),items.map(row => ({kind:'contract',args:[site,row.template_id,row.employee_id,row.starts,row.ends,row.rate,row.reason]})));
@@ -307,18 +352,46 @@ test('confirmation binds operation and ordered inputs to a later trusted message
 
 test('a new preview replaces the prior challenge; old or expired confirmations do not mutate', async () => {
   const op = 'contracts.assign_template',items = [assignment];
-  const prior = await preview(op,items), latest = await preview(op,items);
+  const prior = await preview(op,[{...assignment,rate:1111.11}]), latest = await preview(op,items);
   assert.notEqual(prior,latest);
-  await assert.rejects(call(op,items,true,{action:await addAction(prior)}),{code:'42501'});
-  await db.exec("update hr_mcp_previews set issued_at=issued_at-interval '1 hour'");
-  await assert.rejects(call(op,items,true,{action:await addAction(latest)}),{code:'42501'});
+  assert.deepEqual((await db.query('select items from hr_mcp_previews')).rows,[{items}]);
+  await assert.rejects(call(op,null,true,{action:await addAction(prior)}),{code:'42501'});
+  await db.exec("update hr_mcp_previews set issued_at=clock_timestamp()-interval '10 minutes 1 second'");
+  await assert.rejects(call(op,null,true,{action:await addAction(latest)}),{code:'42501'});
+  const {rows:[job]} = await db.query('select schedule,command from cron.job');
+  assert.ok(['* * * * *','*/1 * * * *'].includes(job.schedule));
+  await db.exec(job.command);
+  assert.deepEqual((await db.query('select * from hr_mcp_previews')).rows,[]);
+  await preview(op,items);
+  await db.query('select public.hr_mcp_purge_expired()');
+  assert.deepEqual((await db.query('select items from hr_mcp_previews')).rows,[{items}]);
+  await db.query('delete from remote_instances where id=$1',[instance]);
+  assert.deepEqual((await db.query('select * from hr_mcp_previews')).rows,[]);
   assert.deepEqual(await effects(),[]);
+});
+
+test('reassigning the conversation to an otherwise authorized owner or site does not transfer its pending draft', async () => {
+  const op = 'contracts.assign_template';
+  const message = await preview(op,[assignment]);
+  const nextActor = randomUUID(), nextSite = randomUUID();
+  await db.query('insert into auth.users(id) values ($1)',[nextActor]);
+  await db.query('insert into sites(id,user_id) values ($1,$2)',[nextSite,actor]);
+  for (const [s,a] of [[nextSite,actor],[site,nextActor]]) {
+    await db.query('insert into site_members(site_id,user_id,role) values ($1,$2,\'owner\')',[s,a]);
+    await db.query('update sites set user_id=$2 where id=$1',[s,a]);
+    await db.query('update remote_instances set site_id=$1,user_id=$2 where id=$3',[s,a,instance]);
+    const id = await addAction(message);
+    await db.query('update instance_logs set site_id=$1,user_id=$2 where id=$3',[s,a,id]);
+    await assert.rejects(call(op,null,true,{site:s,actor:a,action:id}),{code:'42501'});
+  }
+  assert.deepEqual(await effects(),[]);
+  assert.deepEqual((await db.query('select items from hr_mcp_previews')).rows,[{items:[assignment]}]);
 });
 
 test('failure on the second canonical write restores both first write and receipt, without exposing canonical diagnostics', async () => {
   const op = 'contracts.assign_template', badEmployee = randomUUID(), items = [assignment,{...assignment,employee_id:badEmployee}];
   const id = await addAction(await preview(op,items));
-  const apply = () => call(op,items,true,{action:id});
+  const apply = () => call(op,null,true,{action:id});
   await db.query('insert into fixture.fault values ($1)',[badEmployee]);
   await assert.rejects(apply(), err => {
     assert.equal(err.code,'22023');
@@ -326,6 +399,7 @@ test('failure on the second canonical write restores both first write and receip
     return true;
   });
   assert.deepEqual(await effects(),[]);
+  assert.deepEqual((await db.query('select items from hr_mcp_previews')).rows,[{items}]);
   await db.exec('delete from fixture.fault');
   assert.deepEqual(await apply(),{results:[{contract_id:contract},{contract_id:contract}]});
   assert.equal((await effects()).length,2);
@@ -339,11 +413,11 @@ test('roster classification and import receive the entire batch; a non-importabl
   assert.deepEqual(await call('employees.roster_preflight',mixed),{results:[{outcome:'new'},{outcome:'missing_email'}]});
   const op = 'employees.roster_import';
   const mixedId = await addAction(await preview(op,mixed));
-  await assert.rejects(call(op,mixed,true,{action:mixedId}),{code:'40001'});
+  await assert.rejects(call(op,null,true,{action:mixedId}),{code:'40001'});
   assert.deepEqual(await effects(),[]);
   const ok = [row,{...other,email:`${randomUUID()}@example.invalid`}];
   const id = await addAction(await preview(op,ok));
-  assert.deepEqual(await call(op,ok,true,{action:id}),{results:[{outcome:'created'},{outcome:'created'}]});
+  assert.deepEqual(await call(op,null,true,{action:id}),{results:[{outcome:'created'},{outcome:'created'}]});
   assert.deepEqual(await effects(),[{kind:'roster',args:ok}]);
 });
 
@@ -352,10 +426,66 @@ test('correction mutations call the distinct canonical request/review functions 
   const review = {correction_id:correction,decision:'approved',reason:privateText};
   for (const [op,row,status] of [['corrections.request',req,'pending'],['corrections.review',review,'pending_adjustment']]) {
     const id = await addAction(await preview(op,[row]));
-    assert.deepEqual(await call(op,[row],true,{action:id}),{results:[{id:correction,status}]});
+    assert.deepEqual(await call(op,null,true,{action:id}),{results:[{id:correction,status}]});
   }
   assert.deepEqual(await effects(),[
     {kind:'request',args:[site,punch,instant.replace('Z','+00:00'),privateText,req.request_id]},
     {kind:'review',args:[site,correction,'approved',privateText]},
   ]);
+});
+
+test('independent socket sessions overlap compatible reads but cannot consume the same draft twice', async () => {
+  await withSocketPostgres(async ({sql,asyncSql,whileHolding}) => {
+    await install(sql);
+    const statement = (op,items,apply=false,logId=action) => `set role service_role;
+      select public.hr_mcp_dispatch('${site}','${actor}','${instance}','${logId}',
+        '${op}',${items===null?'NULL':`'${JSON.stringify(items)}'::jsonb`},${apply});`;
+    sql(`${seed}
+      insert into instance_logs (id,site_id,user_id,instance_id,log_type,trusted_user_action,details,message)
+      values ('${action}','${site}','${actor}','${instance}','user_action',true,'${JSON.stringify(trusted)}','Read HR');`);
+
+    await whileHolding(statement('employees.list',[{}]), () => {
+      // Same protected actor, member, site, instance AND action. The first
+      // backend has returned from dispatch but still holds all its xact locks.
+      for (const [op,items] of [
+        ['employees.list',[{}]],['contracts.list',[{}]],['attendance.open_shifts',[{}]],
+        ['attendance.employee_punches',[{employee_id:employee}]],['corrections.list',[{}]],
+        ['employees.roster_preflight',[{name:privateText,email:null,branch:null}]],
+      ]) {
+        const response = JSON.parse(sql(`set statement_timeout='2s'; ${statement(op,items)}`));
+        assert.equal(response.results.length,1,op);
+      }
+      // Compatible readers must not mean unlocked authorization. The canonical
+      // branch restriction mutators lock sites FOR UPDATE before changing scope.
+      for (const table of ['sites','site_members']) {
+        assert.throws(() => sql(`select id from public.${table} for update nowait;`),/could not obtain lock on row/);
+      }
+    });
+    // The full payroll dossier RPC takes an exclusive site lock even for a
+    // read. The assistant's narrower summary must not inherit that lock.
+    await whileHolding(statement('contracts.list',[{}]), () => {
+      assert.deepEqual(JSON.parse(sql(`set statement_timeout='2s'; ${statement('contracts.list',[{}])}`)),
+        {results:[{page_count:1}]});
+    });
+
+    const op = 'contracts.assign_template', confirmation = randomUUID();
+    const {confirmation_message} = JSON.parse(sql(statement(op,[assignment])));
+    sql(`insert into instance_logs(id,site_id,user_id,instance_id,log_type,trusted_user_action,details,message)
+      values ('${confirmation}','${site}','${actor}','${instance}','user_action',true,'${JSON.stringify(trusted)}',
+        '${confirmation_message.replaceAll("'","''")}');`);
+    const consume = statement(op,null,true,confirmation);
+    let contender;
+    await whileHolding(consume,async () => {
+      contender = assert.rejects(asyncSql(`set application_name='hr_second_apply'; ${consume}`),/HR access or confirmation denied/);
+      contender.catch(() => {}); // assertion is awaited after holder commits
+      const deadline = Date.now()+3_000;
+      while (sql("select exists(select from pg_stat_activity where application_name='hr_second_apply' and cardinality(pg_blocking_pids(pid))>0)") !== 't') {
+        assert.ok(Date.now()<deadline,'second apply never reached a lock held by the first');
+        await delay(20);
+      }
+    },{commit:true});
+    await contender;
+    assert.equal(sql("select count(*) from fixture.effects where kind='contract'"),'1');
+    assert.equal(sql('select count(*) from hr_mcp_previews'),'0');
+  });
 });

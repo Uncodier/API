@@ -4,6 +4,7 @@ import base from './jest.config.js';
 export default {
   ...base,
   testMatch: [
+    '<rootDir>/src/lib/hr/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/cron/shared/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/cron/requirements-apps/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/agents/tools/requirement_backlog/__tests__/**/*.test.ts',

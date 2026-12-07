@@ -201,6 +201,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         interactive ? context.leadBulkUserSession : undefined,
         connectorReady ? true : undefined,
         privateTurn ? reauthorize : undefined,
+        ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)

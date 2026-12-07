@@ -17,7 +17,7 @@ export const CONNECTOR_DOMAINS: ConnectorDomain[] = [
   { id: 'developer', label: 'Developer Tools', aliases: ['developer tools', 'development', 'github', 'gitlab'], skillSlugs: ['makinari-rol-backend', 'makinari-rol-devops', 'qa-jest-testing'], categories: ['infra'] },
   { id: 'analytics', label: 'Data & Analytics', aliases: ['data analytics', 'analytics', 'business intelligence', 'bi'], skillSlugs: ['marketing-seo-gtm', 'ads-meta-google'], categories: ['research'] },
   { id: 'storage', label: 'Databases & Storage', aliases: ['databases', 'storage', 'database storage'], skillSlugs: ['makinari-obj-apps-supabase', 'file-delivery'], categories: ['infra', 'content'] },
-  { id: 'hr', label: 'HR & Recruiting', aliases: ['hr', 'human resources', 'recruiting', 'recruitment'], skillSlugs: [], categories: ['infra'] },
+  { id: 'hr', label: 'HR & Recruiting', aliases: ['hr', 'rrhh', 'human resources', 'recursos humanos', 'recruiting', 'recruitment'], skillSlugs: ['makinari-rrhh'], categories: ['hr', 'infra'] },
   { id: 'finance', label: 'Finance & Accounting', aliases: ['finance', 'accounting', 'bookkeeping', 'reconciliation'], skillSlugs: ['makinari-expenses', 'makinari-purchases'], categories: ['commerce'] },
   { id: 'security', label: 'IT & Security', aliases: ['it', 'information technology', 'security', 'identity management', 'it operations', 'security & identity tools'], skillSlugs: ['makinari-rol-devops', 'makinari-rol-backend'], categories: ['infra'] },
   { id: 'procurement', label: 'Procurement', aliases: ['procurement', 'suppliers', 'purchasing'], skillSlugs: ['makinari-procurement'], categories: ['commerce'] },

@@ -29,6 +29,7 @@
     "test:harness:e2e:live": "node scripts/harness-live/run.mjs",
     "test:harness:cloud": "node ./node_modules/jest/bin/jest.js --config jest.cloud-files.config.js --runInBand && node --test src/lib/cloud-files/__tests__/*.test.mjs",
     "test:procurement": "node ./node_modules/jest/bin/jest.js --config jest.procurement.config.js --runInBand",
+    "test:hr": "node ./node_modules/jest/bin/jest.js --config jest.harness.config.js --runInBand --runTestsByPath src/lib/hr/__tests__/tools.test.ts src/app/api/robots/instance/assistant/__tests__/tool-execution-context.test.ts && node --test src/lib/hr/__tests__/bridge.test.mjs",
     "test:harness:cloud:contracts": "node scripts/harness-cloud-contracts.mjs",
     "test:harness:cloud:unit": "node --test __tests__/harness-cloud/contracts.test.mjs",
     "test:assistant-runtime": "node ./node_modules/jest/bin/jest.js --config jest.assistant-runtime.config.js --runInBand && node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.assistant-runtime-esm.config.js --runInBand && node --test src/app/api/cron/assistant-respawn/__tests__/stalled-pause.test.mjs",

@@ -1,5 +1,5 @@
 // Includes historical origins for privacy projection, not current discovery.
-type ToolOrigin = 'provider' | 'makinari_report';
+type ToolOrigin = 'provider' | 'makinari_report' | 'hr';
 
 // A lossy diagnostic, not a dispatch decision or receipt. All emitted strings
 // come from this module's enums, never account IDs, labels, slugs or queries.
@@ -21,16 +21,26 @@ function fromJson(value: unknown): unknown {
 function reservedOrigin(ref: unknown): ToolOrigin | undefined {
   // Malformed qualifications are still private. The unqualified native `report` is not.
   if (typeof ref !== 'string') return;
+  // The assistant reserves the native hr_ namespace. This classifies telemetry
+  // only: it does not admit a private result or grant connector authority.
+  if (/^\s*hr_/i.test(ref)) return 'hr';
   if (/^\s*report\s*:/i.test(ref)) return 'makinari_report';
   if (/^\s*connector\s*:/i.test(ref)) return 'provider';
 }
 export function observedToolName(name: string): string {
   return reservedOrigin(name) ? 'tools' : name;
 }
+// Older shared rows can have only the logger's flattened message, with no
+// inspectable tool_args. Use the same fallback in preview, read and recovery.
+export function historicalHrObservation(name: unknown, message: unknown): Observation | undefined {
+  if ((name === 'tools' || name === 'tool_lookup') && typeof message === 'string' && /\bname=\s*hr_/i.test(message)) {
+    return projection(undefined, 'hr');
+  }
+}
 function projection(action?: unknown, origin?: unknown): Observation {
   return { action: action === 'execute' || action === 'call' ? 'call'
     : action === 'describe' || action === 'search' || action === 'list' || action === 'get' ? action : 'connector',
-    private_arguments: true, ...(origin === 'provider' || origin === 'makinari_report' ? { tool_origin: origin } : {}) };
+    private_arguments: true, ...(origin === 'provider' || origin === 'makinari_report' || origin === 'hr' ? { tool_origin: origin } : {}) };
 }
 
 // Walk only the gateway's real DTO fields, not arbitrary business data, with
@@ -67,11 +77,17 @@ export function connectorObservation(name: unknown, args: unknown, result?: unkn
     const action = field(input, 'action');
     if (direct) return projection('call', direct);
     if (name === 'skill_lookup') return (field(input, 'private_arguments') === true || privateInventory(result, action === 'get' ? action : undefined)) ? projection('get') : undefined;
+    if (reservedOrigin(field(input, 'name')) === 'hr' || field(input, 'category') === 'hr') return projection(action, 'hr');
+    // Historical router rows can lack the arguments; the native reply itself
+    // identifies the tool. Handle serialized and persisted {output} envelopes.
+    const envelope = fromJson(result);
+    const payload = fromJson(field(envelope, 'output') ?? envelope);
+    if (reservedOrigin(field(payload, 'name')) === 'hr') return projection(action, 'hr');
     if (input == null && name !== facade) {
       // Some older native rows store only a result. Absence of arguments alone
       // does not make those private; check the catalog/descriptor envelope.
-      const payload = fromJson(field(result, 'output') ?? result);
       const qualified = reservedOrigin(field(payload, 'name'));
+      if (payload === unreadable) return projection();
       return qualified || field(payload, 'tool_origin') !== undefined || field(payload, 'connector_id') !== undefined ||
         (result != null && privateInventory(result, 'search')) ? projection(undefined, qualified) : undefined;
     }

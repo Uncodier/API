@@ -63,4 +63,14 @@ describe('lossy shared observations (not evidence of dispatch)', () => {
     expect(observe('skill_lookup',{action:'get'},{connector_capabilities:{capabilities:[]}})).toBeUndefined();
     expect(observe('skill_lookup',{action:'get'},{connector_capabilities:{capabilities:[{connector_id:id}]}})).toEqual(safe('get'));
   });
+
+  it('projects HR lookup inputs, scoped discovery and result-only historical receipts', () => {
+    for (const router of ['tools','tool_lookup']) {
+      expect(observe(router,JSON.stringify({action:'describe',name:'hr_contracts',thought_process:privateText}))).toEqual(safe('describe','hr'));
+      expect(observe(router,{action:'list',category:'hr',query:privateText})).toEqual(safe('list','hr'));
+      expect(observe(router,{action:'search',query:privateText},{tools:[{name:'hr_attendance'}]})).toEqual(safe('search'));
+      expect(observe(router,{},JSON.stringify({output:{name:'hr_corrections',result:{reason:privateText}}}))).toEqual(safe('connector','hr'));
+      expect(observe(router, undefined)).toBeUndefined(); // no evidence, not an HR marker
+    }
+  });
 });

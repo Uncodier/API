@@ -38,6 +38,7 @@ function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin: true,
   dependencies['@/lib/services/tool-execution-context'] = contextModule;
   // Catalog fragment factory, not a single tool; domain behavior has its own suite.
   dependencies['@/lib/procurement/tools'] = { createProcurementTools: () => [] };
+  dependencies['@/lib/hr/tools'] = { createHrTools: () => [], hrAdminAssistantEnabled: () => false };
   dependencies['@/app/api/agents/tools/requirement_status/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/requirement_status/assistantProtocol.ts', {
       '@/lib/tools/requirement-status-core': {
@@ -187,6 +188,27 @@ describe('assistant private execution context wiring', () => {
     expect(leadBulkOperationsTool).toHaveBeenCalledTimes(1);
     expect(leadBulkOperationsTool).toHaveBeenCalledWith(source);
     expect(execute).toHaveBeenCalledWith({ action: 'assign_to_me' });
+  });
+
+  it('admits native HR only for an enabled, bound interactive session, never a custom replacement', async () => {
+    const userId = randomUUID(), source = { siteId, userId, instanceId, actionId: randomUUID() };
+    const tool = { name: 'hr_employees', description: 'HR employees', parameters: { type: 'object', properties: {} }, execute: jest.fn() };
+    const createHrTools = jest.fn(() => [tool]);
+    const hrAdminAssistantEnabled = jest.fn(() => false);
+    const factory = catalog(undefined, { '@/lib/hr/tools': { createHrTools, hrAdminAssistantEnabled } });
+    const described = async (host: 'assistant' | 'workflow', binding = source, session?: true, agent?: string, freshHrSession?: true) => {
+      const tools = await factory.getInstanceAssistantTools(siteId, userId, instanceId, [tool], agent, undefined, undefined, undefined,
+        undefined, undefined, binding, undefined, host, undefined, undefined, undefined, session, undefined, undefined, freshHrSession);
+      return tools.find(t => t.name === 'tools')!.execute({ action: 'describe', name: tool.name });
+    };
+    expect((await described('assistant', source, true, undefined, true)).success).toBe(false);
+    hrAdminAssistantEnabled.mockReturnValue(true);
+    for (const args of [['assistant', source, true, 'gear', true], ['workflow', source, true, undefined, true], ['assistant', source, undefined, undefined, true],
+      ['assistant', { ...source, userId: randomUUID() }, true, undefined, true], ['assistant', source, true, undefined, undefined]] as const) {
+      expect((await described(args[0], args[1], args[2], args[3], args[4])).success).toBe(false);
+    }
+    expect(await described('assistant', source, true, undefined, true)).toMatchObject({ success: true, category: 'hr' });
+    expect(createHrTools.mock.calls).toEqual([[source]]);
   });
 
   it('blocks competing interactive requirement execution while preserving reads and standalone plans', async () => {

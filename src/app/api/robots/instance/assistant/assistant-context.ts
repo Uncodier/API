@@ -404,6 +404,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     toolsRouterInstruction,
     skillLookupInstruction,
     procurementSkillInstruction,
+    !instanceNodeId && !requirementExecution && 'For HR/RRHH employee rosters, employment contracts, attendance or corrections, load skill_lookup action="get" skill_name="makinari-rrhh". Discover the native hr tools; if unavailable, use the HR UI, never substitute CRM, transactions or an external connector.',
     MOTION_DESIGN_INSTRUCTION,
     fileDeliveryInstruction,
     requiredSkillsPrompt(selectedSkills),

@@ -54,8 +54,18 @@ export function createAssistantOnStepHandler(
     try {
     // Redact a detached serialized copy before deriving any console or database payload.
     if (options?.redact) step = JSON.parse(options.redact(JSON.stringify(step)));
+    const calls = ((step.toolCalls ?? []) as any[]).map(call => {
+      const id = call.id ?? call.toolCallId;
+      const result = id == null ? undefined : step.toolResults?.find((tr: any) => tr.toolCallId === id);
+      return { call, result, observation: connectorObservation(call.toolName, call.args,
+        result?.result ?? result?.content ?? result?.cleanedResult) };
+    });
+    // Prose and sibling calls in this same model message may repeat HR inputs.
+    // Streaming before tool identification is NOT a private input channel.
+    const hrStep = calls.some(({ observation }) => observation?.tool_origin === 'hr');
+    const text = hrStep ? 'Private tool step.' : step.text;
     // Log step information
-    console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Text: ${step.text?.substring(0, 100) || 'No text'}...`);
+    console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Text: ${text?.substring(0, 100) || 'No text'}...`);
     if (step.toolCalls?.length > 0) {
       console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Tool calls: ${step.toolCalls.length}`);
     }
@@ -66,7 +76,7 @@ export function createAssistantOnStepHandler(
       return;
     }
 
-    const logMessage = step.text?.trim() || 'Assistant step execution';
+    const logMessage = text?.trim() || 'Assistant step execution';
     const logPayload = {
       message: logMessage,
       tokens_used: loggedUsage(step.usage),
@@ -75,7 +85,7 @@ export function createAssistantOnStepHandler(
         ...(step.model ? { model: step.model } : {}),
         ...(step.generationId ? { generation_id: step.generationId } : {}),
         response_type: 'assistant_step',
-        raw_text: step.text,
+        raw_text: text,
         total_tool_calls: step.toolCalls?.length || 0,
         ...(plan_id ? { plan_id } : {}),
         ...(step_id ? { step_id } : {}),
@@ -128,12 +138,9 @@ export function createAssistantOnStepHandler(
       let savedToolCalls = 0;
       let failedToolCalls = 0;
 
-      for (const toolCall of step.toolCalls) {
+      for (const { call: toolCall, result: toolResult, observation: classified } of calls) {
         const toolName = observedToolName(toolCall.toolName);
-        const callId = toolCall.id ?? toolCall.toolCallId;
-        const toolResult = callId == null ? undefined : step.toolResults?.find((tr: any) => tr.toolCallId === callId);
-        const rawResult = toolResult?.result ?? toolResult?.content ?? toolResult?.cleanedResult;
-        const observation = connectorObservation(toolCall.toolName, toolCall.args, rawResult);
+        const observation = classified ?? (hrStep ? { private_arguments: true } : undefined);
         const loggedArgs = observation ?? toolCall.args;
         // Extract and save thought_process as a thinking log if present
         if (loggedArgs && typeof loggedArgs.thought_process === 'string' && loggedArgs.thought_process.trim() !== '') {
@@ -166,7 +173,7 @@ export function createAssistantOnStepHandler(
 
         // Extract screenshot if it's a computer tool
         let screenshotBase64 = null;
-        if (toolResult && toolName === 'computer') {
+        if (!observation && toolResult && toolName === 'computer') {
           screenshotBase64 = toolResult.base64Image || null;
         }
         const operation = toolResult

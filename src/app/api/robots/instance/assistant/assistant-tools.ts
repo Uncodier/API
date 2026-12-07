@@ -23,6 +23,7 @@ import type { RequirementCommandSource } from '@/lib/services/requirement-comman
 import { assertStandaloneCommandPlan } from './command-plan-guard';
 import { leadsTool } from '@/app/api/agents/tools/leads/assistantProtocol';
 import { leadBulkOperationsTool } from '@/app/api/agents/tools/leads_bulk_operations/assistantProtocol';
+import { createHrTools, hrAdminAssistantEnabled } from '@/lib/hr/tools';
 import { catalogCommerceTool } from '@/app/api/agents/tools/catalog_commerce/assistantProtocol';
 import { reservationSchedulesTool } from '@/app/api/agents/tools/reservation_schedules/assistantProtocol';
 import { calendarBlocksTool } from '@/app/api/agents/tools/calendar_blocks/assistantProtocol';
@@ -327,6 +328,7 @@ export async function getInstanceAssistantTools(
   leadBulkUserSession?: true,
   catalogUserSession?: true,
   beforePrivateRead?: () => Promise<void>,
+  freshHrUserSession?: true,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -336,13 +338,16 @@ export async function getInstanceAssistantTools(
     if (!connectorIdHint || !catalogUserSession || connectorHost !== 'assistant') return [];
     return routeTools([gateway], {siteId,userId});
   }
+  const interactiveAction = leadBulkUserSession === true && connectorHost === 'assistant' && commandSource && commandSource.siteId === siteId
+    && commandSource.userId === userId && commandSource.instanceId === instanceId ? commandSource : undefined;
   const instanceTools = [
-    ...customTools.filter(tool => !['use_composio_tools', 'leads_bulk_operations'].includes(tool?.name)),
+    ...customTools.filter(tool => !(typeof tool?.name === 'string' && tool.name.startsWith('hr_')) && !['use_composio_tools', 'leads_bulk_operations'].includes(tool?.name)),
     gateway,
     // Bulk CRM writes need a verified interactive action, not an actor supplied by a background job.
-    ...(leadBulkUserSession === true && connectorHost === 'assistant' && commandSource && commandSource.siteId === siteId
-      && commandSource.userId === userId && commandSource.instanceId === instanceId
-      ? [leadBulkOperationsTool(commandSource)] : []),
+    ...(interactiveAction ? [leadBulkOperationsTool(interactiveAction)] : []),
+    // Personnel data must not enter Gear, MCP, workflow or API-key catalogs.
+    ...(interactiveAction && freshHrUserSession === true && !connectorIdHint && agentType !== 'gear' && hrAdminAssistantEnabled()
+      ? createHrTools(interactiveAction) : []),
   ];
 
   return getAssistantTools(

@@ -28,6 +28,15 @@ export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySna
       const result = typeof call.id === 'string' ? results.get(call.id) : undefined;
       const observation = connectorObservation(call.function.name, call.function.arguments, result?.content);
       if (!observation) continue;
+      // A call can include parallel calls, prose and reasoning; later messages
+      // can quote the receipt. Never restore those as ordinary shared history.
+      // An unparseable/oversized routed call may also have been an HR call.
+      if (observation.tool_origin === 'hr' || (observation.action === 'connector' && !observation.tool_origin)) {
+        checkpoint.messages = [...messages.slice(0, messages.indexOf(message)), {
+          role: 'assistant', content: 'Private tool context omitted. Do not replay the batch or infer its outcome. Reconcile in the original system.',
+        }];
+        return;
+      }
       call.function.name = observedToolName(call.function.name);
       call.function.arguments = JSON.stringify(observation);
       if (result) {

@@ -1,4 +1,4 @@
-import { connectorObservation, observedToolName } from './connector-observation';
+import { connectorObservation, historicalHrObservation, observedToolName } from './connector-observation';
 
 export type LogContent = { tool_name?: string | null; tool_args?: unknown; tool_result?: unknown; message?: string | null; details?: unknown };
 
@@ -6,7 +6,7 @@ export type LogContent = { tool_name?: string | null; tool_args?: unknown; tool_
  * recovery checkpoint back to an agent. This is never used to resume execution. */
 export function sharedInstanceLog<T extends LogContent>(row: T) {
   const name = row.tool_name;
-  const observation = connectorObservation(name, row.tool_args, row.tool_result);
+  const observation = connectorObservation(name, row.tool_args, row.tool_result) ?? historicalHrObservation(name, row.message);
   if (observation && typeof name === 'string') {
     const result = row.tool_result as { success?: unknown; operation_outcome?: unknown } | undefined;
     const outcome = result?.operation_outcome;

@@ -1,0 +1,19 @@
+# Instance assistant: native HR administration
+
+The existing `POST /api/robots/instance/assistant` route registers `hr_employees`, `hr_contracts`, `hr_attendance` and `hr_corrections` in the `hr` category for an admitted, interactive direct Ask session. Load `makinari-rrhh` through `skill_lookup`. This is not a public CRUD endpoint, an MCP extension or an employee self-service clock.
+
+## Rollout
+
+1. Leave `HR_ADMIN_ASSISTANT_ENABLED` unset. Install the canonical `market-fit` employee, attendance, correction and payroll migrations through `20261207011300_hr_contracts.sql`, plus this API's interactive Ask and protected bulk user-action migrations. The bridge uses their functions, not a second set of HR tables.
+2. Enable `pg_cron` for expired-draft cleanup and apply `20261207020000_hr_mcp_bridge.sql` to the same database. The dispatch RPC is service-only; do not grant it or its draft table to browser roles. Canonical writes run with the verified actor's claims. Restricted accounts are denied; payroll contracts require a workspace owner.
+3. In staging set the **server-side** `HR_ADMIN_ASSISTANT_ENABLED=true` and redeploy. With synthetic records in the owner's own fresh direct Ask chat, preview a roster, then start a new turn with only the returned confirmation line. Verify that it applies the original rows without supplying any `items`. Test the wrong user, another conversation, a disabled account, substitution of rows, expiration and replay. Check that an abandoned draft is actually purged even when nobody uses the site. Verify independent correction review and closed-payroll behavior before enabling production. Disable registration by removing the flag and redeploying; leave cleanup running.
+
+## Operational limits
+
+One operation per batch; writes are atomic, limited to 25 items and never automatically retried. A preview stores the exact batch in a server-only draft. A new preview replaces the previous one for that conversation. Treat drafts and database backups as personnel data. A draft cannot be used after ten minutes; expiry is checked on apply independently of the cleanup job. Successful application consumes it in the same transaction as the writes.
+
+For example, a preview for `hr_corrections` uses `action:"review"` and `items`. In the next turn, after the real user sends the exact `confirmation_message`, the only accepted apply arguments are `{"action":"review","apply":true}`. The RPC resolves the draft from the verified message, operation, workspace, actor and instance. A model-supplied confirmation, row or replacement batch cannot authorize or modify the draft. If a response is lost, reconcile in the HR interface before starting a new preview.
+
+**Chat is a summary surface, not a private personnel viewer.** Reads return counts on the requested page(s), not the size of the whole workforce. Writes and preflights return batch counts and, where applicable, aggregated status counts. Individual records, record IDs, timestamps, cursors, salaries and audit reasons do not leave the tool as results. `details_screen` is a fixed application path, never a bearer link. Use the HR screens to identify individual records or inspect details. This protects tool outputs, not data the user chooses to type into chat. For inputs unsuitable for the configured model, workspace history or backups, use the private UI from the start.
+
+Run `npm run test:hr` for the offline adapter and authorization regression tests. They use PGlite for the bridge and a temporary socket-only PostgreSQL cluster for two-session locking tests (local `initdb`, `pg_ctl`, and `psql` required). Domain fixtures and a scheduler fixture do not certify a live workspace's HR configuration or that its cleanup job is running.

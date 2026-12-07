@@ -1,5 +1,5 @@
 import { sharedInstanceLog } from '@/lib/connectors/instance-log-projection';
-import { observedToolName } from '@/lib/connectors/connector-observation';
+import { historicalHrObservation, observedToolName } from '@/lib/connectors/connector-observation';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { canReadProcurementWorkflowInstanceAsActor } from '@/lib/services/workflow-robot/procurement-access';
@@ -192,7 +192,8 @@ async function listHistory(siteId: string, instanceId: string, args: ListArgs): 
     logs: page.map(log => {
       // Listing intentionally never fetches a transcript/JSON payload. Older rows may have
       // serialized private arguments in message; offer an explicitly projected read instead.
-      const privatePreview = log.tool_name && (observedToolName(log.tool_name) !== log.tool_name || log.tool_name === 'use_composio_tools' ||
+      const privatePreview = log.tool_name && (historicalHrObservation(log.tool_name, log.message) ||
+        observedToolName(log.tool_name) !== log.tool_name || log.tool_name === 'use_composio_tools' ||
         (['tools','tool_lookup'].includes(log.tool_name) && /(?:\b(?:connector_id|connector_cursor|catalog_query|tool_origin|private_arguments)=|(?:connector|report)\s*:|\bname=use_composio_tools|\baction=(?:search|list)\b)/i.test(log.message ?? '')));
       const summary = log.message?.match(/^(?:tools|tool_lookup|use_composio_tools): action=(call|describe|search|list|connector), private_arguments=true(?:, tool_origin=(provider|makinari_report))?$/);
       const message = privatePreview && summary?.[0] !== log.message ? 'Tool discovery or private action. Read the log for safe details.' : log.message ?? '';
@@ -200,7 +201,7 @@ async function listHistory(siteId: string, instanceId: string, args: ListArgs): 
         ...metadata(log),
         preview: message.slice(0, INSTANCE_HISTORY_LIMITS.previewChars),
         preview_is_partial: message.length > INSTANCE_HISTORY_LIMITS.previewChars,
-        status: log.status?.slice(0, INSTANCE_HISTORY_LIMITS.statusChars) ?? null,
+        status: privatePreview ? null : log.status?.slice(0, INSTANCE_HISTORY_LIMITS.statusChars) ?? null,
         streaming: log.streaming === 'true',
       };
     }),

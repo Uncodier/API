@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { containsRecoveryDataUrl } from './recovery-data-url';
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 import { sanitizeMigrationRepairContext } from '../apps-platform/migration-repair-policy';
-import { connectorObservation, observedToolName } from '@/lib/connectors/connector-observation';
+import { connectorObservation, historicalHrObservation, observedToolName } from '@/lib/connectors/connector-observation';
 
 export type RecoveryToolObservation = {
   name: string;
@@ -222,7 +222,8 @@ export function buildInterruptedRecoveryContext(
       log_type: summarize(ownValue(log, 'log_type'), NAME_BYTES),
     };
     const name = ownValue(log, 'tool_name');
-    const observation = connectorObservation(name, ownValue(log, 'tool_args'), ownValue(log, 'tool_result'));
+    const observation = connectorObservation(name, ownValue(log, 'tool_args'), ownValue(log, 'tool_result'))
+      ?? historicalHrObservation(name, ownValue(log, 'message'));
     if (observation) {
       record.tool_name = typeof name === 'string' ? observedToolName(name) : 'tools';
       record.tool_args = summarize(observation);

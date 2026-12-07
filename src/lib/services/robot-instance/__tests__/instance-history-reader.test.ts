@@ -28,6 +28,24 @@ const makeLog = (n: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+it('does not expose historical HR tool arguments, receipts or derived messages in list/read', async () => {
+  const privateText = randomBytes(24).toString('hex');
+  const name = 'hr_corrections';
+  const output = JSON.stringify({ name, success: true, result: { rows: [privateText] } });
+  const row = makeLog(1, { tool_name: 'tools', log_type: 'tool_call', tool_args: null,
+    tool_result: { output }, details: { status: privateText }, message: `tools: action=call, name=${name}, args=${privateText}` });
+  const messageOnly = { ...row, id: id(2), tool_result: null };
+  mockHistory([row, messageOnly]);
+  const list = await read({action:'list'}) as InstanceHistoryListResult;
+  expect(list.logs).toHaveLength(2);
+  expect(JSON.stringify(list)).not.toContain(privateText);
+  for (const {id: log_id} of [row, messageOnly]) {
+    const result = await read({action:'read', log_id}) as InstanceHistoryReadResult;
+    expect(JSON.parse(result.content).tool_args).toMatchObject({ private_arguments: true, tool_origin: 'hr' });
+    expect(result.content).not.toContain(privateText);
+  }
+});
+
 function regexLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

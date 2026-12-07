@@ -105,3 +105,23 @@ it('writes only origin, operation and outcome for private discovery and reports 
   expect(JSON.stringify(jest.mocked(console.log).mock.calls)).not.toContain(secret);
   expect(toolCalls[1].args.args).toBe(secret); expect(result.error.message).toBe(secret);
 });
+
+it.each(['hr_employees', 'hr_contracts', 'hr_attendance', 'hr_corrections'])('projects %s steps before writing shared rows or console text', async name => {
+  const [roster, pay, reason, confirmation] = Array.from({length: 4}, () => randomBytes(20).toString('hex'));
+  const args = { action: 'call', name, thought_process: reason, args: JSON.stringify({ items: [{ roster, pay, reason }] }) };
+  const result = { success: true, name, result: { confirmation_message: confirmation, rows: [roster] } };
+  const step = { text: `For ${roster}`, toolCalls: [
+    { toolCallId: 'hr', toolName: 'tools', args },
+    { toolCallId: 'other', toolName: 'computer', args: { thought_process: reason } },
+  ], toolResults: [{ toolCallId: 'other', result: reason, base64Image: pay }, { toolCallId: 'hr', result }] };
+  const original = JSON.stringify(step);
+  await handler()(step);
+  expect(writes.map(row => row.log_type)).toEqual(['agent_action', 'tool_call', 'tool_call']);
+  expect(writes[1].tool_args).toEqual({ action: 'call', private_arguments: true, tool_origin: 'hr' });
+  expect(writes[1].tool_result).toEqual({ success: true, operation_outcome: 'passed' });
+  for (const value of [roster, pay, reason, confirmation]) {
+    expect(JSON.stringify(writes)).not.toContain(value);
+    expect(JSON.stringify(jest.mocked(console.log).mock.calls)).not.toContain(value);
+  }
+  expect(JSON.stringify(step)).toBe(original);
+});

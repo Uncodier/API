@@ -549,3 +549,24 @@ it('excludes the answer and all derived follow-up content from shared recovery s
     {role:'assistant',content:expect.stringContaining('Do not replay')}]);
   expect(JSON.stringify(messages)).toBe(original);
 });
+
+it.each(['direct','routed','oversized'])('omits %s HR batches, live observations, receipts and their derived transcript from every checkpoint write', async form => {
+  const [reason, roster, salary, phrase] = Array.from({ length: 4 }, () => randomBytes(20).toString('hex'));
+  const items = [{ reason, roster, salary }];
+  const hr = 'hr_contracts';
+  const name = form === 'direct' ? hr : 'tools';
+  const args = form === 'direct' ? { action: 'assign_template', items }
+    : { action: 'call', name: hr, args: JSON.stringify(items), ...(form === 'oversized' && { padding: 'x'.repeat(65536) }) };
+  const reply = { success: true, confirmation_message: phrase };
+  const messages = [...receipts, { role: 'assistant', content: reason, reasoning_details: [{ text: salary }],
+    tool_calls: [{ id: 'batch', type: 'function', function: { name, arguments: JSON.stringify(args) } }] },
+    { role: 'tool', tool_call_id: 'batch', content: JSON.stringify(reply) }, { role: 'assistant', content: phrase }];
+  const original = JSON.stringify(messages);
+  await recovery.initializeAssistantRecovery(scope, execution);
+  await recovery.markAssistantRecoveryInFlight(scope, messages);
+  expect(await recovery.runAssistantRecoveryTool(scope, name, args, async () => reply)).toBe(reply);
+  await recovery.checkpointAssistantRecovery(scope, { messages });
+  for (const value of [reason, roster, salary, phrase]) expect(JSON.stringify(database.writes())).not.toContain(value);
+  expect(database.snapshot().messages).toEqual([...receipts, { role: 'assistant', content: expect.stringContaining('Do not replay') }]);
+  expect(JSON.stringify(messages)).toBe(original);
+});

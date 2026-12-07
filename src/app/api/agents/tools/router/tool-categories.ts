@@ -1,4 +1,5 @@
 export type ToolCategory =
+  | 'hr'
   | 'media'
   | 'messaging'
   | 'crm'
@@ -14,6 +15,10 @@ export type ToolCategory =
 // model can filter/narrow (e.g. "show me all media tools"). Unknown names
 // fall back to "other".
 export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
+  hr_employees: 'hr',
+  hr_contracts: 'hr',
+  hr_attendance: 'hr',
+  hr_corrections: 'hr',
   // media
   generate_image: 'media',
   generate_video: 'media',
