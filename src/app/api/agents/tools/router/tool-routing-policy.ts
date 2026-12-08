@@ -22,7 +22,7 @@ export function injectThoughtProcess(tool: RoutedTool): RoutedTool {
 
 /** Direct, host-scoped capabilities. deliver_file is a separate on-demand facade. */
 export const DIRECT_CLOUD_FILE_TOOLS: ReadonlySet<string> = new Set([
-  'inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file',
+  'prepare_cloud_image', 'inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file',
 ]);
 
 /**

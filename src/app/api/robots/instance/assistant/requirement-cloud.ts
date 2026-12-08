@@ -47,7 +47,7 @@ export async function runCloudRequirementCycle(run: RequirementRun, objective: s
     name: tool.name, description: tool.description, parameters: tool.parameters,
     // Inspection does not edit the document, but dispatches a renderer and
     // persists a screenshot. An interrupted inspection is not a replayable read.
-    effect: tool.name === 'inspect_cloud_file' || tool.name === 'write_cloud_file' ? 'write' : 'read',
+    effect: tool.name === 'prepare_cloud_image' || tool.name === 'inspect_cloud_file' || tool.name === 'write_cloud_file' ? 'write' : 'read',
     ...(tool.name === 'write_cloud_file' ? { recoveryPolicy: (args: Record<string, unknown>) => {
       // A fresh create call gets a different journal identity and can duplicate a
       // document. Only version-fenced edits are eligible for agent inspection.

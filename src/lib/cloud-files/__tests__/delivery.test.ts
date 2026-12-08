@@ -6,6 +6,7 @@ import { routeTools } from '@/app/api/agents/tools/router/assistantProtocol';
 import { assertToolScreenAccess, ToolScreenAccessDenied } from '@/app/api/agents/tools/router/screen-access';
 import { createCloudFileStore } from '../store';
 import { publishCloudRevision } from '../git';
+import { prepareCloudImage } from '../cloud-image';
 import { inspectCloudRevision } from '../inspect';
 import type { CloudRevision } from '../types';
 
@@ -14,6 +15,7 @@ jest.mock('../store', () => ({
   ...jest.requireActual('../store'), createCloudFileStore: jest.fn(),
 }));
 jest.mock('../git', () => ({ ...jest.requireActual('../git'), publishCloudRevision: jest.fn() }));
+jest.mock('../cloud-image', () => ({ prepareCloudImage: jest.fn() }));
 jest.mock('../inspect', () => ({ inspectCloudRevision: jest.fn() }));
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: {} }));
 jest.mock('@/lib/services/embeddings-service', () => ({}));
@@ -44,6 +46,43 @@ beforeEach(() => {
 });
 const tool = () => deliverFileTool(scope.siteId, scope.userId, scope.instanceId);
 const create = () => ({ action: 'create', name: revision.name, mime: revision.mime, content: revision.content });
+
+it('clones exact historical bytes through delivery and targets only the copy for subsequent edits', async () => {
+  const content = '🎬'.repeat(6000) + '<button>Play</button>';
+  const source = { ...revision, version: 32, content, bytes: Buffer.byteLength(content),
+    sha256: createHash('sha256').update(content).digest('hex') };
+  const copy = { ...source, file_id: randomUUID(), name: 'edited.html', version: 1 };
+  jest.mocked(store.read).mockResolvedValue(source);
+  jest.mocked(store.write).mockResolvedValueOnce({ ...copy, state: 'created' });
+  const delivery = tool();
+  expect(delivery.parameters.properties.action).toMatchObject({ enum: expect.arrayContaining(['clone_version']) });
+  const result = await delivery.execute({ action: 'clone_version', file_id: source.file_id, version: 32, name: copy.name });
+  expect(store.read).toHaveBeenCalledWith({ ...scope, requirementId }, source.file_id, 32);
+  expect(store.write).toHaveBeenCalledWith({ ...scope, requirementId }, { action: 'create', operation_id: expect.any(String),
+    content, mime: source.mime, name: copy.name });
+  expect(result).toMatchObject({ ok: true, output: { saved: true, file_id: copy.file_id, version: 1, sha256: source.sha256 } });
+  expect(result).not.toHaveProperty('output.content');
+  if (!('output' in result)) throw new Error('Missing clone receipt');
+  const edit = { action: 'patch', file_id: result.output.file_id, expected_version: result.output.version,
+    changes: [{ old_text: '>Play<', new_text: '>Reproducir<' }] };
+  await delivery.execute(edit);
+  expect(store.write).toHaveBeenLastCalledWith({ ...scope, requirementId }, { ...edit, operation_id: expect.any(String) });
+});
+
+it('never creates a clone for missing, incorrect or out-of-scope source revisions', async () => {
+  const args = { action: 'clone_version', file_id: revision.file_id, version: 32, name: 'copy.html' };
+  jest.mocked(store.read).mockResolvedValueOnce(null).mockResolvedValueOnce(revision)
+    .mockResolvedValueOnce({ ...revision, version: 32, requirement_id: randomUUID() });
+  for (const code of ['not_found', 'unavailable', 'forbidden']) {
+    expect(await tool().execute(args)).toMatchObject({ ok: false, error: { code } });
+  }
+  for (const invalid of [{ version: undefined }, { content: 'override' }, { name: '../copy.html' }]) {
+    expect(await tool().execute({ ...args, ...invalid })).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+  }
+  expect(store.read).toHaveBeenCalledTimes(3);
+  expect(store.write).not.toHaveBeenCalled();
+  expect(publishCloudRevision).not.toHaveBeenCalled();
+});
 
 it('allows read pagination across the full document size in the routed schema', () => {
   expect(tool().parameters.properties.offset).toMatchObject({ maximum: 262144 });
@@ -143,4 +182,16 @@ it('keeps canonical version-fenced edits and conflict receipts', async () => {
   expect(await tool().execute({ action: 'replace', file_id: revision.file_id, expected_version: 1, content: 'New version' }))
     .toMatchObject({ ok: false, error: { code: 'conflict' } });
   expect(publishCloudRevision).not.toHaveBeenCalled();
+});
+
+it('uses the host binding and scoped access check before image preparation', async () => {
+  const args = { action: 'prepare_image', source_url: 'https://images.example.test/mail.svg' };
+  jest.mocked(prepareCloudImage).mockResolvedValue({ error: 'image_unverified' });
+  await expect(tool().execute(args)).resolves.toMatchObject({ ok: false, error: { code: 'image_unverified' } });
+  expect(store.list).toHaveBeenCalledWith({ ...scope, requirementId }, { limit: 1, requirement_id: requirementId });
+  expect(prepareCloudImage).toHaveBeenCalledWith(args.source_url, scope.siteId);
+  jest.mocked(prepareCloudImage).mockClear();
+  jest.mocked(assertToolScreenAccess).mockRejectedValueOnce(new ToolScreenAccessDenied());
+  await expect(tool().execute(args)).resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } });
+  expect(prepareCloudImage).not.toHaveBeenCalled();
 });

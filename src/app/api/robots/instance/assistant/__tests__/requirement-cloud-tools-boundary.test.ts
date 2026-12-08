@@ -3,7 +3,7 @@ import { guardRequirementAssistantTools, type RequirementAssistantHost } from '.
 const workspace = ['read_files', 'list_files', 'search', 'apply_patch', 'exec', 'process_status', 'process_stop',
   'source_archive', 'deployment_create', 'deployment_environment_sync', 'deployment_status', 'tracking_install',
   'platform_key_provision', 'sandbox_exec', 'sandbox_get_or_create', 'sandbox_stop', 'activate_coding_agents', 'update_repo'];
-const cloud = ['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file'];
+const cloud = ['inspect_cloud_file', 'list_cloud_files', 'prepare_cloud_image', 'read_cloud_file', 'write_cloud_file'];
 
 function fixture(environment: 'cloud' | 'workspace') {
   const host = { environment, assertActive: jest.fn(async () => {}), tools: [], refreshContext: async () => '',

@@ -56,7 +56,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
   const scope = { siteId: randomUUID(), instanceId: randomUUID(), userId: randomUUID() };
   const requirementId = environment ? randomUUID() : undefined;
   const workspace = ['read_files', 'exec', 'sandbox_run_command', 'deployment_create'].map(descriptor);
-  const cloud = ['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file'].map(descriptor);
+  const cloud = ['inspect_cloud_file', 'list_cloud_files', 'prepare_cloud_image', 'read_cloud_file', 'write_cloud_file'].map(descriptor);
   const createAssistantWorkspaceTools = jest.fn(() => workspace);
   const createCloudFileTools = jest.fn((_scope: unknown, _assertActive: () => Promise<void>) => cloud);
   const resolveAssistantFileEnvironment = jest.fn(async () => ({ environment, requirementId }));

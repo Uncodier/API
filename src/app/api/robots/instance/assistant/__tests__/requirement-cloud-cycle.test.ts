@@ -191,7 +191,7 @@ test('canonical cloud adapters expose action-specific recovery policy, never rec
   jest.mocked(createCloudFileTools).mockImplementation(realTools.createCloudFileTools);
   await f.cycle();
   const tools = jest.mocked(runRequirementAssistantSlice).mock.calls[0][0].tools;
-  expect(tools.map(tool => tool.name).sort()).toEqual(['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file']);
+  expect(tools.map(tool => tool.name).sort()).toEqual(['inspect_cloud_file', 'list_cloud_files', 'prepare_cloud_image', 'read_cloud_file', 'write_cloud_file']);
   for (const tool of tools) expect(tool).not.toHaveProperty('reconcile');
   expect(tools.find(tool => tool.name === 'inspect_cloud_file')).toMatchObject({ effect: 'write' });
   const policy = tools.find(tool => tool.name === 'write_cloud_file')!.recoveryPolicy;
@@ -305,7 +305,7 @@ test('direct cloud catalog descriptors dispatch through the canonical boundary e
       execute: (value: any) => adapter.executeHarnessTool(tool.name, value) }));
     const routed = routeTools([...wrappers, { name: 'offline_unrelated', description: '', parameters: {}, execute: async () => ({}) }],
       { siteId: f.run.siteId, userId: f.run.userId });
-    const cloudNames = ['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file'];
+    const cloudNames = ['inspect_cloud_file', 'list_cloud_files', 'prepare_cloud_image', 'read_cloud_file', 'write_cloud_file'];
     for (const name of cloudNames) expect(routed.filter(tool => tool.name === name)).toHaveLength(1);
     const router = routed.find(tool => tool.name === 'tools')!;
     const listing = await router.execute({ action: 'list' });

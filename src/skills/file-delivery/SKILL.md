@@ -21,6 +21,14 @@ Deliver a real downloadable, versioned document and its Git persistence receipt 
 7. Report the actual receipt: `saved`, `file_id`, `version`, `download_url`, `archive_url`, `git_status`, and `git_commit_sha` when present. `saved=true` means the document is stored; only `git_status="committed"` confirms Git persistence. Pending/failed/conflict is not a successful push. Keep the saved download available and explain the Git blocker without repeatedly recreating the file.
 8. Do not claim a public preview or application deployment. Download and ZIP URLs are authenticated. An HTML file is a downloadable presentation, not a hosted website. For changes to an application branch, use the existing requirement command path instead of this capability.
 
+## Edit a copy of a historical version
+
+Call `deliver_file` (or `write_cloud_file` when directly available) with `action="clone_version"`, source `file_id`, exact `version` and a new basename in `name`. Do not read all pages, reconstruct the source or deliver an applicator. Use the returned **new** `file_id` and its `version` as `expected_version` for the patch. A clone alone does not complete the requested edits. If the clone response is interrupted, list/read to reconcile before creating another copy.
+
+## External illustrations in Robots
+
+For licensed public illustrations, use `prepare_cloud_image` or `deliver_file` with `action="prepare_image"` and the actual image `source_url`, not its attribution page. Use only the returned `image_url` in `<img>`; preserve required attribution. Do not infer identity, rights, or successful rendering from a filename or a CDN receipt. If unavailable, use original inline artwork and identify the substitution. Never send customer files, tokens, query strings or private content. The offline inspector cannot load even approved CDN images: distinguish that expected block from an actual Robots preview failure.
+
 ## Inspect HTML before handing it over
 
 Save the finished HTML first. Take `file_id` **and `version`** from the successful write receipt. Call `inspect_cloud_file` directly if exposed; otherwise call `deliver_file` with `action="inspect"`, those two fields and `viewport="desktop"`. Use `viewport="mobile"` as a second check when responsive layout matters. Do not pass the download URL, raw HTML, identity, or credentials.

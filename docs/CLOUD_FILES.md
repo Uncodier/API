@@ -26,11 +26,17 @@ bindings or an exhausted lookup bound fail closed rather than choosing arbitrari
 
 ## Tools and persistence
 
+To branch from an immutable revision, call `write_cloud_file` (or `deliver_file`)
+with `action: "clone_version"`, source `file_id`, exact `version` and destination
+`name`. The server creates a new document from the original bytes and MIME type in
+the same scope. Patch the returned `file_id` with its `version` as `expected_version`;
+no paginated reconstruction, schema migration or change to the source is needed.
+
 | Tool | Contract |
 | --- | --- |
 | `list_cloud_files` | Optional `requirement_id`, `query`, `offset`, `limit`. Query searches authorized names/content. Bound requirements default to their own ID and cannot override it. Metadata-only results and pagination. |
 | `read_cloud_file` | `file_id`, optional immutable `version`, `offset`, `max_chars`. Bounded content pages plus exact full-file hash/bytes and cursor. |
-| `write_cloud_file` | `action=create/replace/patch`. Create uses name/content/MIME. Edits require ID and `expected_version`; patch uses exact bounded `old_text`/`new_text` changes. |
+| `write_cloud_file` | `action=create/clone_version/replace/patch`. Clone uses source ID/version and destination name. Create uses name/content/MIME. Edits require ID and `expected_version`; patch uses exact bounded `old_text`/`new_text` changes. |
 | `inspect_cloud_file` | Required `file_id` and immutable `version`, optional `viewport` (`desktop` by default or `mobile`). Inspect the initial load of self-contained `text/html`. Also available via `deliver_file` with `action="inspect"`. |
 
 ### Private HTML inspection
@@ -163,3 +169,11 @@ The cloud suite executes actual tools/store/SQL and provider-boundary tests offl
 PGlite tests do not prove multi-connection production load. The contracts command
 still exits 2 for **live verification required**, not missing implementation; it
 does not claim deployed storage/Git/UI/cost verification.
+
+## Optional signed image delivery for Robots
+
+Enable in a dedicated Cloudinary environment with **Fetched URL restricted**, strict transformations, unsigned uploads disabled, and provider usage alerts/limits. Keep the allowed fetch domains aligned with the public static directories approved for licensing and attribution. Never approve private hosts, open redirectors or user-controlled fetch endpoints. A signed delivery URL is public and reusable, not private access control.
+
+Set `ARCHIVE_CLOUDINARY_CLOUD_NAME` and server-only `ARCHIVE_CLOUDINARY_API_SECRET` on the API, and `NEXT_PUBLIC_ARCHIVE_CLOUDINARY_CLOUD_NAME` to the same cloud name at frontend build time. `ARCHIVE_IMAGE_SOURCE_PREFIXES` is a comma-separated list of HTTPS directory prefixes with trailing slashes (for example `https://stories.freepiklabs.com/storage/` if approved). No default hosts. The existing Upstash REST limiter must be available (60 preparations per site per hour). Disable by removing configuration. Previously signed public URLs are not revoked by disabling the tool.
+
+Ask `prepare_cloud_image` (or `deliver_file` action `prepare_image`) for the real public asset URL. It signs a fixed, bounded WebP transformation and probes its CDN response before returning the URL. Missing credentials, denied sources, quota failures and invalid image responses do not yield usable receipts. This checks response headers and the WebP prefix, not artwork identity or a complete decode. Only the viewer's `img-src` accepts that account's image fetch path; the offline screenshot worker has no network. Existing HTML is immutable: patch the exact version with the prepared URLs. Before rollout, open the new version in a cloud preview and check that every image decodes, unsigned fetches are denied and unrelated origins stay blocked.

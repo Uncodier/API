@@ -29,6 +29,7 @@ const screenUrl = moduleUrl(`
 `);
 const gitUrl = moduleUrl('export class CloudGitError extends Error {} export async function publishCloudRevision() { throw new Error("Unexpected network provider"); }');
 const toolSource = source('../tools.ts');
+const archiveUrl = moduleUrl(source('../archive.ts').replace("'jszip'", JSON.stringify(import.meta.resolve('jszip'))));
 // Fail if the production dependency graph tries to introduce workspace effects.
 assert.doesNotMatch(toolSource, /(?:from\s*|import\s*\()["'][^"']*(?:sandbox|workspace|child_process)/);
 const toolsUrl = moduleUrl(toolSource
@@ -37,6 +38,7 @@ const toolsUrl = moduleUrl(toolSource
   .replaceAll("'@/app/api/agents/tools/router/screen-access'", JSON.stringify(screenUrl))
   .replaceAll("'./types'", JSON.stringify(typesUrl))
   .replaceAll("'./store'", JSON.stringify(storeUrl))
+  .replaceAll("'./archive'", JSON.stringify(archiveUrl))
   .replaceAll("'./git'", JSON.stringify(gitUrl)));
 const { createCloudFileTools } = await import(toolsUrl);
 const { createCloudFileStore } = await import(storeUrl);
@@ -176,6 +178,25 @@ test('connected cloud tools roundtrip: actual store and unmodified PostgreSQL mi
       assert.deepEqual(pending.files.map(file => file.version), [1, 2, 3]);
     });
 
+    await t.test('clone_version forks historical bytes, replays once and accepts edits independent of the source', async () => {
+      const original = (await read(fileId, 1)).output;
+      const operation = randomUUID();
+      const tools = toolsFor(scope, { operationId: () => operation });
+      const args = { action: 'clone_version', file_id: fileId, version: 1, name: 'fork.md' };
+      const clone = await call('write_cloud_file', args, tools);
+      assert.equal(clone.ok, true); assert.notEqual(clone.output.file_id, fileId);
+      assert.equal(clone.output.version, 1); assert.equal(clone.output.sha256, original.sha256);
+      assert.deepEqual(await call('write_cloud_file', args, tools), clone);
+      const copyId = clone.output.file_id;
+      assert.equal((await read(copyId)).output.content, original.content);
+      const patch = await call('write_cloud_file', { action: 'patch', file_id: copyId, expected_version: 1,
+        changes: [{ old_text: 'Research', new_text: 'Updated' }] });
+      assert.equal(patch.output.version, 2);
+      assert.equal((await read(copyId)).output.content, original.content.replace('Research', 'Updated'));
+      assert.deepEqual((await read(fileId, 1)).output, original);
+      assert.equal((await read(fileId)).output.content, 'Greetings world');
+    });
+
     await t.test('authorization: screen/actor/owner denial is inert; SQL independently enforces access and scope', async () => {
       let before = calls.length;
       screen.deny(true);
@@ -201,7 +222,7 @@ test('connected cloud tools roundtrip: actual store and unmodified PostgreSQL mi
       assert.equal(deniedWrite.error.code, 'forbidden'); assert.equal(publications.length, published);
       await db.exec('RESET ROLE');
       const count = await db.query('SELECT count(*)::int total FROM cloud_file_revisions');
-      assert.equal(count.rows[0].total, 4);
+      assert.equal(count.rows[0].total, 6);
       assert.ok(screen.checks.length > 0);
       assert.ok(screen.checks.every(check => ['inspect_cloud_file', 'list_cloud_files', 'read_cloud_file', 'write_cloud_file'].includes(check.name)));
     });
