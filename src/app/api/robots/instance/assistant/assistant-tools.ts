@@ -21,6 +21,7 @@ import { tasksTool } from '@/app/api/agents/tools/tasks/assistantProtocol';
 import { requirementsTool } from '@/app/api/agents/tools/requirements/assistantProtocol';
 import type { RequirementCommandSource } from '@/lib/services/requirement-command';
 import { assertStandaloneCommandPlan } from './command-plan-guard';
+import type { AssistantContext } from './types';
 import { leadsTool } from '@/app/api/agents/tools/leads/assistantProtocol';
 import { leadBulkOperationsTool } from '@/app/api/agents/tools/leads_bulk_operations/assistantProtocol';
 import { createHrTools, hrAdminAssistantEnabled } from '@/lib/hr/tools';
@@ -100,6 +101,9 @@ import { readDocumentTool } from '@/app/api/agents/tools/read_document/assistant
 import type { UiMediaOutputType } from './ui-media-contract';
 import { deliverFileTool } from './deliver-file-tool';
 
+// Host-owned names may not be introduced by a custom tool, including schema-only catalogs.
+const isPlanControlName = (name: unknown) => name === 'start_plan' || name === 'pause_plan' || name === 'cancel_plan';
+
 /**
  * Helper to get all assistant tools including custom ones
  */
@@ -116,6 +120,7 @@ export const getAssistantToolDefinitions = (
   executionContext?: ToolExecutionContext,
   commandSource?: RequirementCommandSource,
   connectorContext?: ConnectorContextResolver,
+  definitionOnly = false,
 ) => {
   const allowedMediaTool = uiMediaOutputType === 'image'
     ? 'generate_image'
@@ -125,10 +130,8 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = uiMediaOutputType
-    ? customTools.filter((customTool) =>
-        !mediaToolNames.has(customTool?.name) || customTool.name === allowedMediaTool)
-    : customTools;
+  const filteredCustomTools = customTools.filter(tool => !isPlanControlName(tool?.name) && !(definitionOnly && tool?.name === 'instance_plan') &&
+    (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
     generateImageTool(siteId, instanceId),
     generateVideoTool(siteId, instanceId),
@@ -188,7 +191,7 @@ export const getAssistantToolDefinitions = (
     campaignsTool(siteId, userId),
     assetsTool(siteId, userId),
     categoriesTool(siteId, userId),
-    instancePlanTool(siteId, instanceId, userId, requirementId),
+    instancePlanTool(siteId, instanceId, userId, requirementId, definitionOnly),
     recordCategoryTool(siteId),
     recordTool(siteId),
     workflowsTool(siteId, userId),
@@ -298,11 +301,15 @@ export const getAssistantTools = (
 ) => {
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, customTools,
     agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext);
-  return refreshHarnessToolManifest(routeTools(
-    decorateHostTools ? decorateHostTools(definitions) : definitions,
-    { siteId, userId },
-  ));
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools);
 };
+
+// A decorator cannot introduce a privileged name into the closure captured by routeTools.
+function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
+  decorate?: (tools: RoutedTool[]) => RoutedTool[], planControls: RoutedTool[] = []) {
+  const decorated = decorate ? decorate(definitions) : definitions;
+  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name)), ...planControls], scope));
+}
 
 /**
  * Builds a lazy connector gateway before host decorators. Key presence never
@@ -329,6 +336,7 @@ export async function getInstanceAssistantTools(
   catalogUserSession?: true,
   beforePrivateRead?: () => Promise<void>,
   freshHrUserSession?: true,
+  directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void } },
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -350,19 +358,18 @@ export async function getInstanceAssistantTools(
       ? createHrTools(interactiveAction) : []),
   ];
 
-  return getAssistantTools(
-    siteId,
-    userId,
-    instanceId,
-    instanceTools,
-    agentType,
-    userPhone,
-    requirementId,
-    uiMediaOutputType,
-    approvedImport,
-    executionContext,
-    commandSource,
-    decorateHostTools,
-    connectorContext,
-  );
+  const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
+    agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext,
+    directAsk !== undefined);
+  const planControl = directAsk?.planControl;
+  const bound = planControl && connectorHost === 'assistant' && !decorateHostTools && connectorIdHint === undefined &&
+    agentType === undefined && userPhone === undefined && requirementId === undefined && uiMediaOutputType === undefined &&
+    !approvedImport && commandSource && commandSource.siteId === siteId && commandSource.userId === userId && commandSource.instanceId === instanceId;
+  const native = bound ? await import('./plan-control-tools') : undefined;
+  const controls = native && planControl ? native.planControlTools(planControl.context, commandSource, planControl.onStartRequested) : [];
+  if (controls.length) {
+    const plan = definitions.find(tool => tool?.name === 'instance_plan');
+    if (plan) plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
+  }
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, controls);
 }

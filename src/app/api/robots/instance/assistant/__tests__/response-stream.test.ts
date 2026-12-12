@@ -36,6 +36,17 @@ describe('assistant lifecycle SSE', () => {
     expect(text).not.toContain('event: completed');
   });
 
+  it.each(['PLAN_START_NOT_CONFIRMED', 'PLAN_CONTINUATION_UNAVAILABLE', 'PLAN_OWNERSHIP_UNAVAILABLE'])(
+    'reports %s as a scoped paused turn, not a completed plan step', async code => {
+      const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
+        returnValue: Promise.resolve({ success: false, execution_status: 'paused', code, message: 'private detail' }) }, 'instance', 'log').text();
+      expect(text).toContain('event: paused');
+      const frames = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      expect(frames.at(-1)).toMatchObject({ type: 'paused', run_id: 'run', instance_id: 'instance', user_log_id: 'log',
+        execution_status: 'paused', success: false, error: { code, message: expect.any(String) } });
+      expect(text).not.toContain('private detail'); expect(text).not.toContain('event: completed');
+    });
+
   it('reports a definite private-context pause without exposing error details or suggesting a retry', async () => {
     const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
       returnValue: Promise.resolve({ success: false, execution_status: 'paused', code: 'ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE', message: 'private detail' }) }, 'instance', 'log').text();

@@ -8,6 +8,7 @@ import {
   normalizePlanStepContract,
 } from '@/lib/services/instance-plan-step-contract';
 import { assertRequirementPlanUpdateAllowed } from '../requirement-plan-lock';
+import { requireEditableDefinition, type PlanAuthoringPolicy } from '../definition-only';
 import { SkillsService } from '@/lib/services/skills-service';
 import { requirementStepExecutionBlock } from '@/lib/services/requirement-execution-visibility';
 import { z } from 'zod';
@@ -89,7 +90,7 @@ const UpdateInstancePlanSchema = z.object({
  */
 export async function updateInstancePlanCore(
   params: any,
-  options: { trustedRunner?: boolean } = {},
+  options: PlanAuthoringPolicy & { trustedRunner?: boolean; expectedUpdatedAt?: string } = {},
 ) {
   const validatedData = UpdateInstancePlanSchema.parse(params);
   const {
@@ -101,14 +102,21 @@ export async function updateInstancePlanCore(
   } = validatedData;
 
   // Verificar que el plan existe y pertenece al sitio
-  const { data: existingPlan, error: fetchError } = await supabaseAdmin
+  let lookup = supabaseAdmin
     .from('instance_plans')
-    .select('site_id, steps, status, instance_id, metadata, updated_at')
-    .eq('id', plan_id)
-    .single();
+    .select('site_id, user_id, steps, status, instance_id, metadata, updated_at')
+    .eq('id', plan_id);
+  if (options.definitionOnly) {
+    if (!instance_id || !options.actorId || requirement_id) throw new Error('A scoped standalone author is required.');
+    lookup = lookup.eq('site_id', site_id).eq('instance_id', instance_id).eq('user_id', options.actorId);
+  }
+  const { data: existingPlan, error: fetchError } = await lookup.single();
 
   if (fetchError || !existingPlan) {
     throw new Error('Plan not found');
+  }
+  if (options.trustedRunner && options.expectedUpdatedAt !== undefined && existingPlan.updated_at !== options.expectedUpdatedAt) {
+    throw new Error('Plan changed after the executor selected this step. No step was started.');
   }
 
   if (existingPlan.site_id !== site_id) {
@@ -116,6 +124,10 @@ export async function updateInstancePlanCore(
   }
   if (instance_id && instance_id !== existingPlan.instance_id) {
     throw new Error('Plan does not belong to the provided instance');
+  }
+  if (options.definitionOnly) {
+    if (existingPlan.user_id !== options.actorId) throw new Error('Plan not found');
+    requireEditableDefinition(existingPlan, updates);
   }
 
   if (Object.keys(updates).length === 0 && !updates.steps) {
@@ -146,6 +158,7 @@ export async function updateInstancePlanCore(
     requirement_id ||
     fallbackCtx.requirementId ||
     undefined;
+  if (options.definitionOnly && effectiveRequirementId) throw new Error('A managed plan cannot be edited by this conversation.');
   if (
     requirement_id &&
     fallbackCtx.requirementId &&
@@ -410,7 +423,7 @@ export async function updateInstancePlanCore(
 
     // Auto-reconcile plan status based on steps (only if not explicitly overridden by updates)
     if (
-      !updates.status &&
+      !options.definitionOnly && !updates.status &&
       existingPlan.status !== 'paused' &&
       (existingPlan.status !== 'cancelled' || summary.hasRunnable)
     ) {
@@ -440,13 +453,13 @@ export async function updateInstancePlanCore(
     if (reason) throw new Error(`Requirement execution is blocked: ${reason}`);
   }
 
-  const { data: updatedPlan, error } = await supabaseAdmin
+  let write = supabaseAdmin
     .from('instance_plans')
     .update(updateData)
     .eq('id', plan_id)
-    .eq('updated_at', existingPlan.updated_at)
-    .select()
-    .single();
+    .eq('updated_at', existingPlan.updated_at);
+  if (options.definitionOnly) write = write.eq('site_id',site_id).eq('instance_id',instance_id!).eq('user_id',options.actorId!).eq('status',existingPlan.status);
+  const { data: updatedPlan, error } = await write.select().single();
 
   if (error) {
     if (

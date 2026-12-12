@@ -7,7 +7,7 @@ import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaus
 import type { AssistantContext } from './types';
 import { SkillsService } from '@/lib/services/skills-service';
 import { requiredSkillsPrompt } from './skill-selection';
-import { buildStepExecutionPrompt } from './step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt } from './step-execution-prompt';
 import { createAssistantStepResult } from './step-result';
 import { attachAssistantStepResult } from './requirement-host';
 import { SandboxService } from '@/lib/services/sandbox-service';
@@ -34,30 +34,14 @@ export type PlanStepExecutionResult = {
   steps: any[];
   turns: number;
 } & (
+  | { executionStatus: 'checkpointed'; isDone: false }
   | { executionStatus: 'completed'; isDone: true }
   | { executionStatus: 'exhausted'; isDone: false; resumeFromStepId: string; creditExhausted?: boolean }
   | { executionStatus: 'needs_input' | 'failed'; isDone: false; resumeFromStepId: string }
   | { executionStatus: 'deferred'; isDone: false; ownership: Exclude<AssistantPlanOwnership, { state: 'standalone' }> }
 );
 
-const ROLE_TO_SKILL: Record<string, string> = {
-  'template_selection': 'makinari-obj-template-selection',
-  'frontend': 'makinari-rol-frontend',
-  'backend': 'makinari-rol-backend',
-  'devops': 'makinari-rol-devops',
-  'content': 'makinari-rol-content',
-  'orchestrator': 'makinari-rol-orchestrator',
-  'qa': 'makinari-rol-qa',
-  'investigate': 'makinari-fase-investigacion',
-  'plan': 'makinari-fase-planeacion',
-  'validate': 'makinari-fase-validacion',
-  'report': 'makinari-fase-reporteado',
-};
-
-/**
- * Fetch the active instance plan for the given instance and site.
- * Returns null if no active plan is found.
- */
+/** Select eligible work for the legacy harness; tool-started runs never use this fallback. */
 export async function getActiveInstancePlan(
   instanceId: string,
   siteId: string,
@@ -104,6 +88,23 @@ export async function getActiveInstancePlan(
   return null;
 }
 
+async function confirmedStart(instanceId: string, siteId: string, userId: string, planId: string, actionId: string) {
+  const { confirmedPlanControlStart } = await import('./plan-control-store');
+  return confirmedPlanControlStart({ instanceId, siteId, userId, actionId }, planId);
+}
+
+/** Read the exact actor-owned target; never substitute the newest plan. */
+export async function getContinuedPlanStep(instanceId: string, siteId: string, userId: string, planId: string, actionId: string) {
+  'use step';
+  if (!await confirmedStart(instanceId, siteId, userId, planId, actionId)) return null;
+  const { data, error } = await supabaseAdmin.from('instance_plans').select('*')
+    .eq('id', planId).eq('site_id', siteId).eq('instance_id', instanceId).eq('user_id', userId)
+    .in('status', ['active','in_progress']).maybeSingle();
+  if (error || !data || data.metadata?.workflow_run || data.metadata?.workflow_template || data.metadata?.requirement_id ||
+      !Array.isArray(data.steps) || !data.steps.some((s: any) => ['pending','in_progress'].includes(s?.status))) return null;
+  return data;
+}
+
 /** A durable, read-only boundary: unlike the initial context this sees work
  * created by tools during the current conversation. It does not claim cron work.
  */
@@ -127,9 +128,9 @@ export async function getAssistantPlanOwnershipStep(
 }
 
 // Require persistence acknowledgement before tools, resumption or success.
-async function persistPlanStepUpdate(params: any, phase: string): Promise<void> {
+async function persistPlanStepUpdate(params: any, phase: string, expectedUpdatedAt?: string): Promise<void> {
   const result: { success?: boolean; error?: unknown } | null | undefined =
-    await updateInstancePlanCore(params, { trustedRunner: true });
+    await updateInstancePlanCore(params, { trustedRunner: true, ...(expectedUpdatedAt && { expectedUpdatedAt }) });
   if (result?.success !== true) {
     throw new Error(`Failed to persist plan step ${phase}: ${String(result?.error || 'write was not acknowledged')}`);
   }
@@ -139,15 +140,26 @@ async function persistPlanStepUpdate(params: any, phase: string): Promise<void> 
 export async function executePlanStep(
   context: AssistantContext,
   plan: any,
-  step: any
+  step: any,
+  controlActionId?: string,
+  lockToken?: string,
 ): Promise<PlanStepExecutionResult> {
   'use step';
+  if (controlActionId) {
+    const { instance_id, site_id, user_id } = context.executionOptions;
+    if (context.recoveryScope?.userMessageLogId !== controlActionId || !await confirmedStart(instance_id, site_id, user_id, plan.id, controlActionId) ||
+        !lockToken || !await renewPlanLock(plan.id, lockToken)) {
+      return { executionStatus: 'deferred', ownership: { state: 'unavailable', reason: 'plan_control_unavailable' },
+        isDone: false, text: '', messages: [], usage: {}, steps: [], turns: 0 };
+    }
+    context = { ...context, executionMode: 'harness' };
+  }
   const executionRouting = await getPlanRouting(plan.id, context.executionOptions.site_id);
   return withAssistantRouting(context.executionOptions.site_id, executionRouting,
-    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step));
+    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, controlActionId));
 }
 
-async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any): Promise<PlanStepExecutionResult> {
+async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, controlActionId?: string): Promise<PlanStepExecutionResult> {
   console.log(`[PlanSteps] Executing step ${step.order}: ${step.title}`);
   // Workflow inputs are snapshots. Never reuse their checkpoint after another
   // execution has consumed it or changed the step's lifecycle/definition.
@@ -158,7 +170,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     .eq('instance_id', context.executionOptions.instance_id)
     .eq('site_id', context.executionOptions.site_id)
     .maybeSingle();
-  if (readError || !currentPlan) {
+  if (readError || !currentPlan || (controlActionId && !currentPlan.updated_at)) {
     throw new Error(`Failed to load authoritative plan ${plan.id}: ${readError?.message || 'plan not found for this instance and site'}`);
   }
   const currentStep = Array.isArray(currentPlan.steps)
@@ -215,14 +227,15 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
         // Consume the checkpoint before any effects. If the process dies or a
         // write fails after a tool ran, a new run must not reuse stale history.
         result: { ...step.result, assistant_execution: { version: 1, state: 'running',
+          ...(controlActionId && { plan_control_action_id: controlActionId }),
           ...(explicitResult ? { resultContractVersion: 2 } : {}) } },
         ...(step.started_at ? {} : { started_at: cycleBaselineAt }),
       }]
-    }, 'start checkpoint');
+    }, 'start checkpoint', controlActionId ? currentPlan.updated_at : undefined);
 
   // 2. Load skill content for this step (if declared)
   let skill: { name: string; content: string } | undefined;
-  const skillName = step.skill || (step.role && ROLE_TO_SKILL[step.role]);
+  const skillName = assignedPlanSkill(step);
   if (skillName) {
     const matched = await SkillsService.getSkillBySlugForSite(context.executionOptions.site_id, skillName);
     if (matched) {
@@ -258,7 +271,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     ...context,
     // A plan is a new, unattended actor even when its parent is a verified Ask turn.
     // Rebuild routed tools for that host; never reuse an interactive capability or selection.
-    callerSource: 'background', catalogUserSession: undefined, leadBulkUserSession: undefined,
+    callerSource: 'background', catalogUserSession: undefined, leadBulkUserSession: undefined, planControlSession: undefined,
     connectorIdHint: undefined, connectorAgentId: undefined, approvedImport: undefined,
     systemPrompt: stepSystemPrompt + (resultCapture ? '\nSTEP TERMINAL PROTOCOL: use plan_result with completed/failed and summary, or needs_input and question. Plain text, a plan proposal or a question is not completion. Ask for missing essential input using needs_input; do not complete unfinished work.' : ''),
     customTools: resultCapture ? [...context.customTools.filter(tool => tool?.name !== 'plan_result'), resultCapture.tool] : context.customTools,
@@ -302,10 +315,8 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     }
   ];
 
-  // 3. Execute the assistant for this step
-  // We need a loop to handle potential tool calls within a single plan step
-  // similar to the main workflow loop
-  
+  // Each native-plan invocation owns at most one model turn. The workflow can
+  // continue from a committed, acknowledged checkpoint in another durable step.
   let stepResult;
   let currentMessages = resuming ? [...checkpoint.messages] : [...messages];
   if (resuming && checkpoint.awaitingInput === true) {
@@ -313,7 +324,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
   let isStepDone = false;
   let turns = 0;
-  const MAX_STEP_TURNS = 10; // Avoid infinite loops within a step
+  const MAX_STEP_TURNS = controlActionId ? 1 : 10;
 
   try {
     while (!isStepDone && turns < MAX_STEP_TURNS) {
@@ -379,7 +390,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
   if (!isStepDone) {
     const question = reported?.status === 'needs_input' ? reported.question : undefined;
-    const reason = question || `Turn limit reached (${MAX_STEP_TURNS}); this step is incomplete and can be resumed from its saved history.`;
+    const reason = question || (controlActionId ? 'Partial progress saved at a turn boundary.' : `Turn limit reached (${MAX_STEP_TURNS}); this step is incomplete and can be resumed from its saved history.`);
     await persistPlanStepUpdate({
       plan_id: plan.id,
       instance_id: context.executionOptions.instance_id,
@@ -404,6 +415,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
         },
       }],
     }, 'exhaustion checkpoint');
+    if (controlActionId && !question) return { ...stepResult, executionStatus: 'checkpointed', isDone: false, turns };
     return { ...stepResult, ...(question ? { text: question } : {}), isDone: false,
       executionStatus: question ? 'needs_input' : 'exhausted', turns, resumeFromStepId: step.id };
   }
@@ -431,6 +443,13 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
 // default three retries would replay the entire batch, including prior effects.
 // Exhaustion returns a checkpoint instead; ambiguous failures need reconciliation.
 executePlanStep.maxRetries = 0;
+
+async function renewPlanLock(planId: string, token: string) {
+  try {
+    const result = await getRedisClient().eval("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('EXPIRE',KEYS[1],900) end return 0", 1, `workflow_lock:plan:${planId}`, token);
+    return Number(result) === 1;
+  } catch { return false; }
+}
 
 export async function acquirePlanExecutionLockStep(
   planId: string,

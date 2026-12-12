@@ -79,6 +79,8 @@ describe('assistant workflow build boundary', () => {
       'src/lib/services/ai/customer-routing.ts',
       'src/app/api/robots/instance/assistant/execution-routing.ts',
       'src/app/api/robots/instance/assistant/plan-ownership.ts',
+      'src/app/api/robots/instance/assistant/plan-control-store.ts',
+      'src/app/api/robots/instance/assistant/plan-control-tools.ts',
     ]) {
       expect(inputs).not.toContain(serverModule);
     }
@@ -88,6 +90,7 @@ describe('assistant workflow build boundary', () => {
       'prepareRecoveryStep', 'beginRecoveryStep', 'guardRecoveryStep', 'checkpointRecoveryStep', 'bindDirectPromptAgentStep',
       'processAssistantTurn', 'spawnSilentContinueStep',
       'getAssistantPlanOwnershipStep',
+      'getContinuedPlanStep', 'executePlanStep', 'acquirePlanExecutionLockStep',
     ]) {
       expect(code).toContain('//' + step + '");');
     }

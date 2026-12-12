@@ -1,5 +1,16 @@
 import { MOTION_DESIGN_INSTRUCTION } from './motion-design-instruction';
 
+const ROLE_TO_SKILL: Record<string, string> = {
+  template_selection: 'makinari-obj-template-selection', frontend: 'makinari-rol-frontend',
+  backend: 'makinari-rol-backend', devops: 'makinari-rol-devops', content: 'makinari-rol-content',
+  orchestrator: 'makinari-rol-orchestrator', qa: 'makinari-rol-qa', investigate: 'makinari-fase-investigacion',
+  plan: 'makinari-fase-planeacion', validate: 'makinari-fase-validacion', report: 'makinari-fase-reporteado',
+};
+
+export function assignedPlanSkill(step: { skill?: string; role?: string }): string | undefined {
+  return step.skill || (step.role && Object.hasOwn(ROLE_TO_SKILL, step.role) ? ROLE_TO_SKILL[step.role] : undefined);
+}
+
 export interface StepExecutionPromptParams {
   plan: { id?: string; title: string };
   step: {

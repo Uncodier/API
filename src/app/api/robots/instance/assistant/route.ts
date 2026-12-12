@@ -15,6 +15,7 @@ import { isNodeSpecificContext, NODE_CONTEXT_REQUIRES_NODE, NODE_CONTEXT_REQUIRE
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { assistantInstanceAccess } from '@/lib/security/assistant-instance-access';
 import { resolveAssistantRequestMode } from './execution-mode';
+import { isPlainPlanControlContext } from './plan-control-admission';
 
 // ------------------------------------------------------------------------------------
 // POST /api/robots/instance/assistant
@@ -163,6 +164,7 @@ export async function POST(request: NextRequest) {
     let created = false;
     let observeFirstSend = false;
     const connectorIdHint = parsedBody.connector_id_hint;
+    let planControlSession = false;
 
     if (!instanceId) {
       const { data: site, error } = await supabaseAdmin.from('sites').select('id,user_id').eq('id', siteId).single();
@@ -201,6 +203,11 @@ export async function POST(request: NextRequest) {
       siteId = instance.site_id;
       userId = principal.internal ? providedUserId || instance.user_id : principal.userId!;
       instanceStatus = instance.status || 'running';
+      // Admit a capability, never a target or execution inferred from the message.
+      planControlSession = Boolean(providedInstanceId && catalogUserSession && verifiedUserId && instance.user_id === verifiedUserId &&
+        (!system_prompt || system_prompt === 'answer') && !connectorIdHint && !customTools.length && !use_sdk_tools &&
+        !normalizedToolOverrides && !recordIds.length && !approvedImport && selectedSkills.skill_mode === 'auto' &&
+        !selectedSkills.skills.length && isPlainPlanControlContext(parsedBody.context));
       if (recordIds.length && instance.user_id !== principal.userId) {
         return NextResponse.json({ success: false, execution_started: false, error: {
           code: 'ASK_RECORDS_REQUIRE_OWNER', message: 'Use your own Ask conversation to reference private Records.',
@@ -221,7 +228,7 @@ export async function POST(request: NextRequest) {
     }
     if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
-      details: { ...leadBulkAdmission, ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
+      details: { ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
         status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
     const turn = { instance_id: instanceId, user_log_id: userAction.id };
     if (userAction.replay) {
@@ -250,6 +257,7 @@ export async function POST(request: NextRequest) {
       parsedBody.context,
       normalizedToolOverrides,
       { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting,
+        ...(planControlSession && { planControlSession: true }),
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);
@@ -277,6 +285,10 @@ export async function POST(request: NextRequest) {
         success: false,
         error: { code: 'REQUIREMENT_EXECUTION_BUSY', message: 'This instance is already executing the requirement. Wait for the current cycle to finish before sending another instruction.' },
       }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'plan_execution_busy') {
+      return NextResponse.json({ success: false, execution_started: false, error: { code: 'PLAN_EXECUTION_BUSY',
+        message: 'This plan still owns the current turn. No new instruction was submitted. Wait for the turn to finish.' } }, { status: 409 });
     }
     if (err instanceof AskSubmissionError) {
       return NextResponse.json({ success: false, error: { code: err.code, message: err.message } },

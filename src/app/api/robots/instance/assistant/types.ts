@@ -11,6 +11,7 @@ export interface AssistantContext {
   /** Server route admission or protected recovery snapshot only; absent denies connectors. */
   callerSource?: 'interactive' | 'background';
   /** From verified user-session admission, never model or request body. */
+  planControlSession?: true;
   leadBulkUserSession?: true;
   catalogUserSession?: true;
   connectorIdHint?: string;

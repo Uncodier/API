@@ -92,6 +92,37 @@ it('persists an explicit harness request without bypassing the existing workflow
   expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
 });
 
+it.each(['continúa', 'Pick up the accelerator research where we left off', 'What is left?', 'Do not start anything'])('admits tools, not a plan execution, regardless of the wording: %s', async message => {
+  (resolveToolRequestPrincipal as jest.Mock).mockResolvedValue({ internal:false, userId:USER, userSession:true });
+  const context = JSON.stringify({ mediaType: 'text', output_type: 'text', requirements: [], records: [],
+    recordContextOmittedIds: [], parameters: {}, selected_context: { leads: [], records: [] } });
+  const response = await POST(request({ ...payload, message, context, system_prompt:'answer', resumePlanId:LOG }));
+  expect(response.status).toBe(200);
+  const options = (start as jest.Mock).mock.lastCall![1][13];
+  expect(options).toMatchObject({ executionMode:'direct', planControlSession:true });
+  expect(options).not.toHaveProperty('resumePlanId');
+  expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).toMatchObject({execution_mode:'direct', plan_control_session:true});
+});
+
+it.each([{ execution_mode:'harness' }, { system_prompt:'generate image' }, { tools:[{name:'start_plan'}] }, { use_sdk_tools:true },
+  { context:JSON.stringify({ selected_context:{records:[LOG]} }) }, { context:'not-json' }, { tool_overrides:{} }, { connector_id_hint:LOG }])(
+  'does not grant plan controls from a client flag outside plain owner Ask: %j', async extra => {
+    (resolveToolRequestPrincipal as jest.Mock).mockResolvedValue({ internal:false, userId:USER, userSession:true });
+    const response = await POST(request({...payload, message:'continue', resumePlanId:LOG, planControlSession:true, plan_control_session:true, ...extra}));
+    expect(response.status).toBe(200);
+    expect((start as jest.Mock).mock.lastCall![1][13]).not.toHaveProperty('planControlSession');
+    expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).not.toHaveProperty('plan_control_session');
+    expect((start as jest.Mock).mock.lastCall![1][13]).not.toHaveProperty('resumePlanId');
+  });
+
+it.each([{internal:true,userId:USER}, {internal:false,userId:USER},
+  {internal:false,userSession:true as const,userId:LOG}])('never grants plan controls to services, keys or a non-owner: %j', async principal => {
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({ ...principal, siteId:SITE });
+  expect((await POST(request({ ...payload, planControlSession:true, plan_control_session:true }))).status).toBe(200);
+  expect((start as jest.Mock).mock.lastCall![1][13]).not.toHaveProperty('planControlSession');
+  expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).not.toHaveProperty('plan_control_session');
+});
+
 it('rejects unknown execution modes before admitting an action', async () => {
   const response = await POST(request({ ...payload, execution_mode: 'unrestricted' }));
   expect(response.status).toBe(400);
@@ -231,6 +262,14 @@ it('returns conflict without marking the original runner as failed when cron own
   expect(start).not.toHaveBeenCalled();
   expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
   expect(markRemoteInstanceError).not.toHaveBeenCalled();
+});
+
+it('does not displace or redispatch a plan whose original action still owns execution', async () => {
+  jest.mocked(insertUserActionLog).mockRejectedValueOnce(new Error('plan_execution_busy'));
+  const response = await POST(request(payload));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ execution_started:false, error:{ code:'PLAN_EXECUTION_BUSY' } });
+  expect(start).not.toHaveBeenCalled(); expect(markRemoteInstanceError).not.toHaveBeenCalled();
 });
 
 it('rejects an archived instance before persisting or starting a new turn', async () => {

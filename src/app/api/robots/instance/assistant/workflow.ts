@@ -4,7 +4,7 @@ import { sleep } from 'workflow';
 import { processAssistantTurn } from './assistant-turn';
 import { ASSISTANT_FAILURE_MESSAGE } from '@/lib/services/robot-instance/assistant-failure-policy';
 import { prepareAssistantContext, bindDirectPromptAgentStep } from './steps';
-import { getActiveInstancePlan, getAssistantPlanOwnershipStep, executePlanStep, acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from './plan-steps';
+import { getActiveInstancePlan, getContinuedPlanStep, getAssistantPlanOwnershipStep, executePlanStep, acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from './plan-steps';
 import { persistUserMessageStep, markAssistantFailedStep, completeUserMessageStep, pauseUserMessageStep, pauseAssistantForCreditsStep } from './persist-and-fail-steps';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import {
@@ -33,7 +33,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-   options?: { connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+   options?: { planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -152,6 +152,14 @@ Connected accounts in private Ask:
   } else if (context.connectorIdHint) {
     context.systemPrompt += '\nPrivate connector access is not available for this turn. Do not substitute another account or report.';
   }
+  // Only this fresh route admission can hand off a plan. Never serialize this capability into a snapshot.
+  context.planControlSession = !isSilentContinue && !recovery.snapshot && !options?.resumeToken && options?.planControlSession === true &&
+    options.catalogUserSession === true && options.callerSource === 'interactive' && options.executionMode === 'direct' &&
+    options.userMessageLogId === userMessageLogId && !instanceNodeId && !agentType && !userPhone && !options.connectorIdHint &&
+    !options.approvedImport && !toolOverrides && !useSdkTools && !customTools.length && (!systemPrompt || systemPrompt === 'answer') &&
+    (expectedResultsAmount ?? 1) === 1 && options.selectedSkills?.skill_mode !== 'required' && !options.selectedSkills?.skills.length &&
+    context.hasLinkedRequirement === false && !context.executionOptions.requirement_id && context.instance?.user_id === userId ? true : undefined;
+  if (context.planControlSession) recoveryScope.generation = 0;
   context.recoveryScope = recoveryScope;
   context.executionMode = options?.executionMode;
   context.nodeContinuation = recovery.snapshot?.continuation;
@@ -162,6 +170,7 @@ Connected accounts in private Ask:
   }
 
   let isDone = false;
+  let requestedPlanId: string | undefined;
   let finalResult: any = {
     text: '',
     output: null,
@@ -237,11 +246,15 @@ Connected accounts in private Ask:
     
     // Update final result
     finalResult = stepResult;
+    if (context.planControlSession && typeof stepResult.requestedPlanId === 'string' && stepResult.requestedPlanId) {
+      requestedPlanId = stepResult.requestedPlanId;
+      break;
+    }
     if (stepResult.executionStatus === 'exhausted' && stepResult.resumable === false) break;
   }
 
   // Check for stall/exhaustion before plan execution
-  if (isIncompleteTurn(finalResult)) {
+  if (!requestedPlanId && isIncompleteTurn(finalResult)) {
     if (finalResult.resumable !== false) {
       const spawned = await spawnSilentContinueStep({
         instanceId,
@@ -277,8 +290,15 @@ Connected accounts in private Ask:
   // requests never fall through into an unrelated pending plan after replying.
   const inspectPlan = !instanceNodeId && !context.conversationRecoveryOnly && options?.executionMode !== 'direct';
   // If there is no lookup, go straight to the generation guard before completion.
-  if (inspectPlan && !await guardRecoveryStep(recoveryScope)) return blockedResult;
-  const activePlan = inspectPlan ? await getActiveInstancePlan(instanceId, siteId) : null;
+  if ((inspectPlan || requestedPlanId) && !await guardRecoveryStep(recoveryScope)) return blockedResult;
+  const activePlan = requestedPlanId ? await getContinuedPlanStep(instanceId, siteId, userId, requestedPlanId, userMessageLogId)
+    : inspectPlan ? await getActiveInstancePlan(instanceId, siteId) : null;
+  if (requestedPlanId && !activePlan) {
+    if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
+    await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+    return { ...blockedResult, execution_status: 'paused', code: 'PLAN_CONTINUATION_UNAVAILABLE',
+      message: 'Could not confirm the requested plan. No replacement plan was started.' };
+  }
   // The initial context predates tool-created requirements. Only inspect here
   // for ordinary conversation plans; node/recovery-only execution stays isolated.
   const ownership = activePlan && !context.conversationRecoveryOnly && !instanceNodeId
@@ -310,6 +330,8 @@ Connected accounts in private Ask:
           `[Workflow] Could not acquire execution lock for plan ${activePlan.id}: ${lock.state}`,
         );
         if (userMessageLogId) await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+        if (requestedPlanId) return { ...blockedResult, execution_status: 'paused', code: 'PLAN_START_NOT_CONFIRMED',
+          message: 'A start was requested, but no plan step was confirmed.' };
         return {
           instance_id: instanceId,
           status: context.instance.status,
@@ -327,10 +349,12 @@ Connected accounts in private Ask:
         const beforePlan = await stoppedAfter(beginRecoveryStep(recoveryScope, undefined, 'plan'));
         if (beforePlan) return beforePlan;
         for (const step of stepsToExecute) {
-          console.log(`[Workflow] processing plan step: ${step.title}`);
-          
-          // Execute the step
-          const stepResult = await executePlanStep(context, activePlan, step);
+          const actionId = requestedPlanId ? userMessageLogId : undefined;
+          let stepResult = await executePlanStep(context, activePlan, step, actionId, lock.token);
+          for (let turn = 1; actionId && stepResult.executionStatus === 'checkpointed' && turn < 10; turn++) {
+            stepResult = await executePlanStep(context, activePlan, step, actionId, lock.token);
+          }
+          if (stepResult.executionStatus === 'checkpointed') stepResult = { ...stepResult, executionStatus: 'exhausted', resumeFromStepId: step.id };
           if (stepResult.executionStatus === 'deferred') {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             if (stepResult.ownership.state === 'unavailable') {

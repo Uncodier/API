@@ -1,6 +1,6 @@
 import { insertUserActionLog, markRemoteInstanceError, setUserMessageStatus, withRetries } from '../user-message-log';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { ASSISTANT_FAILURE_MESSAGE } from '@/lib/services/robot-instance/assistant-failure-policy';
 
 jest.mock('@/lib/database/supabase-client', () => ({
@@ -42,6 +42,15 @@ describe('insertUserActionLog', () => {
     expect(result).toEqual({ id: 'existing-1' });
     expect(lookup.insert).not.toHaveBeenCalled();
   });
+
+  it.each([true,false])('preserves the definite database refusal without replaying an insert (keyed=%s)', async keyed => {
+    const db = createChain({ data:null, error:{ code:'P0001',message:'plan_execution_busy' } });
+    jest.mocked(supabaseAdmin.from).mockReturnValue(db);
+    await expect(insertUserActionLog({ instanceId:randomUUID(), siteId:randomUUID(), userId:randomUUID(),
+      message:'New work', skipDuplicateCheck:true, ...(keyed && {actionId:randomUUID()}) })).rejects.toThrow(/^plan_execution_busy$/);
+    expect(db.insert).toHaveBeenCalledTimes(1); expect(db.update).not.toHaveBeenCalled();
+  });
+
 
   it('inserts a user_action log and throws when the insert fails', async () => {
     const lookup = createChain({ data: [], error: null });

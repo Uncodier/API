@@ -60,6 +60,7 @@ export async function insertUserActionLog(params: {
     .select('id')
     .single();
 
+  if (error?.code === 'P0001' && error.message === 'plan_execution_busy') throw new Error('plan_execution_busy');
   if (params.actionId && error) {
     // Keep SQLSTATE, not diagnostic row contents. The HTTP caller must verify
     // the exact scoped incumbent before acknowledging a uniqueness conflict.

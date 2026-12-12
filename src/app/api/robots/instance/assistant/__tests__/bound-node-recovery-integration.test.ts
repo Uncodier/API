@@ -14,6 +14,7 @@ jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmi
 jest.unstable_mockModule('../assistant-turn', () => ({ processAssistantTurn: model }));
 jest.unstable_mockModule('../steps', () => ({ prepareAssistantContext: prepare, bindDirectPromptAgentStep: async () => { throw new Error('Not an interactive turn'); } }));
 jest.unstable_mockModule('../plan-steps', () => ({
+  getContinuedPlanStep: async () => { throw new Error('A node cannot start a standalone plan'); },
   getAssistantPlanOwnershipStep: jest.fn(),
   getActiveInstancePlan: async () => null, executePlanStep: jest.fn(), acquirePlanExecutionLockStep: jest.fn(), releasePlanExecutionLockStep: jest.fn(),
 }));

@@ -2,7 +2,7 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
 import { canToolPrincipalAccessSite } from '@/lib/security/tool-request-principal';
 import { runAssistantWorkflow } from '@/app/api/robots/instance/assistant/workflow';
-import { insertUserActionLog, withRetries } from '@/app/api/robots/instance/assistant/user-message-log';
+import { insertUserActionLog } from '@/app/api/robots/instance/assistant/user-message-log';
 import { resolveAssistantRequestMode } from '@/app/api/robots/instance/assistant/execution-mode';
 
 export type PendingWorkStatus = 'pending' | 'claimed' | 'sent' | 'cancelled';
@@ -17,13 +17,15 @@ export interface PendingWorkRow {
   context?: unknown;
   system_prompt?: string | null;
   status: PendingWorkStatus;
+  claimed_at?: string | null;
+  actor_verified?: boolean;
 }
 
-export function isRunningUserAction(log: { log_type?: string; details?: { status?: string } | null }): boolean {
-  return log.log_type === 'user_action' && log.details?.status === 'running';
+export function isRunningUserAction(log: { log_type?: string; details?: { status?: string } | null; status?: string }): boolean {
+  return log.log_type === 'user_action' && (log.status ?? log.details?.status) === 'running';
 }
 
-export function isInstanceIdleFromLogs(logs: Array<{ log_type?: string; details?: { status?: string } | null }>): boolean {
+export function isInstanceIdleFromLogs(logs: Array<{ log_type?: string; details?: { status?: string } | null; status?: string }>): boolean {
   return !logs.some(isRunningUserAction);
 }
 
@@ -45,8 +47,8 @@ export function groupOldestPendingByInstance(rows: PendingWorkRow[]): PendingWor
 export async function loadPendingRows(): Promise<PendingWorkRow[]> {
   const { data, error } = await supabaseAdmin
     .from('instance_pending_work')
-    .select('id, instance_id, site_id, user_id, message, activity, context, system_prompt, status')
-    .in('status', ['pending', 'claimed'])
+    .select('id, instance_id, site_id, user_id, status')
+    .eq('actor_verified', true).eq('status', 'pending')
     .order('created_at', { ascending: true })
     .limit(200);
 
@@ -85,54 +87,41 @@ export async function loadReadyPendingRows(): Promise<PendingWorkRow[]> {
 export async function isInstanceIdle(instanceId: string): Promise<boolean> {
   const { data, error } = await supabaseAdmin
     .from('instance_logs')
-    .select('log_type, details')
+    .select('log_type,status:details->>status')
     .eq('instance_id', instanceId)
     .eq('log_type', 'user_action')
-    .order('created_at', { ascending: false })
-    .limit(20);
+    .eq('details->>status', 'running')
+    .limit(1);
 
-  if (error) {
-    throw new Error(`Failed to check instance idle state: ${error.message}`);
-  }
-  return isInstanceIdleFromLogs(data || []);
+  if (error || !Array.isArray(data)) throw new Error('Failed to check instance idle state');
+  return isInstanceIdleFromLogs(data);
 }
 
-export async function claimPendingWork(pendingId: string): Promise<PendingWorkRow | null> {
-  const claimedAt = new Date().toISOString();
-  const { data, error } = await supabaseAdmin
-    .from('instance_pending_work')
-    .update({ status: 'claimed', claimed_at: claimedAt })
-    .eq('id', pendingId)
-    .eq('status', 'pending')
-    .select('id, instance_id, site_id, user_id, message, activity, context, system_prompt, status')
-    .maybeSingle();
+const PENDING_FIELDS = 'id, instance_id, site_id, user_id, message, activity, context, system_prompt, status, actor_verified, claimed_at';
+type QueueScope = Pick<PendingWorkRow, 'id' | 'site_id' | 'instance_id' | 'user_id'>;
+type QueueDb = Pick<typeof supabaseAdmin, 'from'>;
 
-  if (error) {
-    throw new Error(`Failed to claim pending work: ${error.message}`);
-  }
-  return (data as PendingWorkRow) || null;
+/** Only the winner of this exact CAS owns dispatch. Browser callers use their own RLS client. */
+export async function claimPendingWork(row: QueueScope, db: QueueDb = supabaseAdmin): Promise<PendingWorkRow | null> {
+  if (!row.user_id) return null;
+  const { data, error } = await db.from('instance_pending_work').update({ status: 'claimed', claimed_at: new Date().toISOString() })
+    .eq('id', row.id).eq('instance_id', row.instance_id).eq('site_id', row.site_id).eq('user_id', row.user_id)
+    .eq('actor_verified', true).eq('status', 'pending').select(PENDING_FIELDS).maybeSingle();
+  if (error) throw new Error('Pending command claim could not be confirmed');
+  if (!data) return null;
+  if (data.id !== row.id || data.instance_id !== row.instance_id || data.site_id !== row.site_id || data.user_id !== row.user_id ||
+      data.actor_verified !== true || data.status !== 'claimed' || typeof data.claimed_at !== 'string') throw new Error('Pending command claim could not be confirmed');
+  return data as PendingWorkRow;
 }
 
-export async function markPendingWorkSent(pendingId: string): Promise<void> {
-  const { error } = await supabaseAdmin
-    .from('instance_pending_work')
-    .update({ status: 'sent', sent_at: new Date().toISOString() })
-    .eq('id', pendingId);
-
-  if (error) {
-    throw new Error(`Failed to mark pending work sent: ${error.message}`);
-  }
-}
-
-export async function revertPendingWork(pendingId: string): Promise<void> {
-  const { error } = await supabaseAdmin
-    .from('instance_pending_work')
-    .update({ status: 'pending', claimed_at: null })
-    .eq('id', pendingId);
-
-  if (error) {
-    throw new Error(`Failed to revert pending work: ${error.message}`);
-  }
+/** A concurrent owner/cancel cannot be overwritten by a late acknowledgement or release. */
+export async function finishPendingClaim(row: PendingWorkRow, status: 'pending' | 'sent', db: QueueDb = supabaseAdmin) {
+  if (!row.user_id || !row.claimed_at || row.status !== 'claimed') throw new Error('Missing pending work claim');
+  const patch = status === 'sent' ? { status, sent_at: new Date().toISOString() } : { status, claimed_at: null };
+  const { data, error } = await db.from('instance_pending_work').update(patch)
+    .eq('id', row.id).eq('instance_id', row.instance_id).eq('site_id', row.site_id).eq('user_id', row.user_id)
+    .eq('actor_verified', true).eq('status', 'claimed').eq('claimed_at', row.claimed_at).select('id,status').maybeSingle();
+  if (error || data?.id !== row.id || data.status !== status) throw new Error('Pending command state could not be confirmed');
 }
 
 export function stringifyPendingContext(context: unknown): string | undefined {
@@ -156,24 +145,24 @@ export function expectedResultsFromContext(context: unknown): number {
 
 export async function startPendingAssistant(row: PendingWorkRow): Promise<void> {
   // The dispatch argument and historical rows are not proof of actor admission.
-  const admission = await supabaseAdmin.from('instance_pending_work')
-    .select('user_id, actor_verified').eq('id', row.id)
-    .eq('site_id', row.site_id).eq('instance_id', row.instance_id).maybeSingle();
-  if (admission.error || !admission.data?.actor_verified || !admission.data.user_id
-    || admission.data.user_id !== row.user_id) {
+  if (!row.user_id || !row.claimed_at || row.status !== 'claimed') throw new Error('Pending work actor admission is unavailable');
+  const admission = await supabaseAdmin.from('instance_pending_work').select('id,user_id,actor_verified')
+    .eq('id', row.id).eq('site_id', row.site_id).eq('instance_id', row.instance_id).eq('user_id', row.user_id)
+    .eq('actor_verified', true).eq('status', 'claimed').eq('claimed_at', row.claimed_at).maybeSingle();
+  if (admission.error || admission.data?.id !== row.id || admission.data.actor_verified !== true || admission.data.user_id !== row.user_id) {
     throw new Error('Pending work actor admission is unavailable');
   }
   const { data: instance, error } = await supabaseAdmin
     .from('remote_instances')
-    .select('site_id, user_id, status')
+    .select('site_id, user_id, status, is_archived')
     .eq('id', row.instance_id)
     .single();
 
-  if (error || !instance) {
+  if (error || !instance || instance.is_archived === true) {
     throw new Error('Instance not found');
   }
 
-  const siteId = row.site_id || instance.site_id;
+  const siteId = row.site_id;
   if (siteId !== instance.site_id) throw new Error('Pending work instance scope mismatch');
   const userId = row.user_id;
   if (!userId || !await canToolPrincipalAccessSite({ internal: false, userId, siteId }, siteId)) {
@@ -181,11 +170,14 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
   }
   const activity = row.activity || 'ask';
   const contextString = stringifyPendingContext(row.context);
-  const executionMode = resolveAssistantRequestMode(undefined, row.system_prompt ?? undefined);
+  const executionMode = row.activity === 'plan' ? resolveAssistantRequestMode(undefined, row.system_prompt ?? undefined) : 'direct';
   const { admitAssistantRouting } = await import('@/app/api/robots/instance/assistant/execution-routing');
   const executionRouting = await admitAssistantRouting(siteId);
 
-  const userAction = await withRetries(() => insertUserActionLog({
+  // The pending row is the stable action key. An ambiguous insert/start is never replayed,
+  // even if a competing cron or a later submission managed to claim this row again.
+  const userAction = await insertUserActionLog({
+    actionId: row.id,
     instanceId: row.instance_id,
     siteId,
     userId,
@@ -199,7 +191,13 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
       prompt_source: 'pending_work',
       execution_mode: executionMode,
     },
-  }));
+  }).catch((error: unknown) => {
+    if (error instanceof Error && ['plan_execution_busy', 'requirement_execution_busy'].includes(error.message)) {
+      throw new PendingAdmissionBusy('Instance is busy');
+    }
+    throw error;
+  });
+  if (userAction.id !== row.id) throw new Error('Pending action reservation is unconfirmed');
 
   await start(runAssistantWorkflow, [
     row.instance_id,
@@ -219,73 +217,13 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
   ]);
 }
 
-export async function cancelCurrentAssistantRun(instanceId: string): Promise<{ cancelledLogId: string | null }> {
-  const { data: recentLogs, error } = await supabaseAdmin
-    .from('instance_logs')
-    .select('id, details')
-    .eq('instance_id', instanceId)
-    .eq('log_type', 'user_action')
-    .order('created_at', { ascending: false })
-    .limit(20);
-
-  if (error) {
-    throw new Error(`Failed to look up running workflow: ${error.message}`);
-  }
-
-  const running = (recentLogs || []).find((log) => log.details?.status === 'running');
-  if (!running) {
-    return { cancelledLogId: null };
-  }
-
-  const { error: updateError } = await supabaseAdmin
-    .from('instance_logs')
-    .update({
-      details: {
-        ...(running.details || {}),
-        status: 'cancelled',
-      },
-    })
-    .eq('id', running.id);
-
-  if (updateError) {
-    throw new Error(`Failed to cancel running workflow: ${updateError.message}`);
-  }
-
-  const details = (running.details || {}) as Record<string, unknown>;
-  const nodeId = typeof details.instance_node_id === 'string' ? details.instance_node_id : null;
-  if (nodeId) {
-    await supabaseAdmin.from('instance_nodes').update({ status: 'stopped' }).eq('id', nodeId);
-  } else {
-    await supabaseAdmin
-      .from('instance_nodes')
-      .update({ status: 'stopped' })
-      .eq('instance_id', instanceId)
-      .eq('status', 'running');
-  }
-
-  const { data: plans } = await supabaseAdmin
-    .from('instance_plans')
-    .select('id')
-    .eq('instance_id', instanceId)
-    .in('status', ['in_progress', 'pending']);
-
-  if (plans && plans.length > 0) {
-    await supabaseAdmin
-      .from('instance_plans')
-      .update({ status: 'paused', updated_at: new Date().toISOString() })
-      .in('id', plans.map((plan) => plan.id));
-  }
-
-  return { cancelledLogId: running.id };
-}
-
 export async function processPendingWorkTick(): Promise<Array<{ instance_id: string; status: string }>> {
   const oldestByInstance = await loadReadyPendingRows();
   const results: Array<{ instance_id: string; status: string }> = [];
 
   for (const row of oldestByInstance) {
     try {
-      const claimed = row.status === 'claimed' ? row : await claimPendingWork(row.id);
+      const claimed = row.status === 'claimed' ? row : await claimPendingWork(row);
       if (!claimed) {
         results.push({ instance_id: row.instance_id, status: 'claim_failed' });
         continue;
@@ -293,40 +231,24 @@ export async function processPendingWorkTick(): Promise<Array<{ instance_id: str
 
       try {
         await startPendingAssistant(claimed);
-        await markPendingWorkSent(claimed.id);
-        results.push({ instance_id: row.instance_id, status: row.status === 'claimed' ? 'retried' : 'sent' });
-      } catch (err: any) {
-        await revertPendingWork(claimed.id);
-        results.push({ instance_id: row.instance_id, status: `reverted: ${err.message}` });
+        await finishPendingClaim(claimed, 'sent');
+        results.push({ instance_id: row.instance_id, status: 'sent' });
+      } catch (error) {
+        // Only a definitive rejection before the action insert may release the claim.
+        const busy = isPendingAdmissionBusy(error);
+        if (busy) await finishPendingClaim(claimed, 'pending');
+        results.push({ instance_id: row.instance_id, status: busy ? 'busy' : 'unconfirmed' });
       }
-    } catch (err: any) {
-      results.push({ instance_id: row.instance_id, status: `error: ${err.message}` });
+    } catch {
+      results.push({ instance_id: row.instance_id, status: 'unconfirmed' });
     }
   }
 
   return results;
 }
 
-export async function sendPendingWorkNow(params: {
-  pendingId: string;
-  instanceId: string;
-}): Promise<{ cancelledLogId: string | null; pendingId: string }> {
-  const cancelled = await cancelCurrentAssistantRun(params.instanceId);
-  const claimed = await claimPendingWork(params.pendingId);
-  if (!claimed) {
-    throw new Error('Pending command could not be claimed');
-  }
-  if (claimed.instance_id !== params.instanceId) {
-    await revertPendingWork(claimed.id);
-    throw new Error('Pending command does not belong to this instance');
-  }
-
-  try {
-    await startPendingAssistant(claimed);
-    await markPendingWorkSent(claimed.id);
-    return { cancelledLogId: cancelled.cancelledLogId, pendingId: claimed.id };
-  } catch (err) {
-    await revertPendingWork(claimed.id);
-    throw err;
-  }
+export function isPendingAdmissionBusy(error: unknown) {
+  return error instanceof PendingAdmissionBusy;
 }
+
+class PendingAdmissionBusy extends Error {}

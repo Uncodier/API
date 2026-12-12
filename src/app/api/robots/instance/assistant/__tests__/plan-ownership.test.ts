@@ -1,6 +1,6 @@
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
-import { buildStepExecutionPrompt } from '../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt } from '../step-execution-prompt';
 import { createAssistantStepResult } from '../step-result';
 import { attachAssistantStepResult } from '../requirement-host';
 
@@ -121,7 +121,7 @@ describe('post-conversation plan ownership', () => {
       './plan-ownership': f.ownership,
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore: writes },
       './assistant-turn': { processAssistantTurn: effects },
-      './step-execution-prompt': { buildStepExecutionPrompt },
+      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
       './step-result': { createAssistantStepResult },
       './requirement-host': { attachAssistantStepResult },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },

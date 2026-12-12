@@ -78,6 +78,37 @@ describe('updateInstancePlanCore step contracts', () => {
     expect(builder.update).not.toHaveBeenCalled();
   });
 
+  describe('standalone Ask authoring is not an alternate execution path', () => {
+    const actor = '55555555-5555-4555-8555-555555555555';
+    const scope = { plan_id:PLAN_ID, site_id:SITE_ID, instance_id:INSTANCE_ID };
+    const policy = { definitionOnly:true, actorId:actor };
+    const draft = { ...existingPlan([{id:'s',title:'Draft the report',status:'pending'}]),
+      status:'pending', user_id:actor, metadata:{} };
+    beforeEach(() => resolveBacklogContextForInstance.mockResolvedValue({requirementId:null,inProgressItemId:null}));
+
+    it('edits a pending step without promoting the plan to in_progress', async () => {
+      single.mockResolvedValueOnce({data:draft}).mockResolvedValueOnce({data:{id:PLAN_ID}});
+      await updateInstancePlanCore({...scope, steps:[{id:'s',title:'Draft the research report'}]}, policy);
+      expect(builder.update.mock.calls[0][0]).not.toHaveProperty('status');
+      expect(builder.update.mock.calls[0][0].steps).toEqual([expect.objectContaining({id:'s',title:'Draft the research report',status:'pending'})]);
+      expect(builder.eq.mock.calls.filter(c => c[0] === 'user_id')).toEqual([['user_id',actor],['user_id',actor]]);
+    });
+
+    it.each([{ status:'cancelled' },{ progress_percentage:100 },{steps:[{id:'s',status:'completed'}]},
+      {steps:[{id:'s',result:{assistant_execution:{state:'exhausted'}}}]}])('rejects implicit lifecycle or checkpoint writes: %j', async patch => {
+      single.mockResolvedValueOnce({data:draft});
+      await expect(updateInstancePlanCore({...scope,...patch},policy)).rejects.toThrow();
+      expect(builder.update).not.toHaveBeenCalled();
+    });
+
+    it.each([{status:'cancelled'},{metadata:{workflow_run:true}},{user_id:REQUIREMENT_ID},
+      {steps:[{id:'s',status:'in_progress'}]}])('does not rewrite closed, managed, foreign or started work: %j', async patch => {
+      single.mockResolvedValueOnce({data:{...draft,...patch}});
+      await expect(updateInstancePlanCore({...scope,steps:[{id:'s',title:'Different objective'}]},policy)).rejects.toThrow();
+      expect(builder.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not allow direct plan updates to reactivate a technically held requirement', async () => {
     single.mockResolvedValueOnce({ data: { ...existingPlan(), status: 'blocked' }, error: null });
     (requirementStepExecutionBlock as jest.Mock).mockResolvedValue('0016.sql requires technical review');
@@ -128,6 +159,13 @@ describe('updateInstancePlanCore step contracts', () => {
     expect(builder.update).toHaveBeenCalledWith(expect.objectContaining({ steps: [expect.objectContaining({
       retry_count: 3, metadata: expect.objectContaining(metadata),
     })] }));
+  });
+
+  it('rejects a stale selection before writing the step claim, even if the plan is in progress again', async () => {
+    single.mockResolvedValueOnce({data:existingPlan(),error:null});
+    await expect(updateInstancePlanCore({plan_id:PLAN_ID,site_id:SITE_ID,steps:[{id:'s',status:'in_progress'}]},
+      { trustedRunner:true, expectedUpdatedAt:'2026-09-17T07:00:00.000Z' })).rejects.toThrow('Plan changed');
+    expect(builder.update).not.toHaveBeenCalled();
   });
 
   it('normalizes an appended implementation step before persistence', async () => {

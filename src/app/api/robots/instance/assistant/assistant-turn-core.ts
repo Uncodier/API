@@ -163,6 +163,12 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     await reauthorize();
     return privateAnswers!.loadOwnerAskRecords(ownerScope!, recordIds);
   };
+  let requestedPlanId: string | undefined;
+  // Queued/direct Ask can author a definition, but only a fresh plain interactive turn can control it.
+  const definitionOnlyAsk = context.executionMode === 'direct' && context.agentType === undefined && !context.instanceNodeId &&
+    !requirementHost && !context.executionOptions.plan_id && !context.executionOptions.step_id;
+  const planControl = interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
+    ? { context, onStartRequested: (planId: string) => { requestedPlanId = planId; } } : undefined;
   const availableTools = (prior || privateTurn) && !connectorReady ? [] : context.conversationRecoveryOnly
     ? getConversationRecoveryTools(context.recoveryScope!)
     : context.preResponseOnly
@@ -202,6 +208,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         connectorReady ? true : undefined,
         privateTurn ? reauthorize : undefined,
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
+        definitionOnlyAsk ? { planControl } : undefined,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)
@@ -334,6 +341,8 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     return processRoutedAssistantTurn(context,result.messages,onExecutorStart);
   }
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
-  return result;
+  // Only the host callback can signal a handoff; model fields and transcripts cannot.
+  const { requestedPlanId: _discard, ...reply } = { requestedPlanId: undefined, ...result };
+  return requestedPlanId ? { ...reply, requestedPlanId } : reply;
 }
 

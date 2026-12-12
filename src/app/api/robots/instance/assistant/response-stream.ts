@@ -69,7 +69,17 @@ export function assistantResponseStream(
               if (closed) return;
               if (result && typeof result === 'object' && (result as { success?: boolean }).success === false) {
                 const executionStatus = (result as { execution_status?: string }).execution_status;
-                if (executionStatus === 'needs_input' || executionStatus === 'failed') {
+                const planNotices = {
+                  PLAN_CONTINUATION_UNAVAILABLE: 'The requested plan is no longer available to continue. No replacement plan was started.',
+                  PLAN_START_NOT_CONFIRMED: 'A start was requested, but this turn could not acquire the executor. No plan step was confirmed.',
+                  PLAN_OWNERSHIP_UNAVAILABLE: 'This turn paused because the assistant could not verify who should execute the plan.',
+                };
+                const code = (result as { code?: unknown }).code;
+                if (executionStatus === 'paused' && typeof code === 'string' && Object.hasOwn(planNotices, code)) {
+                  event('paused', { execution_status: 'paused', user_log_id: userLogId, success: false,
+                    error: { code, message: planNotices[code as keyof typeof planNotices] } });
+                  finish();
+                } else if (executionStatus === 'needs_input' || executionStatus === 'failed') {
                   // The conversation was delivered even though the logical work
                   // is not successful. Preserve its actual question/conclusion;
                   // the nested execution status must not become a generic error.

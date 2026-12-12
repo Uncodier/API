@@ -17,6 +17,7 @@ jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/assistant-turn', () => ({ processAssistantTurn: model }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/steps', () => ({ prepareAssistantContext: prepare, bindDirectPromptAgentStep: jest.fn() }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/plan-steps', () => ({
+  getContinuedPlanStep: async () => { throw new Error('A channel turn cannot start a standalone plan'); },
   getAssistantPlanOwnershipStep: jest.fn(),
   getActiveInstancePlan: async () => null,
   executePlanStep: jest.fn(), acquirePlanExecutionLockStep: jest.fn(), releasePlanExecutionLockStep: jest.fn(),
