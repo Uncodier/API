@@ -3,6 +3,8 @@ import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { start } from 'workflow/api';
+import { resolveContinuePlan } from '../continue-plan';
+jest.mock('../continue-plan', () => ({ ...jest.requireActual('../continue-plan'), resolveContinuePlan: jest.fn() }));
 import { firstAskInstanceId } from '../ask-submission';
 import { resetRequirementOnUserAction } from '@/lib/services/requirement-cron-reset';
 import { runAssistantWorkflow } from '../workflow';
@@ -91,6 +93,26 @@ it('persists an explicit harness request without bypassing the existing workflow
   expect(insertUserActionLog).toHaveBeenCalledWith(expect.objectContaining({ details: expect.objectContaining({ execution_mode: 'harness' }) }));
   expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
 });
+
+it('routes the owner’s bare continue to the previously identified plan without private Ask privileges', async () => {
+  (resolveToolRequestPrincipal as jest.Mock).mockResolvedValue({ internal:false, userId:USER, userSession:true });
+  jest.mocked(resolveContinuePlan).mockResolvedValueOnce(LOG);
+  const response = await POST(request({ ...payload, message:'continúa', system_prompt:'answer' }));
+  expect(response.status).toBe(200);
+  expect(resolveContinuePlan).toHaveBeenCalledWith(expect.anything(), SITE, INSTANCE, USER);
+  expect((start as jest.Mock).mock.lastCall![1][13]).toMatchObject({executionMode:'harness', resumePlanId:LOG});
+  expect((start as jest.Mock).mock.lastCall![1][13]).not.toHaveProperty('catalogUserSession');
+  expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).toMatchObject({execution_mode:'harness',ask_connection_policy:false});
+});
+
+it.each([{ execution_mode:'direct' }, { system_prompt:'generate image' }, { message:'continue?' }, { connector_id_hint:LOG }])(
+  'does not promote other Ask intents or client-supplied resume IDs: %j', async extra => {
+    (resolveToolRequestPrincipal as jest.Mock).mockResolvedValue({ internal:false, userId:USER, userSession:true });
+    const response = await POST(request({...payload, message:'continue',resumePlanId:LOG,...extra}));
+    expect(response.status).toBe(200);
+    expect(resolveContinuePlan).not.toHaveBeenCalled();
+    expect((start as jest.Mock).mock.lastCall![1][13]).not.toHaveProperty('resumePlanId');
+  });
 
 it('rejects unknown execution modes before admitting an action', async () => {
   const response = await POST(request({ ...payload, execution_mode: 'unrestricted' }));
@@ -198,10 +220,13 @@ it.each([
   expect(await response.text()).toContain('event: completed');
 });
 
-it('delivers workflow failure to the client independently of durable log visibility', async () => {
+it('keeps a failed run neutral without an authenticated user, even with a supplied body user_id', async () => {
   (start as jest.Mock).mockResolvedValue({ runId: 'run', status: Promise.resolve('failed') });
   const response = await POST(request(payload));
-  expect(await response.text()).toContain('ASSISTANT_WORKFLOW_FAILED');
+  const sse = await response.text();
+  expect(sse).toContain('event: unconfirmed');
+  expect(sse).not.toMatch(/ASSISTANT_WORKFLOW_FAILED|event: (error|completed)/);
+  expect(supabaseAdmin.from).not.toHaveBeenCalledWith('instance_logs');
 });
 
 it('reports an unconfirmed start without marking the persisted turn failed', async () => {
@@ -403,4 +428,15 @@ it.each([403,404,503])('denies an unhinted existing instance before trusted logg
   (assistantInstanceAccess as jest.Mock).mockResolvedValue(status);
   expect(await POST(request(payload))).toHaveProperty('status', status);
   expect(start).not.toHaveBeenCalled(); expect(insertUserActionLog).not.toHaveBeenCalled();
+});
+
+// A caller may deliberately omit all screen fields; only the persisted type counts.
+it.each([409,404,503] as const)('rejects a denied user-scoped node (%s) before even normalizing a prompt or checking credits', async status => {
+  (resolveToolRequestPrincipal as jest.Mock).mockResolvedValue({internal:false,userSession:true,userId:USER,siteId:null});
+  (assistantInstanceAccess as jest.Mock).mockResolvedValue(status);
+  const result=await POST(request({...payload,instance_node_id:LOG,context:JSON.stringify({nodeType:'prompt'})}));
+  expect(result.status).toBe(status);expect((await result.json()).execution_started).toBe(false);
+  expect(assistantInstanceAccess).toHaveBeenCalledWith(expect.anything(),expect.anything(),expect.objectContaining({id:INSTANCE,site_id:SITE}),LOG);
+  expect(CreditService.requireAssistantInferenceCredits).not.toHaveBeenCalled();expect(normalizePublishToolOverrides).not.toHaveBeenCalled();
+  expect(insertUserActionLog).not.toHaveBeenCalled();expect(start).not.toHaveBeenCalled();
 });

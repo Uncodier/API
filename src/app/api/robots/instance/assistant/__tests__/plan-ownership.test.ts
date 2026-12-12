@@ -131,10 +131,10 @@ describe('post-conversation plan ownership', () => {
     });
     const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
       workflow: { sleep: async () => undefined },
-      '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE: 'Assistant unavailable; check task status before retrying.' },
+      './interrupted-pause-step': { pauseInterruptedAssistantStep: fail }, './interrupted-pause-policy': {},
       './plan-steps': planSteps,
       './steps': { prepareAssistantContext: async () => context },
-      './assistant-turn': { processAssistantTurn: async (_context: any, messages: any[]) => {
+      './interactive-assistant-turn': { processInteractiveAssistantTurn: async (_context: any, messages: any[]) => {
         expect(context.hasLinkedRequirement).toBe(false);
         const req = f.seed();
         f.tables.instance_plans.push({ id: id(6), instance_id: scope.instanceId, site_id: scope.siteId,

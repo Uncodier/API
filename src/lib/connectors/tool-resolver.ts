@@ -120,7 +120,16 @@ export function withConnectorResolver(native: RoutedTool, tools: RoutedTool[], s
       (!args.category || tool.category === args.category) && (!compatibleCategories || compatibleCategories.includes(tool.category)));
     const connectorTools = external.success ? external.tools ?? [] : [];
     const failure = external.success ? external.partial_error : external.code ?? 'CONNECTOR_UNAVAILABLE';
-    const hint = failure ? agentRecovery(failure).message : !connectorTools.length && !external.next_cursor
+    const nativePage = nativeTools.slice(0, args.action === 'search' ? 10 - connectorTools.length : nativeTools.length);
+    const merged = [...nativePage, ...connectorTools];
+    const mixedFailure = failure && nativePage.length > 0;
+    // An optional provider lookup is not an access check on a native match. Keep
+    // recovery for explicitly scoped provider lookups and partial provider pages.
+    const providerLookup = accountOnly || args.catalog_query !== undefined || args.connector_cursor !== undefined || args.domain !== undefined;
+    const recovery = failure && (!mixedFailure || external.success || providerLookup) ? agentRecovery(failure) : undefined;
+    const hint = mixedFailure
+      ? 'For a native Makinari request, use the matching native tool under its own permissions. The connector status applies only to connected accounts. Never substitute a native tool for a requested external source.'
+      : recovery ? recovery.message : !connectorTools.length && !external.next_cursor
       ? accountOnly ? 'No eligible match for this origin and account selection. Do not substitute another tool or account.'
         : 'No matching provider tool was found on a connection available to Ask. This is not a query result or proof of missing provider permissions.'
       : [
@@ -130,10 +139,9 @@ export function withConnectorResolver(native: RoutedTool, tools: RoutedTool[], s
         connectorTools.some((tool: { unavailability_reason?: string }) => tool.unavailability_reason === 'reserved_provider_action') &&
           'For reserved_provider_action, the provider reserves this operation; connection policy cannot make it executable.',
       ].filter(Boolean).join(' ');
-    const merged = [...nativeTools.slice(0, args.action === 'search' ? 10 - connectorTools.length : nativeTools.length), ...connectorTools];
     return { ...result, ...(accountOnly && !external.success && { success: false }), tools: merged, count: merged.length,
       connector_status: external.success ? (failure ? 'partial' : 'available') : 'unavailable',
-      ...(failure ? { connector_error: failure, connector_recovery: agentRecovery(failure) } : {}),
+      ...(recovery ? { connector_error: failure, connector_recovery: recovery } : {}),
       connector_next_cursor: external.success ? external.next_cursor ?? null : null,
       truncated: external.truncated || (args.action === 'search' && nativeTools.length + connectorTools.length > 10),
       hint };

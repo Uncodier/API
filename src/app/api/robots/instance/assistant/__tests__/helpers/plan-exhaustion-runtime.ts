@@ -6,6 +6,7 @@ import type { AssistantContext } from '../../types';
 import { buildStepExecutionPrompt } from '../../step-execution-prompt';
 import { createAssistantStepResult } from '../../step-result';
 import { attachAssistantStepResult } from '../../requirement-host';
+import { interruptedPauseMessage } from '../../interrupted-pause-policy';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -34,7 +35,7 @@ export function harness() {
   });
   const maybeSingle = jest.fn<AsyncMock>().mockImplementation(async () => ({ data: clone(persisted), error: null }));
   const query: any = { maybeSingle };
-  for (const method of ['select', 'eq', 'or', 'order', 'limit', 'contains', 'is']) query[method] = jest.fn(() => query);
+  for (const method of ['select', 'eq', 'or', 'order', 'limit', 'contains', 'is', 'in']) query[method] = jest.fn(() => query);
   const redis = {
     set: jest.fn<AsyncMock>().mockResolvedValue('OK'),
     eval: jest.fn<AsyncMock>().mockResolvedValue(1),
@@ -67,6 +68,7 @@ export function harness() {
   const completeUserMessageStep = jest.fn<AsyncMock>();
   const pauseUserMessageStep = jest.fn<AsyncMock>();
   const markAssistantFailedStep = jest.fn<AsyncMock>();
+  const pauseInterruptedAssistantStep = jest.fn<AsyncMock>().mockResolvedValue('paused');
   const pauseAssistantForCreditsStep = jest.fn<AsyncMock>().mockResolvedValue({ message: 'Tus créditos se han agotado.', nextResetAt: '2026-11-01T00:00:00.000Z' });
   const persistUserMessageStep = jest.fn<AsyncMock>().mockResolvedValue({ id: 'user-log' });
   const prepareAssistantContext = jest.fn<AsyncMock>().mockResolvedValue(context);
@@ -76,10 +78,10 @@ export function harness() {
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
       workflow: { sleep: async () => undefined },
-      '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE: 'Assistant unavailable; check task status before retrying.' },
+      './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },
       '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
-      './assistant-turn': { processAssistantTurn },
+      './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn },
       './steps': { prepareAssistantContext },
       './plan-steps': planSteps,
       './persist-and-fail-steps': {
@@ -109,10 +111,10 @@ export function harness() {
       { id: `call-${effects}`, type: 'function', function: { name: 'write', arguments: '{}' } },
     ] }, { role: 'tool', tool_call_id: `call-${effects}`, content: `Effect ${effects} already applied` }]);
   };
-  const run = (options?: { userMessageLogId?: string; executionMode?: 'direct' | 'harness'; silentContinue?: boolean; resumeToken?: string }, message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
+  const run = (options?: { resumePlanId?: string; callerSource?: 'interactive'; userMessageLogId?: string; executionMode?: 'direct' | 'harness'; silentContinue?: boolean; resumeToken?: string }, message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
   return { context, persisted, result, doTurn, effects: () => effects, run,
     resolveAssistantPlanOwnership,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
-    completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
+    completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
 }

@@ -86,7 +86,7 @@ describe('assistant workflow build boundary', () => {
     // server implementations. Recovery and respawn behavior is still present.
     for (const step of [
       'prepareRecoveryStep', 'beginRecoveryStep', 'guardRecoveryStep', 'checkpointRecoveryStep', 'bindDirectPromptAgentStep',
-      'processAssistantTurn', 'spawnSilentContinueStep',
+      'processInteractiveAssistantTurn', 'recoverSettledTurnStep', 'pauseInterruptedAssistantStep', 'spawnSilentContinueStep',
       'getAssistantPlanOwnershipStep',
     ]) {
       expect(code).toContain('//' + step + '");');

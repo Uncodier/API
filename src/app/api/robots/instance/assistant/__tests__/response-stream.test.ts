@@ -1,4 +1,5 @@
 import { assistantResponseStream } from '../response-stream';
+import { interruptedPauseMessage, type InterruptedPauseReason } from '../interrupted-pause-policy';
 
 const decode = (value?: Uint8Array) => new TextDecoder().decode(value);
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
@@ -19,13 +20,13 @@ describe('assistant lifecycle SSE', () => {
     expect((await reader.read()).done).toBe(true);
   });
 
-  it.each(['failed', 'cancelled'])('reports %s even without a log or a workflow writable stream', async status => {
+  it.each([['failed', 'unconfirmed'], ['cancelled', 'error']])('reports %s even without a log or a workflow writable stream', async (status, event) => {
     const run = { runId: 'run', status: Promise.resolve(status), get returnValue(): Promise<unknown> {
       throw new Error('Must not poll failed returnValue');
     } };
     const text = await assistantResponseStream(run, 'instance', 'log').text();
     expect(text).toContain('event: accepted');
-    expect(text).toContain('event: error');
+    expect(text).toContain(`event: ${event}`);
     expect(text).not.toContain('event: completed');
   });
 
@@ -55,6 +56,27 @@ describe('assistant lifecycle SSE', () => {
     expect(text).not.toContain('raw tool content');
   });
 
+  it.each<InterruptedPauseReason>(['provider_unavailable', 'execution_interrupted', 'recovery_exhausted', 'context_unavailable'])(
+    'uses the timeline notice for %s, not a generic error or a successful result', async reason => {
+      const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
+        returnValue: Promise.resolve({ execution_status: 'paused', code: 'ASSISTANT_INTERRUPTED_PAUSED', reason,
+          message: 'discarded diagnostic', assistant_response: 'undelivered output' }) }, 'instance', 'log').text();
+      expect(text).toContain('event: paused');
+      expect(text).toContain(interruptedPauseMessage(reason));
+      expect(text).toContain('"success":false');
+      expect(text).not.toMatch(/event: (completed|error)|discarded diagnostic|undelivered output|try again|retry|background/i);
+    },
+  );
+
+  it.each(['ASSISTANT_EVIDENCE_DELIVERED', 'UNKNOWN_PRIVATE_CODE'])('reports semantic pause without exposing %s payload', async code => {
+    const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
+      returnValue: Promise.resolve({ success: false, execution_status: 'paused', code, reason: 'private diagnostic',
+        assistant_response: 'private sample' }) }, 'instance', 'log').text();
+    expect(text).toContain('event: paused');
+    expect(text).toContain(code === 'ASSISTANT_EVIDENCE_DELIVERED' ? code : 'ASSISTANT_WORKFLOW_PAUSED');
+    expect(text).not.toMatch(/private sample|private diagnostic|UNKNOWN_PRIVATE_CODE|event: completed/);
+  });
+
   it('reports the credit-specific error and renewal date, then reaches EOF', async () => {
     const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
       returnValue: Promise.resolve({ success: false, code: 'INSUFFICIENT_CREDITS', execution_status: 'paused',
@@ -81,6 +103,13 @@ describe('assistant lifecycle SSE', () => {
     const text = await assistantResponseStream(run, 'instance', 'log').text();
     expect(text).toContain('ASSISTANT_STATUS_UNAVAILABLE');
     expect(text).not.toContain('SECRET_PROVIDER_RESPONSE');
+  });
+
+  it('does not claim a pause, failure or completion if the status write was unconfirmed', async () => {
+    const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
+      returnValue: Promise.resolve({ execution_status: 'unconfirmed', message: 'private write diagnostic' }) }, 'instance', 'log').text();
+    expect(text).toContain('ASSISTANT_STATUS_UNAVAILABLE');
+    expect(text).not.toMatch(/event: (paused|completed)|did not finish|private write diagnostic|try again|retry/i);
   });
 
   it('stops polling after the client cancels without cancelling the durable workflow', async () => {
@@ -124,10 +153,11 @@ describe('assistant lifecycle SSE', () => {
   it.each([
     ['completed', { assistant_response: 'Answer' }, 'completed'],
     ['completed', { success: false, execution_status: 'exhausted' }, 'error'],
-    ['completed', { success: false, execution_status: 'continuing' }, 'error'],
+    ['completed', { success: false, execution_status: 'continuing' }, 'continuing'],
+    ['completed', { success: false, execution_status: 'paused' }, 'paused'],
     ['completed', { success: false, execution_status: 'needs_input', assistant_response: 'Which account?' }, 'completed'],
     ['completed', { success: false, execution_status: 'failed', assistant_response: 'No authorized source was available.' }, 'completed'],
-    ['failed', null, 'error'],
+    ['failed', null, 'unconfirmed'],
     ['cancelled', null, 'error'],
   ])('reaches actual EOF and releases observation resources for %s / %j', async (status, result, terminal) => {
     jest.useFakeTimers();

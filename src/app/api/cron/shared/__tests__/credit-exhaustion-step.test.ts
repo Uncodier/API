@@ -3,7 +3,8 @@ import * as billingErrors from '@/lib/services/billing/credit-exhaustion-message
 import { ASSISTANT_FAILURE_MESSAGE } from '@/lib/services/robot-instance/assistant-failure-policy';
 import { redactRuntimeSecrets } from '../runtime-log-context';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
-import { isAssistantExecutionMode } from '@/app/api/robots/instance/assistant/execution-mode';
+import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
+import { isIndependentGearAction } from '@/lib/services/robot-instance/gear-action-policy';
 import type { CronExecutionOwnership } from '../cron-execution-ownership';
 
 const billingNotice = {
@@ -21,13 +22,6 @@ const params = {
   eventId: 'cycle-1:credits_exhausted',
   planId: 'plan-1', stepId: 'step-1', requirementId: 'requirement-1',
 };
-const { RecoveryError } = loadRuntimeModule<typeof import('@/lib/services/robot-instance/assistant-recovery-schema')>(
-  'src/lib/services/robot-instance/assistant-recovery-schema.ts', {
-    './assistant-respawn-policy': { MAX_RESPAWNS: 3 },
-    '@/app/api/robots/instance/assistant/execution-mode': { isAssistantExecutionMode },
-  },
-);
-
 type Query = {
   table: string;
   operation: 'select' | 'insert' | 'update';
@@ -103,6 +97,7 @@ function loadService(realUserStatus = false) {
         'src/app/api/robots/instance/assistant/user-message-log.ts', {
           '@/lib/database/supabase-client': { supabaseAdmin: database.supabaseAdmin },
           '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE },
+          '@/lib/services/robot-instance/gear-action-policy': { isIndependentGearAction },
           '@/app/api/cron/shared/runtime-log-context': { redactRuntimeSecrets },
         },
       ).setUserMessageStatus

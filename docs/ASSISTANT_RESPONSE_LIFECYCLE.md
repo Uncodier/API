@@ -37,14 +37,20 @@ rows. There is no third migration. Drain old API writers and in-flight
 requests before rollout; historical correlation-only rows are not backfilled.
 
 The first successful inserter's response is SSE with `X-Assistant-Stream-Version: 1` and
-`X-Workflow-Run-Id`. Events contain `type`, `run_id`, and `instance_id`:
+`X-Workflow-Run-Id`. Events contain `type`, `run_id`, `instance_id`, and the original `user_log_id`:
 
 - `accepted`: `success: true`, `user_log_id`. The user action is saved and the
   workflow has started. This is **not** completion.
-- `completed`: `success: true`, `data` contains the workflow result.
-- `error`: `success: false`, `error: { code, message }`. A failed/cancelled run,
-  incomplete plan, unavailable status, or response timeout is visible even
-  when writing an error log fails.
+- `completed`: normally contains the workflow result. A failed run whose exact
+  trusted action is already completed can confirm **only the conversation status**,
+  not a historical answer or an external effect.
+- `paused` and `continuing`: the conversation is paused or still running;
+  neither event is successful completion of the requested work.
+- `unconfirmed`: the run failed or its checkpoint is uncertain and the server
+  cannot establish a terminal result for this action. Observe the original
+  action; do not resubmit it or present the SDK failure as a task failure.
+- `error`: still used for explicit controls (including cancellation and credit
+  exhaustion), transport timeouts and other non-success outcomes.
 
 Completed/failed user-log checkpoints preserve the request ID. A paused plan
 is marked `paused` rather than left `running`. Background continuations retain
@@ -67,8 +73,8 @@ completion either.
 
 The connection has a bounded lifetime (750 seconds). Disconnecting stops
 status polling but does not cancel durable work. A timeout/unavailable status
-does **not** prove the workflow failed; its message instructs the client to
-check the session before retrying. Unknown startup outcomes return a JSON
+does **not** prove the workflow failed. Clients can check the original session
+without starting a new turn. Unknown startup outcomes return a JSON
 `503 ASSISTANT_START_UNCONFIRMED` without changing another run’s lifecycle.
 
 The browser application in the sibling `market-fit` repository has a matching

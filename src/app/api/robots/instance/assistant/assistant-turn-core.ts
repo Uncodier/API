@@ -39,6 +39,7 @@ function selectExecutionIntent(initialMessage: string, messages: any[]): string 
 export async function processAssistantTurn(
   context: AssistantContext,
   messages: any[],
+  admittedRetry?: { stepId: string },
 ): Promise<any> {
   const startedAt = Date.now();
   let executorStartedAt: number | undefined;
@@ -48,6 +49,12 @@ export async function processAssistantTurn(
       const scope = context.recoveryScope;
       const identity = [scope?.userMessageLogId, scope?.generation,
         context.executionOptions.plan_id, context.executionOptions.step_id, context.instanceNodeId, messages];
+      // BYOK keeps rejected dispatch keys as tombstones. A *consumed* native
+      // permit authorizes one new admission, not reopening the old receipt.
+      // Pin that identity to the step, not the clock or a fresh random key.
+      if (admittedRetry) identity.push(['admission_retry', admittedRetry.stepId]);
+      // A contextual decision also owns its own inference receipt.
+      if (context.settledRecovery) identity.push(context.settledRecovery);
       const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
       return withCustomerOperation(`assistant-turn:${context.executionOptions.instance_id}:${digest}`,
         () => processRoutedAssistantTurn(context, messages, () => {
@@ -78,6 +85,22 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   const requirementHost = readRequirementAssistantHost(context);
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
+  if (context.settledRecovery === 'evidence_only') {
+    // Build no router, private follow-up, plan executor or response-node writer.
+    // Only the detached, projected checkpoint enters this reporting inference.
+    if (!context.interactiveRecovery || !context.recoveryScope || requirementHost) throw new Error('Expected owned assistant recovery');
+    onExecutorStart();
+    const { instance_id, site_id, user_id, ai_model, provider } = context.executionOptions;
+    const result = await executeAssistantStep(messages, context.instance, {
+      instance_id, site_id, user_id, ai_model, provider, custom_tools: [], use_sdk_tools: false,
+      enforceSingleTurn: true, expected_results_amount: 1, checkpointMediaOnly: true,
+      system_prompt: `${context.systemPrompt}\nThis is a status response only. Use the saved conversation and observations to tell the user what is confirmed and what remains unknown, in their language. Do not perform or promise any action, infer omitted private data, or claim the original task completed.`,
+    });
+    // The text-only projection is for inference, not a replacement for the
+    // durable checkpoint. Preserve original attachment references and receipts;
+    // append only the assistant text actually produced by this tool-free pass.
+    return { ...result, messages: result.text?.trim() ? [...messages, { role: 'assistant', content: result.text }] : messages, resumable: false };
+  }
   if (context.conversationRecoveryOnly && (!context.recoveryScope || context.instanceNodeId)) {
     throw new Error('Conversation recovery requires an owned non-node action');
   }
@@ -324,6 +347,15 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     }
   } catch (error) {
     if (isInsufficientCreditsError(error)) return {creditExhausted:true,isDone:false,text:'',messages:privateTurn ? [] : messages};
+    if (context.interactiveRecovery && privateTurn && !(error instanceof Error && error.name === 'RecoveryError')) {
+      // Never serialize the private transcript or downgrade to ordinary tools.
+      // A provider interruption isn't evidence that private access was revoked.
+      const { classifySettledTurnFailure } = await import('./assistant-turn-retry');
+      const decision = classifySettledTurnFailure(error, context.recoveryScope?.generation ?? 0);
+      if (decision.kind === 'stop') return { recoveryUnavailable: true, recoveryCode: decision.code, isDone: false, text: '' };
+      if (decision.kind === 'credits') return { creditExhausted: true, isDone: false, text: '', messages: [] };
+      return { interrupted: true, evidenceOnly: true, ...(decision.retryAt !== undefined && { retryNotBefore: decision.retryAt }), isDone: false, text: '' };
+    }
     // Never transport a provider error body or retry an uncertain private turn.
     if (linked || (privateTurn && !(error instanceof Error && error.name === 'OpenRouterBillingError'))) privateAnswers!.privateContextUnavailable();
     throw error;

@@ -11,7 +11,7 @@ const model = jest.fn<(...args: any[]) => Promise<any>>();
 const prepare = jest.fn<(...args: any[]) => Promise<any>>();
 const complete = jest.fn<(...args: any[]) => Promise<void>>();
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: (table: string) => db.from(table) } }));
-jest.unstable_mockModule('../assistant-turn', () => ({ processAssistantTurn: model }));
+jest.unstable_mockModule('../interactive-assistant-turn', () => ({ processInteractiveAssistantTurn: model }));
 jest.unstable_mockModule('../steps', () => ({ prepareAssistantContext: prepare, bindDirectPromptAgentStep: async () => { throw new Error('Not an interactive turn'); } }));
 jest.unstable_mockModule('../plan-steps', () => ({
   getAssistantPlanOwnershipStep: jest.fn(),

@@ -54,7 +54,7 @@ export async function claimAskSubmission(input: SubmissionInput) {
       return { id: actionId, replay: false };
     } catch (error) {
       if ((error as { code?: string })?.code !== '23505') {
-        if (error instanceof Error && ['requirement_execution_busy', 'instance_archived', 'original_instance_archived'].includes(error.message)) throw error;
+        if (error instanceof Error && ['requirement_execution_busy', 'instance_archived', 'original_instance_archived','screen_node_required','generic_node_unavailable'].includes(error.message)) throw error;
         throw new AskSubmissionError('ASSISTANT_ADMISSION_UNCONFIRMED');
       }
     }

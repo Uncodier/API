@@ -50,6 +50,8 @@ export async function insertUserActionLog(params: {
         ...(params.details || {}),
         prompt_source: 'assistant_route',
       },
+      // Older databases reject this column rather than ever accepting an unguarded node prompt.
+      ...(typeof params.details?.instance_node_id === 'string' && { generic_node_checked: true }),
       trusted_user_action: true,
       instance_id: params.instanceId,
       site_id: params.siteId,
@@ -60,6 +62,7 @@ export async function insertUserActionLog(params: {
     .select('id')
     .single();
 
+  if(error?.code==='P0001' && ['screen_node_required','generic_node_unavailable'].includes(error.message)) throw new Error(error.message);
   if (params.actionId && error) {
     // Keep SQLSTATE, not diagnostic row contents. The HTTP caller must verify
     // the exact scoped incumbent before acknowledging a uniqueness conflict.
@@ -134,7 +137,7 @@ export async function markRemoteInstanceError(params: {
 }
 
 export async function setUserMessageStatus(
-  logId: string, status: 'completed' | 'failed' | 'paused', expectedGeneration?: number,
+  logId: string, status: 'completed' | 'failed' | 'paused', expectedGeneration?: number, waitingPlanId?: string,
 ): Promise<boolean> {
   const { data, error } = await supabaseAdmin.from('instance_logs').select('details')
     .eq('id', logId).eq('log_type', 'user_action').single();
@@ -153,7 +156,9 @@ export async function setUserMessageStatus(
     if (typeof revision !== 'string') throw new Error('Failed to save the user message status');
     // Do not overwrite a cancellation or a newer recovery checkpoint after the read.
     const { data: saved, error: saveError } = await supabaseAdmin.from('instance_logs').update({
-      details: { ...data.details, status },
+      details: { ...data.details, status, ...(waitingPlanId && status === 'completed' && data.details.assistant_recovery.inFlightKind === 'plan' && data.details.assistant_recovery.execution?.executionMode === 'harness' && {
+        assistant_recovery: { ...data.details.assistant_recovery, revision: crypto.randomUUID(), waitingPlanId },
+      }) },
     }).eq('id', logId).eq('log_type', 'user_action')
       .eq('details->>status', data.details.status)
       .eq('details->assistant_recovery->>revision', revision).select('id').maybeSingle();

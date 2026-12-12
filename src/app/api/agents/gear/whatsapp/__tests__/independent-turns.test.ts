@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { APIError } from 'openai/error';
+import { RetryableError } from '@workflow/errors';
 import { recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
@@ -16,7 +16,7 @@ const getPlan = jest.fn<AsyncMock>();
 const spawn = jest.fn<AsyncMock>();
 const originalEnv = process.env;
 let continuationArgs: Parameters<typeof continuation>;
-jest.unstable_mockModule('workflow', () => ({ sleep: async (until: Date) => {
+jest.unstable_mockModule('workflow', () => ({ getStepMetadata: () => ({ attempt:1, stepId:'gear-test-step' }), RetryableError, sleep: async (until: Date) => {
   jest.spyOn(Date, 'now').mockReturnValue(until.getTime() + 1);
 } }));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: (table: string) => db.from(table) } }));
@@ -122,7 +122,8 @@ describe('real Gear workflows, turn guards and channel delivery (offline)', () =
   it.each(['whatsapp', 'email'] as const)('only the claimed continuation delivers a recovered %s result', async channel => {
     const run = channel === 'email' ? email : whatsapp;
     const provider = channel === 'email' ? emailSend : whatsappSend;
-    model.mockRejectedValueOnce(new APIError(503, undefined, 'Provider temporarily unavailable', undefined));
+    // A clean checkpoint at the normal turn limit uses the channel-owned respawn.
+    for (let i=0; i<20; i++) model.mockImplementationOnce(async messages => ({ messages, isDone:false, text:'' }));
     expect(await run(input)).toMatchObject({ success: false, execution_status: 'continuing', delivery_success: false });
     expect(provider).not.toHaveBeenCalled();
     addNewerAction();

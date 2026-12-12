@@ -1,124 +1,32 @@
 # Assistant failure recovery
 
-The durable `processAssistantTurn` step keeps `maxRetries = 0`. Replaying a whole
-turn can duplicate tools, outbound messages, publications, or paid operations.
+Interactive assistant turns have two separate recovery policies. Neither requires another user message or a new HTTP submission. A successfully recorded Workflow step is not repeated just because a later step failed. Neither policy promises exactly-once execution by an external provider.
 
-OpenRouter already retries request admission locally (at most two retries with a
-20-second wait budget); this does not replay stream consumption or tools. The
-settled wrapper accepts recognized SDK admission failures or a sanitized customer
-provider rejection, not arbitrary errors carrying similar status or cause fields.
-It may release the turn for deferred recovery. This is
-allowed only for the current trusted action/generation, with an unchanged node
-binding, a saved conversation, a single-output execution, and an explicitly empty
-tool-observation list. Node turns are excluded because response-node writes can
-occur outside tool execution. Missing observations, any attempted tool (even one
-that returned or threw), plan execution, cancelled actions, and ownership conflicts
-fail closed. In-process requirement hosts retain their own failure semantics.
+## 1. Retry the same durable step once
 
-A released failure crosses the Workflow boundary as data rather than an exception,
-so the engine cannot hide the recovery decision inside a `FatalError`. The workflow
-claims and starts the existing silent continuation using the original execution
-configuration and saved conversation. Existing atomic leases and the five-respawn
-limit apply. Ambiguous workflow admission retains its lease; an old generation must
-not mark that continuation failed.
+`processInteractiveAssistantTurn.maxRetries = 1`. For a recognized model admission rejection or a transient initial binding read, the first invocation may write a retry permit to the owned in-flight checkpoint and throw a Workflow `RetryableError`. The second invocation must consume the permit for **the same step ID, action and generation** before running the core. This preserves the original admitted context, including interactive Ask, and repeats authorization checks. OpenRouter's local admission backoff is a separate budget, not a retry of tools.
 
-The release itself is a database checkpoint write. After eligibility is established,
-read it back by trusted action and generation. A lost acknowledgement of the exact
-write needs no second write. An ambiguous, unapplied write may be resent **once**
-with the same revision filter, body and deadline. If storage cannot confirm the
-release, report an unconfirmed turn; do not start a continuation or mark it failed
-on that evidence. This does not change which turns qualify or replay a tool.
+No permit is written after an attempted tool, for node or multi-output writes, after possible inference acceptance, or when evidence is missing. A redelivery after process death has no implicit permit: the SDK attempt number alone is not evidence that a previous worker cannot still commit an effect. A permit cannot be reused. For customer-funded models, a permitted second dispatch uses a key derived from the original step ID; the first, definitively rejected receipt stays closed. Cancellation, a replacement user action, an active competing claim and an unconfirmed permit prevent redispatch.
 
-Generation identity, usage, accepted-stream markers, billing errors, timeouts and
-connection resets block automatic inference retry. All nested causes are checked
-before accepting an outer transient status. Customer-provider rejected dispatches
-retain only a sanitized transient code and numeric deadline, not provider secrets.
+If the permit committed but Workflow lost the retry event, redelivery may arrive **before** the saved deadline. A matching unspent permit is then reported as waiting, not unavailable. The workflow sleeps until that deadline and dispatches only if the same scoped permit can still be consumed. This delivery neither authorizes a third model call nor spends the contextual recovery budget.
 
-`Retry-After` seconds and HTTP dates become a durable `retryNotBefore` checkpoint
-and a Workflow timer. Neither the workflow nor maintenance may claim recovery
-before that deadline. Missing headers use a one-second minimum backoff. Invalid
-headers or waits exceeding 24 hours fail closed; requested waits are never shortened.
-Cancellation and ownership are rechecked after waiting.
+## 2. Make one new decision from the saved context
 
-The initial standalone requirement-binding read also has a fast lane. Only a
-returned pool timeout (`PGRST003`), exhausted connections (`53300`), or database
-not ready (`57P03`) before tool construction and model dispatch qualifies. It
-waits one second and uses the same release and claim path. Only generation zero
-qualifies: a second binding outage does not start another continuation. All
-binding and authorization reads run again; a tool-time binding check, permission
-denial, ambiguous binding, or unclassified outage does not qualify. The claim
-compares the workflow's generation as well as the checkpoint revision, so a
-workflow waking after another claimant cannot take that claimant's turn.
+If the step retry cannot resolve a **settled** interruption, or literal replay is inappropriate, `recoverSettledTurnStep` reconciles the trusted action in the same run. It persists a one-use recovery budget and the original projected transcript, continuation and action-local observations before starting the next inference. It does not start a second assistant, send a synthetic user message or call a tool to reconstruct its output.
 
-A connector-capable or connector-selected turn is not released on either path.
-A stale in-flight private checkpoint or a private retry deadline from an older
-writer cannot be claimed to answer without the original connector access.
-Private preflight handling stays with its owner-aware runtime. No provider,
-workflow engine or database rollout is verified by the offline tests.
+- Completed, checkpointed tool-call IDs and tool replies are reused. For an interruption inside a step, the newest eight bounded, redacted observations may be all that survived. A summary, thrown exception or missing acknowledgement is not a successful receipt.
+- A native call that *returns* an unconfirmed effect (for example `TOOL_OUTCOME_UNKNOWN`) remains uncertain even though it did not throw. This is recorded before truncation and preserved across checkpoints and stale takeovers. Recovery must not issue another write to reconstruct the result.
+- An ordinary Ask that *could* use connectors is no longer excluded for that reason alone. It keeps the same prompt agent and admission, not a fresh grant. Private data deliberately excluded from the checkpoint is not recovered from shared history.
+- A node/fan-out, uncertain effect, or omitted private operation can receive an **evidence-only** response. This inference has no tools, private data lookup, node writer or plan execution. Its input is the checkpoint's text and tool receipts; PDF-page and other media references become explicit unavailable markers, not fresh reads. Reporting what is known does not mark the original operation successful.
+- `Retry-After` (seconds or HTTP date, up to 24h) is respected. A valid future deadline is persisted before waiting. Invalid/excessive waits are not shortened. Ownership is checked again when the workflow wakes. Cancellation and replacement actions are never revived.
+- Known funding, access and billing/receipt failures are distinct from recoverable interruptions. Exhaustion results in a persisted pause with a specific reason. The UI must not ask for a manual retry or present a continuing or paused turn as completed work. An unreadable status remains unconfirmed, not a fabricated terminal result.
 
-Unrecoverable errors produce a generic public failure message and a failed outcome,
-not a raw exception or internal path. The instance error log stores a bounded,
-credential-redacted diagnostic in `details.error`; diagnostic details are not
-public message text. Log APIs must continue to enforce their existing authorization.
-If failure persistence itself fails, the workflow throws a sanitized operational
-error rather than reporting a normal completion with an unpersisted failed state.
+## Persistence, stale workers and deployment
 
-This does not automatically replay tools or immediately recover engine-level
-timeouts/process termination, unknown application errors, or any turn with tool
-effects. Existing stale-turn recovery remains separate. Changing retry counts
-alone is not a substitute for effect reconciliation.
+The model and a tool are never replayed to retry a checkpoint write. Ambiguous writes are read back against the original scoped revision; the identical write may be resent once. A confirmed rejected checkpoint pauses the owned user action and retains its previous evidence. The [stale-worker watchdog](./ASSISTANT_HEURISTIC_RECOVERY.md) is separate: it must not claim a sleeping live worker or acquire private interactive authority.
 
-## Recovery-control interruptions
+A failed Vercel run is an operational signal, not proof of a failed user request. While the stream is open, the API consults only the status and pause reason of the exact, scoped trusted action. If it cannot confirm a terminal outcome it sends `unconfirmed`, not an invitation to resend. A replayed first message that is already paused links to its original conversation only after the authenticated client verifies the receipt.
 
-The settled turn wrapper also carries trusted `RecoveryError` decisions as
-sanitized data. Workflow reconstructs thrown step failures as `FatalError`, so
-checking the original error name only in the workflow catch is not sufficient.
-Without this envelope, a temporary checkpoint outage after a tool effect could
-incorrectly mark the user action `failed` and exclude it from stale recovery.
+Plan/requirement runners keep their own execution boundaries; enabling the native retry on their multi-effect steps is not part of this policy. The old `processAssistantTurn` wrapper and its tests retain legacy semantics. Existing running Workflow deployments may still use their original code.
 
-These interruptions return an unconfirmed workflow outcome without inserting a public
-failure log, completing/pausing/failing the trusted action, releasing the in-flight
-turn, overwriting its transcript, or replaying tools. Eligible running conversations
-remain discoverable by the existing 15-minute stale-turn recovery and retain their
-uncertain tool observations. This is not an immediate retry or a guarantee of
-continuation: cancellation, superseding input, node/plan exclusions, ownership,
-admission ambiguity and recovery limits still apply. In-process requirement hosts
-and plan-step reconciliation keep their existing error semantics.
-
-The offline `recovery-failure-boundary` regression models the SDK's JSON-result /
-`FatalError` boundary with real recovery storage logic. It covers an accepted
-effect followed by a persistence outage, recovery before the ownership check,
-refusal before the inactivity deadline, and eventual agent continuation with
-unknown-outcome evidence rather than an invented receipt. The existing build
-suite separately compiles the workflow with the real SDK plugins.
-
-### After the tools have returned
-
-Saving the next checkpoint is a persistence operation, not another assistant
-turn. The live transcript and the durable copy are distinct: apply structural
-and size bounds, project private connector content on a detached copy, then
-validate the resulting checkpoint. Text in native tool replies stays exact;
-an inline media URL is not inferred from an ordinary `data:` property in code.
-The saved transcript retains the original call IDs, replies and continuation.
-
-The workflow advances only after a confirmed save. On an ambiguous write,
-read back the scoped checkpoint; recognize an already-applied write, or retry
-the same write once against the same revision if it still belongs to this turn.
-Neither operation calls a model or a tool. A proposed result that cannot be
-persisted safely leaves the previous evidence intact and sets **only the owned
-action** to `paused` with `recovery_pause_reason=checkpoint_rejected`. Report
-the pause only once it is confirmed. Losing ownership is not a pause; a
-database outcome that cannot be established is an operational failure, not a
-successful workflow with an invented terminal status. The existing inactivity
-watchdog remains a fallback for abandoned workers. A provider-side effect that
-was already accepted cannot be undone by a checkpoint write.
-
-Offline validation:
-
-```sh
-npm run test:assistant-runtime
-```
-
-The suites cover transient classification, safe release and refusal, silent
-continuation, ambiguous admission, terminal message sanitization, credentials,
-ownership/cancellation fences, and compilation with the real Workflow plugins.
+Apply the forward Supabase migrations for interrupted/stalled pauses before deploying the API and chat client. Do not reset running actions or clear leases to trigger recovery. `npm run test:assistant-runtime` covers admission, both recovery attempts, cancellation, ambiguous results, compiler boundaries and storage fences without a live model provider.

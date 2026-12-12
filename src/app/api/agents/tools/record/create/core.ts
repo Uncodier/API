@@ -14,7 +14,7 @@ const CreateRecordSchema = z.object({
 });
 
 export async function createRecordCore(params: any) {
-  const validated = CreateRecordSchema.parse(params);
+  const validated = { ...CreateRecordSchema.parse(params), created_by_user_id: z.string().uuid().parse(params.actor_id) };
 
   try {
     const textToEmbed = [

@@ -6,6 +6,27 @@ export function markAcceptedInferenceFailure(error: unknown): void {
   if (error && typeof error === 'object') acceptedFailures.add(error);
 }
 
+/** An absent deadline is different from one we cannot honor. Even a new
+ * contextual inference (not a replay) must respect provider backpressure. */
+export function providerRetryAfter(failure: Record<string, any>, now: number): number | null | undefined {
+  let deadline = failure.retryNotBefore;
+  if (deadline !== undefined && !Number.isFinite(deadline)) return null;
+  const headers = failure.headers;
+  const header = typeof headers?.get === 'function' ? headers.get('retry-after')
+    : headers?.['retry-after'] ?? headers?.['Retry-After'];
+  if (header != null) {
+    if (typeof header !== 'string') return null;
+    const value = header.trim();
+    // Date.parse also accepts malformed delays such as '-1' as historical
+    // dates. Require HTTP date syntax, not a locale-dependent date guess.
+    const parsed = /^\d+(?:\.\d+)?$/.test(value) ? now + Math.ceil(Number(value) * 1000)
+      : /^(?:[A-Za-z]{3,9}, .+ GMT|[A-Za-z]{3} [A-Za-z]{3} .+ \d{4})$/.test(value) ? Date.parse(value) : NaN;
+    if (!Number.isFinite(parsed)) return null;
+    deadline = Math.max(parsed, deadline ?? 0);
+  }
+  return deadline !== undefined && deadline - now > MAX_PROVIDER_RETRY_DELAY_MS ? null : deadline;
+}
+
 /** Admission-only recovery. Never infer replay safety from timeout/reset text. */
 export function getProviderRetryDecision(error: unknown, now = Date.now()): ProviderRetryDecision | undefined {
   const chain: Record<string, any>[] = [];
@@ -20,27 +41,17 @@ export function getProviderRetryDecision(error: unknown, now = Date.now()): Prov
   // Check the entire chain before accepting an outer transient status.
   if (chain.some(f => acceptedFailures.has(f) || f.inferenceAccepted || f.generationId || f.generation_id || f.usage ||
     f.error?.generation_id || f.error?.metadata?.generation_id || f.error?.usage ||
-    ['OpenRouterBillingError', 'CustomerReceiptError', 'AbortError', 'RecoveryError'].includes(f.name))) return;
+    ['OpenRouterBillingError', 'CustomerReceiptError', 'AbortError', 'RecoveryError', 'TimeoutError', 'APIConnectionTimeoutError'].includes(f.name) ||
+    ['ETIMEDOUT', 'ECONNRESET', 'UND_ERR_SOCKET', 'ABORT_ERR'].includes(f.code) || (f.status ?? f.statusCode) === 408)) return;
   const transient = chain.some(f => [429, 500, 502, 503, 504].includes(f.status ?? f.statusCode) ||
     ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'].includes(f.code) ||
     (f.name === 'CustomerRoutingError' && f.code === 'CUSTOMER_PROVIDER_TRANSIENT_REJECTED'));
   if (!transient) return;
   let retryAt = now + 1000;
   for (const failure of chain) {
-    if (failure.retryNotBefore !== undefined) {
-      if (!Number.isFinite(failure.retryNotBefore)) return;
-      retryAt = Math.max(retryAt, failure.retryNotBefore);
-    }
-    const headers = failure.headers;
-    const header = typeof headers?.get === 'function' ? headers.get('retry-after')
-      : headers?.['retry-after'] ?? headers?.['Retry-After'];
-    if (header == null) continue;
-    if (typeof header !== 'string' || !header.trim()) return;
-    const value = header.trim();
-    const deadline = /^\d+(?:\.\d+)?$/.test(value)
-      ? now + Math.ceil(Number(value) * 1000) : Date.parse(value);
-    if (!Number.isFinite(deadline)) return;
-    retryAt = Math.max(retryAt, deadline);
+    const deadline = providerRetryAfter(failure, now);
+    if (deadline === null) return;
+    if (deadline !== undefined) retryAt = Math.max(retryAt, deadline);
   }
   // Fail closed rather than shorten a provider's requested wait.
   if (!Number.isFinite(retryAt) || retryAt - now > MAX_PROVIDER_RETRY_DELAY_MS) return;

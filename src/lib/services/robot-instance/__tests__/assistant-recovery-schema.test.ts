@@ -172,6 +172,37 @@ describe('lossless recovery serialization', () => {
     expect(parseRecoverySnapshot(snapshot)).toEqual(snapshot);
     expect(parseRecoverySnapshot({ ...snapshot, conversationOnly: true }).conversationOnly).toBe(true);
   });
+
+  it('validates same-run recovery markers and does not revive a malformed permit', () => {
+    const handoff = { ...snapshot, settledRecovery: 'evidence_only', settledTurnPending: true };
+    const permit = { ...snapshot, inFlight: true, inFlightKind: 'turn', retryNotBefore: new Date().toISOString(),
+      stepRetry: { stepId: 'step-turn', state: 'permitted' } };
+    expect(parseRecoverySnapshot(handoff)).toEqual(handoff);
+    expect(parseRecoverySnapshot(permit)).toEqual(permit);
+    const { retryNotBefore: _deadline, ...withoutDeadline } = permit;
+    for (const bad of [withoutDeadline, { ...permit, inFlight: false }, { ...permit, inFlightKind: 'plan' },
+      { ...permit, stepRetry: { stepId: 'x'.repeat(201), state: 'consumed' } },
+      { ...permit, stepRetry: { stepId: 'step-turn', state: 'reusable' } },
+      { ...handoff, settledRecovery: true }, { ...handoff, inFlight: true },
+      { ...snapshot, settledTurnPending: true }, { ...snapshot, restrictedTurnEvidence: false }]) {
+      expect(() => parseRecoverySnapshot(bad)).toThrow(RecoveryError);
+    }
+  });
+
+  it('validates semantic effect metadata and upgrades old tool receipts without rewriting them', () => {
+    const old = { ...snapshot, messages: [{ role: 'tool', content: JSON.stringify({ success: false,
+      name: 'publish', code: 'TOOL_OUTCOME_UNKNOWN', automatic_retry: false }) }] };
+    const parsed = parseRecoverySnapshot(old);
+    expect(parsed).toMatchObject({ uncertainToolEffect: true, restrictedTurnEvidence: true });
+    expect(parsed.messages).toEqual(old.messages);
+    expect(old).not.toHaveProperty('uncertainToolEffect');
+    const returned = { name: 'tools', args: '{}', observedAt: new Date().toISOString(), outcome: 'returned' };
+    for (const invalid of [{ ...snapshot, uncertainToolEffect: false }, { ...snapshot, uncertainToolEffect: 'true' },
+      { ...snapshot, toolObservations: [{ ...returned, reportedUnknownEffect: 'false' }] },
+      { ...snapshot, toolObservations: [{ ...returned, reportedUnknownEffect: false, outcome: 'unknown' }] }]) {
+      expect(() => parseRecoverySnapshot(invalid)).toThrow(RecoveryError);
+    }
+  });
 });
 
 it('retains the account ceiling during interactive recovery and rejects malformed or background substitutions', () => {

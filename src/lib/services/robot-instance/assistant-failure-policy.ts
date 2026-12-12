@@ -1,6 +1,6 @@
-/** Public text must never contain provider errors, credentials or internal paths. */
+/** Compatibility for legacy failure writers; new workflows persist scoped pauses. */
 export const ASSISTANT_FAILURE_MESSAGE =
-  'The assistant could not complete this request. Automatic continuation was unavailable or unsafe. Check the current task status before retrying.';
+  'The assistant was interrupted before it could confirm the result.';
 
 import { getProviderRetryDecision } from '@/lib/services/ai/provider-retry-policy';
 export { getProviderRetryDecision } from '@/lib/services/ai/provider-retry-policy';

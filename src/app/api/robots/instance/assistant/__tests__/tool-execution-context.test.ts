@@ -190,6 +190,38 @@ describe('assistant private execution context wiring', () => {
     expect(execute).toHaveBeenCalledWith({ action: 'assign_to_me' });
   });
 
+  it('discovers record actions only on the canonical actor-bound instance tool', async () => {
+    const userId = randomUUID();
+    // Use the native schema; replace persistence only. No providers or credentials.
+    const native = loadRuntimeModule<typeof import('@/app/api/agents/tools/record/assistantProtocol')>(
+      'src/app/api/agents/tools/record/assistantProtocol.ts', {
+        './create/core': {}, './get/core': {}, './update/core': {}, './delete/core': {}, './diagram/core': {},
+        './write-input': jest.requireActual('@/app/api/agents/tools/record/write-input'),
+      });
+    const recordTool = jest.fn(native.recordTool);
+    const guardToolScreen = jest.fn((t: any) => t);
+    const injected = { name: 'record', description: 'custom replacement', execute: jest.fn() };
+    const tools = await catalog(undefined, {
+      '@/app/api/agents/tools/record/assistantProtocol': { recordTool },
+      '@/app/api/agents/tools/router/screen-access': { guardToolScreen },
+    }).getInstanceAssistantTools(siteId, userId, instanceId, [injected]);
+    const actions = ['bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'];
+    const router = tools.find(tool => tool.name === 'tools')!;
+    const { tools: entries } = await router.execute({ action: 'list' });
+    expect(entries.filter((tool: {name: string}) => tool.name === 'record')).toEqual([
+      expect.objectContaining({ name: 'record', category: 'content' }),
+    ]);
+    const described = await router.execute({ action: 'describe', name: 'record' });
+    expect(described.parameters.properties.action.enum).toEqual(expect.arrayContaining(actions));
+    for (const action of actions) {
+      expect(tools.some(tool => tool.name === action)).toBe(false);
+      expect(await router.execute({ action: 'call', name: action })).toMatchObject({ success: false });
+    }
+    expect(recordTool).toHaveBeenCalledWith(siteId, userId);
+    expect(guardToolScreen).toHaveBeenCalledWith(expect.objectContaining({ name: 'record' }), { siteId, userId });
+    expect(injected.execute).not.toHaveBeenCalled();
+  });
+
   it('admits native HR only for an enabled, bound interactive session, never a custom replacement', async () => {
     const userId = randomUUID(), source = { siteId, userId, instanceId, actionId: randomUUID() };
     const tool = { name: 'hr_employees', description: 'HR employees', parameters: { type: 'object', properties: {} }, execute: jest.fn() };

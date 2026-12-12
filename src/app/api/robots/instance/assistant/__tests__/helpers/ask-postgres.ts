@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
@@ -24,10 +25,16 @@ export function askPostgres() {
   db.query(`CREATE TABLE sites (id uuid PRIMARY KEY, user_id uuid NOT NULL);
     CREATE TABLE remote_instances (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), site_id uuid REFERENCES sites,
       user_id uuid, created_by uuid, status text, is_archived boolean DEFAULT false, name text, instance_type text, timeout_hours integer);
+    CREATE TABLE instance_nodes (id uuid PRIMARY KEY, site_id uuid, instance_id uuid, type text NOT NULL);
     CREATE TABLE instance_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), log_type text NOT NULL, level text,
       trusted_user_action boolean NOT NULL, site_id uuid REFERENCES sites, user_id uuid, message text NOT NULL, details jsonb,
       instance_id uuid REFERENCES remote_instances);
   `);
+  // Exercise the real atomic guard with the same SQL INSERT as a legacy
+  // non-JWT caller, without installing the unrelated Canvas/media tables.
+  db.query('CREATE SCHEMA screen_turn_private; CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;');
+  const migration=readFileSync('supabase/migrations/20261210013000_screen_assistant_admission.sql','utf8');
+  db.query(migration.slice(migration.indexOf('ALTER TABLE public.instance_logs ADD COLUMN generic_node_checked'),migration.indexOf('NOTIFY pgrst')));
   let loseInsertAck = false;
   const from = (table: string) => {
     let columns = '*', inserted: Record<string, unknown> | undefined;
@@ -47,6 +54,8 @@ export function askPostgres() {
         return { data: stdout.trim() ? JSON.parse(stdout.trim()) : null, error: null };
       } catch (err) {
         const state = String((err as { stderr?: string }).stderr).match(/ERROR:\s+([A-Z0-9]{5}):/)?.[1];
+        const guarded=String((err as { stderr?: string }).stderr).match(/ERROR:\s+P0001:\s+(screen_node_required|generic_node_unavailable)\b/);
+        if(guarded) return {data:null,error:{code:'P0001',message:guarded[1]}};
         if (state !== '23505') throw err;
         return { data: null, error: { code: state, message: 'Duplicate key' } };
       }

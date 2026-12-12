@@ -3,11 +3,14 @@ import { containsRecoveryDataUrl } from './recovery-data-url';
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 import { sanitizeMigrationRepairContext } from '../apps-platform/migration-repair-policy';
 import { connectorObservation, historicalHrObservation, observedToolName } from '@/lib/connectors/connector-observation';
+import { legacyLogHasUnknownToolEffect, observationHasUnknownToolEffect } from './assistant-recovery-tool-effect';
 
 export type RecoveryToolObservation = {
   name: string;
   args: string;
   outcome: 'unknown' | 'returned' | 'threw';
+  /** Classified before privacy projection and truncation, not a business success flag. */
+  reportedUnknownEffect?: boolean;
   result?: string;
   observedAt: string;
 };
@@ -208,12 +211,14 @@ export function buildInterruptedRecoveryContext(
     'The last operation may have succeeded even if its result is missing or it threw. Inspect current state to decide whether to repeat any operation; avoid duplicate side effects.',
     'A known "returned" outcome only means the tool returned, not business success. Missing evidence is not proof of failure.',
     'An "unknown" outcome records no confirmed return; it does not establish success or failure.',
+    'An "unconfirmed" effect means the tool returned without confirming what happened. Do not repeat it automatically.',
     'These summaries are not tool replies. Never synthesize tool replies or promise exactly-once execution.',
   ].join('\n');
   const toolLines = observations.slice(-MAX_OBSERVATIONS).map(observation => {
     // Re-sanitize persisted observations rather than trusting their provenance.
     const safe = summarizeRecoveryTool(observation);
     return renderRecord({ name: safe.name, observedAt: safe.observedAt, outcome: safe.outcome,
+      ...(safe.outcome === 'returned' && { effect: observationHasUnknownToolEffect(observation) ? 'unconfirmed' : 'not_reported' }),
       args: safe.args, ...(safe.result === undefined ? {} : { result: safe.result }) }, 2176);
   });
   const legacyLines = latestLegacyLogs(legacyLogs).map(log => {
@@ -222,7 +227,9 @@ export function buildInterruptedRecoveryContext(
       log_type: summarize(ownValue(log, 'log_type'), NAME_BYTES),
     };
     const name = ownValue(log, 'tool_name');
-    const observation = connectorObservation(name, ownValue(log, 'tool_args'), ownValue(log, 'tool_result'))
+    const args = ownValue(log, 'tool_args'), result = ownValue(log, 'tool_result');
+    if (result !== undefined) record.effect = legacyLogHasUnknownToolEffect(result, name, args) ? 'unconfirmed' : 'not_reported';
+    const observation = connectorObservation(name, args, result)
       ?? historicalHrObservation(name, ownValue(log, 'message'));
     if (observation) {
       record.tool_name = typeof name === 'string' ? observedToolName(name) : 'tools';

@@ -104,6 +104,18 @@ export async function getActiveInstancePlan(
   return null;
 }
 
+/** Never substitute another active plan. Re-read the same authorized actor's
+ * plan; node, scheduled and requirement execution retain their own admission. */
+export async function getContinuedPlanStep(instanceId: string, siteId: string, userId: string, planId: string) {
+  'use step';
+  const { data, error } = await supabaseAdmin.from('instance_plans').select('*')
+    .eq('id', planId).eq('site_id', siteId).eq('instance_id', instanceId).eq('user_id', userId)
+    .in('status', ['active','in_progress']).maybeSingle();
+  if (error || !data || data.metadata?.workflow_run || data.metadata?.workflow_template || data.metadata?.requirement_id ||
+      !Array.isArray(data.steps) || !data.steps.some((s: any) => ['pending','in_progress'].includes(s?.status))) return null;
+  return data;
+}
+
 /** A durable, read-only boundary: unlike the initial context this sees work
  * created by tools during the current conversation. It does not claim cron work.
  */

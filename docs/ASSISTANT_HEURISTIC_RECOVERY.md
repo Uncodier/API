@@ -1,22 +1,54 @@
 # Assistant interrupted-turn continuation
 
-The assistant respawn cron can resume an abandoned conversation even when the
-previous model/tool turn never saved its final checkpoint. This resumes the
-**agent**, not a stored tool call. It is deliberately heuristic, not an
-exactly-once execution guarantee.
+The respawn cron is a fallback for an abandoned conversation. It does not own
+either retry in the original Workflow run. When it can safely start a new run,
+it resumes the **agent**, not a stored tool call. This is not an exactly-once
+execution guarantee.
+
+## While the original run owns the turn
+
+- **Native step retry:** one redelivery of the same step may invoke the turn
+  again only for a confirmed pre-effect rejection, with a durable, single-use
+  permit for that step ID and the same action/generation. The second attempt
+  consumes the permit before rebuilding tools or calling the model. A queue
+  redelivery is not proof of a rejection or of the first worker's death. A
+  second delivery without a usable permit therefore returns **unconfirmed**:
+  it neither runs the original inputs nor starts an immediate contextual
+  inference. Workflow counts starts of a step, including starts while its state
+  is still `running`. Neither that count, an empty observation list, nor the
+  absence of a permit proves that the first worker cannot still finish. If the
+  entire run was lost, the stale check below is the fallback.
+- **Contextual continuation:** after a settled interruption the owner may make
+  one new model decision using the saved pre-turn messages and bounded,
+  projected observations. `settledTurnPending` means the handoff is prepared,
+  not that a turn completed. `settledRecovery` persists beyond the next begin
+  and successful save: neither the in-process loop nor a new generation gets
+  a new contextual retry budget. An evidence-only turn reports what is known;
+  it has no tools and cannot certify the interrupted operation succeeded.
+- A scheduled `retryNotBefore` is not a stall. Neither a new run nor the stale
+  pause transaction may preempt these retries while they sleep. For an
+  in-flight turn or a same-run-only handoff, the watchdog waits for **15 minutes
+  after the later of the deadline and last activity** before acting. This grace
+  is for the watchdog only: the owner need not wait 15 minutes to use a permit
+  or begin a confirmed handoff.
 
 ## Policy
 
-- Completed checkpoints retain the existing 3-minute inactivity threshold.
+- Ordinary completed checkpoints (including a later completed public `context`
+  turn) retain the existing 3-minute inactivity threshold.
 - In-flight turns require **15 minutes without activity**, checked again when
   claiming recovery. The threshold exceeds the 800-second assistant HTTP budget
   plus a margin; it is not proof that all external operations have stopped.
   Generated Workflow configuration asks for the platform maximum, so the
   explicit 300-second configuration alone is not used as a hard guarantee.
-- The cron runs every minute. It scans recent activity (30 minutes) and also up
-  to 200 trusted running in-flight actions created in the last 24 hours, so a
-  stranded turn does not immediately disappear from discovery after 30 minutes.
-  These bounded scans are not an unlimited historical backfill.
+- Every minute, cron scans recent activity (30 minutes) and up to 200 trusted
+  running actions with an in-flight or settled-recovery checkpoint. The 24-hour
+  discovery window includes action creation, the scheduled deadline, **or the
+  last checkpoint activity**. A long wait does not age the action out if the
+  owner wakes, clears the deadline and dies before logging. Leased actions and
+  retries still within their deadline/grace are filtered before the 200-row
+  limit. These are bounded candidate scans, not a historical backfill or a
+  guarantee of delivery.
 - Up to **five respawns per action** and **five per instance in the 30-minute
   lookback window** are allowed. The two-minute cooldown remains. Cancellation, superseding
   user input, changed node bindings, ambiguous workflow admission, and work
@@ -67,9 +99,11 @@ If saving an observation fails after an effect, the executor propagates the
 recovery error rather than fabricating a failed tool reply or retrying that tool.
 The uncertain observation remains available to the next heuristic continuation.
 
-The recovery claim independently checks inactivity using the action timestamps
-and latest scoped logs, then uses the existing status/revision compare-and-swap
-to acquire a new generation. Old generations cannot start further guarded tools,
+For an in-flight takeover, the claim independently checks inactivity using the
+action timestamps and latest scoped logs. Cron pins the revision it observed:
+if the original owner has since saved or started a new turn, the stale decision
+cannot be applied to that new checkpoint. The status/revision compare-and-swap
+acquires a new generation. Old generations cannot start further guarded tools,
 overwrite the checkpoint, or finish/fail the newly resumed action. A request
 already accepted by an external provider cannot be undone by this fence.
 
@@ -105,24 +139,57 @@ prevention (for example, payments or email sends). No production data migration
 is required: metadata is stored in the existing recovery JSON. Deploying the new
 code is required before any production instance uses it.
 
-## Interruptions that require a new request
+## When the watchdog pauses rather than respawns
 
-For a stalled standalone in-flight conversation turn, the cron pauses rather
-than replays when the checkpoint requires the original interactive catalog or
-connector session, or when the **action's own** five continuations are spent.
-An instance-wide rolling limit is not a terminal failure. The transaction checks
-the trusted actor, running status, revision, heartbeat, ownership and lease, then
-writes `paused`, `recovery_pause_reason` and a correlated user-visible notice.
-It preserves the original request and receipts. A fresh Ask request must use
-the user's normal authenticated entry point; it does not replay a tool or
-certify that an already submitted external operation failed. The normal queue
-worker can claim the next item once no running action remains. Node/plan work,
-independent Gear and ambiguous dispatch leases retain their own ownership rules.
+A new run cannot inherit a private Ask catalog session or selected connector
+from a recovery snapshot. If the original owner is gone and a standalone turn
+needs that admission, the watchdog records a pause; it does not open a different
+account or fall back to ordinary tools. It also pauses a stranded prepared
+handoff, an interrupted contextual attempt still in flight, and an abandoned
+evidence-only report instead of issuing yet another inference. A public
+`context` marker alone is **not** reason to pause a completed checkpoint.
 
-Deploy migration `20261203010000_pause_stalled_assistant_turn.sql` **before**
-deploying the cron. Without the RPC, the cron reports a failed recovery check;
-it never falls back to an unguarded update. Existing turns in the 24-hour
-discovery window do not need a manual reset.
+For a canvas node, a redelivery that finds the original turn still in flight is
+not permission to run the node again. After 15 minutes of inactivity, the
+watchdog can pause the **original user action only**. This also covers a lost
+evidence-only handoff, report, or final pause. No response node needs to exist
+for the initial crash. If the checkpoint already names a response, it must
+still be a child of the original target in the same instance and site.
+
+The action's admitted node ID, generation and current revision must match the
+snapshot. Cron compares its saved fingerprint with the same canonical node and
+direct-input fingerprint used by the executor (including the implicit parent).
+One scoped database read returns those bounded inputs and their digest. The
+pause transaction rechecks the digest under scoped locks so an edit between
+fingerprinting and the write cannot be mistaken for the original inputs. A
+non-running target, fresh target/response heartbeat, pending or cancelled response, changed graph,
+busy node writer, superseding request, managed plan, lease or provider wait
+prevents the pause. Inputs over 2 MiB, graphs over 64 direct links and targets
+with more than 128 direct children are left untouched. The watchdog doesn't
+rewrite the target, outputs, plan, saved evidence or queued work. The pause
+releases the running-action gate; it does
+not establish whether a provider completed an operation.
+
+For legacy stalled standalone turns the **action's own** five respawns can
+still exhaust recovery. An instance-wide rolling cap is not a terminal
+failure. `pause_stalled_assistant_turn` locks the exact running action and
+rechecks scope, phase, revision, supersession, leases, recent heartbeats,
+provider deadline and managed ownership. The pause, reason and correlated
+timeline notice commit together, preserving the request and receipts and
+releasing the running-action gate. The notice does not prompt a resend, claim
+success, or assert that an external effect failed. Node/plan work and
+ambiguous dispatch leases are not taken over. Independently admitted direct
+Gear turns use their own action heartbeat and tool-observation timestamps;
+pausing one never sends a channel message or changes a sibling turn.
+
+Apply [the updated stale pause RPC](../supabase/migrations/20261210021000_pause_stalled_assistant_recovery.sql)
+after `20261203010000_pause_stalled_assistant_turn.sql` and **before deploying
+the cron**. The five-argument signature remains available for non-node work and
+cannot pause a node. The service-only node overload additionally requires the
+node ID, generation, canonical fingerprint and database graph version. A missing
+RPC or unconfirmed check does not fall back to the old signature or spawn a
+workflow. Updating the code or running the offline tests does not deploy the
+migration.
 
 ## Offline validation
 
@@ -131,4 +198,7 @@ Focused Jest coverage lives in `assistant-stale-recovery.test.ts`,
 assistant respawn cron route tests, and existing recovery/workflow regression
 suites. Tests cover fresh/stale boundaries, legacy snapshots, evidence handling,
 concurrent claims, stale writers, cancellation, node binding, redaction and the
-real Workflow compiler boundary without provider calls.
+real Workflow compiler boundary without provider calls. Run
+`node --test src/app/api/cron/assistant-respawn/__tests__/stalled-pause.test.mjs`
+for the in-memory PostgreSQL checks of the pause transaction, graph edit races,
+streaming outputs and pending-work admission.

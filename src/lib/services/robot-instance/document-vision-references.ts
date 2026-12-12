@@ -5,6 +5,9 @@ import type { DocumentReadResult } from '@/app/api/agents/tools/read_document/ty
 
 const REFERENCE = Symbol('documentVisionReference');
 const PREFIX = '[PDF image reference]: ';
+export function isSavedDocumentImagePart(part: any): boolean {
+  return part?.type === 'text' && typeof part.text === 'string' && part.text.startsWith(PREFIX);
+}
 const MAX_IMAGES = 5;
 const MAX_CHARS = 8 * 1024 * 1024;
 type Reference = { version: 1; args: ReadDocumentToolParams; page: number; index: number; sha256: string };
@@ -48,7 +51,7 @@ export async function hydrateDocumentImages(messages: any[]): Promise<void> {
     if (message?.role !== 'user' || !Array.isArray(message.content)) continue;
     for (let index = 0; index < message.content.length; index++) {
       const part = message.content[index];
-      if (part?.type !== 'text' || typeof part.text !== 'string' || !part.text.startsWith(PREFIX)) continue;
+      if (!isSavedDocumentImagePart(part)) continue;
       // Failure remains explicit and carries no arbitrary downloader/decoder error.
       message.content[index] = { type: 'text', text: 'PDF image unavailable: the saved image could not be restored or exceeded the vision budget. It is NOT visible. Do not infer its contents; use read_document again or ask the user to resend the PDF.' };
       try {

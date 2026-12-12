@@ -68,6 +68,33 @@ it.each([false, true])('arbitrates concurrent identical submissions, including s
   expect((start as jest.Mock).mock.calls[0][1][13].userMessageLogId).toBe(replay.user_log_id);
 });
 
+it.each(['paused', 'wrong actor', 'wrong request', 'untrusted'])('reconciles a failed first-send run and only its original checkpoint: %s', async state => {
+  let fail!: (status: string) => void;
+  jest.mocked(start).mockResolvedValue({ runId: 'fixture-run', status: new Promise(resolve => { fail = resolve; }) } as never);
+  const body = { ...base, instance_id: undefined, user_id: randomUUID() };
+  const response = await post(body);
+  const [created, , , authenticated, , , , , , , , , , options] = (start as jest.Mock).mock.calls[0][1];
+  expect(authenticated).toBe(user);
+  const id = options.userMessageLogId;
+  db.query(`UPDATE instance_logs SET details=details || '{"status":"paused","recovery_pause_reason":"execution_interrupted"}'::jsonb WHERE id='${id}'`);
+  if (state === 'wrong actor') db.query(`UPDATE instance_logs SET user_id='${body.user_id}'`);
+  if (state === 'wrong request') db.query(`UPDATE instance_logs SET details=jsonb_set(details,'{request_id}','"another-request"')`);
+  if (state === 'untrusted') db.query('UPDATE instance_logs SET trusted_user_action=false');
+  fail('failed');
+  const text = await response.text();
+  expect(text).toContain(`event: ${state === 'paused' ? 'paused' : 'unconfirmed'}`);
+  expect(text).not.toMatch(/event: (error|completed)|assistant_response|retry/i);
+  if (state === 'paused') {
+    expect(text).toContain('ASSISTANT_INTERRUPTED_PAUSED');
+    const replay = await post(body);
+    expect(replay.status).toBe(202);
+    expect(await replay.json()).toEqual({ code: 'ASSISTANT_REQUEST_RECORDED', replayed: true,
+      instance_id: created, user_log_id: id, action_status: 'paused' });
+  }
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(count('instance_logs')).toBe(1);
+});
+
 it.each([false, true])('only one concurrently conflicting body can start, first send: %s', async firstSend => {
   const body = { ...base, instance_id: firstSend ? undefined : instance };
   const results = await Promise.all([post(body), post({ ...body, context: 'different context' })]);
@@ -78,7 +105,10 @@ it.each([false, true])('only one concurrently conflicting body can start, first 
 
 it('binds all meaningful execution fields, including ordinary vs linked connector requests', async () => {
   expect((await post(base)).status).toBe(200);
-  for (const change of [{ message: 'Changed' }, { instance_node_id: randomUUID() }, { execution_mode: 'harness' },
+  // Exercise idempotency *after* scoped node admission, not a nonexistent resource.
+  const nodeId = randomUUID();
+  db.query(`INSERT INTO instance_nodes(id,site_id,instance_id,type) VALUES ('${nodeId}','${site}','${instance}','prompt')`);
+  for (const change of [{ message: 'Changed' }, { instance_node_id: nodeId }, { execution_mode: 'harness' },
     { tools: ['x'] }, { use_sdk_tools: true }, { expected_results_amount: 2 }, { system_prompt: 'plan' },
     { skill_mode: 'required', skill_slugs: ['other-skill'] }, { connector_id_hint: connector }]) {
     const result = await post({ ...base, ...change }, 'connector_id_hint' in change);
@@ -188,4 +218,16 @@ it('does not add native sources to another member’s instance, even when the in
   expect(await response.json()).toMatchObject({execution_started:false,error:{code:'ASK_RECORDS_REQUIRE_OWNER'}});
   expect(count('instance_logs')).toBe(0);
   expect(start).not.toHaveBeenCalled();
+});
+
+
+it.each([true,false])('cannot insert or dispatch a generic Canvas node action even with no screen hint (keyed: %s)',async keyed=>{
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:true,userId:null,siteId:null});
+  const node=randomUUID();db.query(`INSERT INTO instance_nodes VALUES ('${node}','${site}','${instance}','generate-canvas')`);
+  const body={...base,instance_node_id:node,request_id:keyed?randomUUID():undefined,context:JSON.stringify({nodeType:'prompt'})};
+  const denied=await post(body);expect(denied.status).toBe(409);expect((await denied.json()).execution_started).toBe(false);
+  expect(count('instance_logs')).toBe(0);expect(start).not.toHaveBeenCalled();
+  db.query(`UPDATE instance_nodes SET type='generate-image' WHERE id='${node}'`);
+  expect((await post(body)).status).toBe(200);expect(count('instance_logs')).toBe(1);
+  expect(db.query('SELECT generic_node_checked FROM instance_logs')).toBe('t');expect(start).toHaveBeenCalledTimes(1);
 });

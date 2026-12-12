@@ -8,6 +8,8 @@ export interface AssistantExecutionOptions {
   ownerConnectorContext?: true;
   /** Caller hydrated user assets before adding native Records. Never resolve media from the private model transcript. */
   privateAssetsHydrated?: true;
+  /** Report only checkpointed evidence: never resolve URLs or re-read saved PDF pages. */
+  checkpointMediaOnly?: true;
   maxOutputTokens?: number;
   use_sdk_tools?: boolean;
   provider?: AIProvider;

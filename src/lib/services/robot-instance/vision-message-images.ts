@@ -4,7 +4,7 @@
  */
 
 import { fetchTwilioMedia, isTwilioMediaUrl } from '@/lib/services/twilio/fetchTwilioMedia';
-import { dehydrateDocumentImage, hydrateDocumentImages } from './document-vision-references';
+import { dehydrateDocumentImage, hydrateDocumentImages, isSavedDocumentImagePart } from './document-vision-references';
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 // Symbols survive in-process object spreads but are never sent in JSON to the
@@ -75,6 +75,17 @@ function withImageUrl(part: any, dataUrl: string): any {
     return { ...part, image_url: dataUrl };
   }
   return { ...part, image_url: { ...part.image_url, url: dataUrl } };
+}
+
+/** Pure projection for status reports. Omit external media (including URLs the
+ * model provider could fetch directly) without touching saved text/tool receipts. */
+export function checkpointTextEvidence(messages: any[]): any[] {
+  return messages.map(message => !Array.isArray(message?.content) ? message : ({
+    ...message,
+    content: message.content.map((part: any) => part?.type === 'text' && !isSavedDocumentImagePart(part) ? part : ({
+      type: 'text', text: '[Media unavailable: the checkpoint contains no saved visual evidence for this part. Do not infer its contents.]',
+    })),
+  }));
 }
 
 export async function hydrateMessageImages(messages: any[]): Promise<any[]> {

@@ -98,7 +98,8 @@ describe('requirement execution has one canonical assistant path', () => {
 
   it('uses the same context/prompt preparation and turn implementations as interactive execution', () => {
     expectImportedCall(`${assistant}/workflow.ts`, `${assistant}/steps`, 'prepareAssistantContext');
-    expectImportedCall(`${assistant}/workflow.ts`, `${assistant}/assistant-turn`, 'processAssistantTurn');
+    expectImportedCall(`${assistant}/workflow.ts`, `${assistant}/interactive-assistant-turn`, 'processInteractiveAssistantTurn');
+    expectImportedCall(`${assistant}/interactive-assistant-turn.ts`, `${assistant}/assistant-turn-core`, 'processAssistantTurn');
     for (const [wrapper, implementation, name] of [
       ['steps', 'assistant-context', 'prepareAssistantContext'],
       ['assistant-turn', 'assistant-turn-core', 'processAssistantTurn'],

@@ -2,10 +2,14 @@ import toolScreenMap from './tool-screen-map.json';
 import { readScreenAccess, ScreenAccessReadError } from './screen-access-read';
 
 /** Host-owned scope captured in a closure; never read from model/tool arguments. */
-export type ToolScreenScope = { siteId: string; userId?: string };
-export type ToolScreenAccess = { isAdmin: boolean; blockedScreens: readonly string[] };
+export type ToolScreenScope = { siteId: string; userId?: string; screenHost?: {
+  /** Supplied only by the dedicated user-delegated screen catalog, never from JSON. */
+  authorize: () => Promise<ReadonlySet<string>>;
+  screen: 'assets' | 'canvases' | 'contentCreator';
+} };
+export type ToolScreenAccess = { isAdmin: boolean; isSiteOwner?: boolean; blockedScreens: readonly string[] };
 type ToolScreenRule = {
-  screens: string[] | null; adminOnly?: boolean; requiresUser?: boolean;
+  screens: string[] | null; adminOnly?: boolean; siteOwnerOnly?: boolean; requiresUser?: boolean;
   allowTenantSwitch?: boolean; bindActor?: boolean;
   bindActorActions?: string[];
 };
@@ -30,6 +34,9 @@ export class ToolScreenAccessUnavailable extends Error {
 export function canUseToolScreen(name: string, access: ToolScreenAccess | null): boolean {
   const rule = Object.hasOwn(rules, name) ? rules[name] : undefined;
   if (!rule) return false;
+  // A site_members role (even admin/owner) does not exempt a member from
+  // records' assigned-row RLS. Only actual ownership proves full row scope.
+  if (rule.siteOwnerOnly && !access?.isSiteOwner) return false;
   if (rule.screens === null && !rule.requiresUser && !rule.adminOnly) return true;
   if (!access) return false;
   if (access.isAdmin) return true;
@@ -94,7 +101,7 @@ export async function loadToolScreenAccess(scope?: ToolScreenScope): Promise<Too
         if (!site) return null;
         // Effective access + canonical ownership are sufficient. An unrelated
         // membership-table outage must not veto a verified site owner.
-        if (site.user_id === userId) return { isAdmin: true, blockedScreens: [] };
+        if (site.user_id === userId) return { isAdmin: true, isSiteOwner: true, blockedScreens: [] };
         const roleData = await readScreenAccess('roles', async signal => {
           const [ownership, membership] = await Promise.all([
             supabaseAdmin.from('site_ownership').select('site_id').eq('site_id', siteId)
@@ -105,7 +112,8 @@ export async function loadToolScreenAccess(scope?: ToolScreenScope): Promise<Too
           const failed = [ownership, membership].find(result => result.error);
           return { data: { ownership: ownership.data, membership: membership.data }, error: failed?.error, status: failed?.status };
         });
-        if (roleData.ownership || ['owner', 'admin'].includes(roleData.membership?.role)) return { isAdmin: true, blockedScreens: [] };
+        if (roleData.ownership) return { isAdmin: true, isSiteOwner: true, blockedScreens: [] };
+        if (['owner', 'admin'].includes(roleData.membership?.role)) return { isAdmin: true, blockedScreens: [] };
         if (!roleData.membership) return null;
         const blocked = roleData.membership.blocked_screens;
         if (blocked != null && (!Array.isArray(blocked) || blocked.some(screen => typeof screen !== 'string'))) return null;

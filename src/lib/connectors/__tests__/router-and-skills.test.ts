@@ -145,6 +145,44 @@ test('provider/connector outage preserves native results and never exposes raw d
   expect(JSON.stringify(result)).not.toContain('private upstream');
 });
 
+test.each(['search', 'list'] as const)('native Records %s does not turn a disabled connector host into a manager request', async action => {
+  const categories = { ...native, name: 'record_category', description: 'List record categories',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['list'] } }, required: ['action'] } };
+  const router = toolsRouterTool([categories, connectorGateway()], scope);
+  const result = await router.execute({ action, query: 'record_category record list database categories records' });
+  expect(result).toMatchObject({ success: true, tools: [{ name: categories.name }], connector_status: 'unavailable' });
+  expect(result).not.toHaveProperty('connector_error');
+  expect(result).not.toHaveProperty('connector_recovery');
+  expect(result.hint).toContain('native Makinari');
+  expect(result.hint).not.toMatch(/workspace manager/i);
+  expect(categories.execute).not.toHaveBeenCalled();
+
+  const call = { action: 'call' as const, name: categories.name, args: '{"action":"list"}' };
+  expect(await router.execute(call)).toMatchObject({ success: true, name: categories.name });
+  expect(categories.execute).toHaveBeenCalledWith({ action: 'list' });
+  jest.mocked(loadToolScreenAccess).mockResolvedValue({ isAdmin: false, blockedScreens: ['records'] });
+  expect(await router.execute(call)).toMatchObject({ success: false, code: 'TOOL_SCREEN_ACCESS_DENIED' });
+  expect(categories.execute).toHaveBeenCalledTimes(1);
+});
+
+test.each(['origin', 'account', 'pinned'])('disabled connector keeps recovery and excludes native Records for an explicit %s search', async selector => {
+  const router = toolsRouterTool([{ ...native, name: 'record_category' }, connectorGateway(undefined, selector === 'pinned')], scope);
+  const filter = selector === 'account' ? { connector_id: randomUUID() } : selector === 'origin' ? { tool_origin: 'provider' } : {};
+  expect(await router.execute({ action: 'search', query: 'record_category', ...filter })).toMatchObject({
+    success: false, tools: [], connector_error: 'HOST_DISABLED', connector_recovery: { action: 'ask_manager' },
+  });
+  expect(native.execute).not.toHaveBeenCalled();
+});
+
+test('a provider cursor failure on a mixed page retains its scoped recovery', async () => {
+  runtime.search.mockRejectedValueOnce(new ConnectorError('STALE_CURSOR', 'Expired', 409));
+  const router = toolsRouterTool([native, connectorGateway(async () => context)], scope);
+  const result = await router.execute({ action: 'list', connector_cursor: 'previous-page' });
+  expect(result).toMatchObject({ success: true, tools: [{ name: native.name }], connector_error: 'STALE_CURSOR',
+    connector_recovery: { action: 'restart_search' } });
+  expect(result.hint).toContain('only to connected accounts');
+});
+
 test('fatal host recovery exceptions still escape connector routing', async () => {
   const error = Object.assign(new Error('Recovery stopped'), { name: 'RecoveryError' });
   const gateway = { ...connectorGateway(async () => context), execute: jest.fn(async () => { throw error; }) };

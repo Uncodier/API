@@ -4,31 +4,17 @@ import { z } from 'zod';
 const DeleteRecordSchema = z.object({
   record_id: z.string().uuid(),
   site_id: z.string().uuid(),
+  actor_id: z.string().uuid(),
 });
 
 export async function deleteRecordCore(params: any) {
   const validated = DeleteRecordSchema.parse(params);
 
-  // We need to fetch the record first to have the row data for the webhook payload
-  const { data: record, error: fetchError } = await supabaseAdmin
-    .from('records')
-    .select('*')
-    .eq('id', validated.record_id)
-    .eq('site_id', validated.site_id)
-    .single();
-    
-  if (fetchError || !record) {
-    throw new Error(`Failed to fetch record for deletion: ${fetchError?.message || 'Not found'}`);
-  }
-
-  const { error } = await supabaseAdmin
-    .from('records')
-    .delete()
-    .eq('id', validated.record_id)
-    .eq('site_id', validated.site_id);
-
-  if (error) {
-    throw new Error(`Failed to delete record: ${error.message}`);
+  const { data: record, error } = await supabaseAdmin.rpc('assistant_trash_record', {
+    p_site_id: validated.site_id, p_record_id: validated.record_id, p_actor_id: validated.actor_id,
+  });
+  if (error || !record) {
+    throw new Error(`Failed to trash record: ${error?.message || 'No receipt'}`);
   }
 
   // Trigger db_event for workflows

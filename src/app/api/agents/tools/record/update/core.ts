@@ -19,7 +19,7 @@ export async function updateRecordCore(params: any) {
   const { record_id, site_id, ...updates } = validated;
 
   // We need to generate a new embedding if fields affecting it are updated
-  if (updates.title || updates.description || updates.summary || updates.data) {
+  if ([updates.title, updates.description, updates.summary, updates.data].some(value => value !== undefined)) {
     try {
       // Fetch existing record to combine old and new values for a complete embedding
       const { data: existingRecord } = await supabaseAdmin
@@ -27,6 +27,7 @@ export async function updateRecordCore(params: any) {
         .select('title, description, summary, data')
         .eq('id', record_id)
         .eq('site_id', site_id)
+        .is('deleted_at', null)
         .single();
 
       if (existingRecord) {
@@ -59,6 +60,7 @@ export async function updateRecordCore(params: any) {
     .update(updates)
     .eq('id', record_id)
     .eq('site_id', site_id)
+    .is('deleted_at', null)
     .select()
     .single();
 

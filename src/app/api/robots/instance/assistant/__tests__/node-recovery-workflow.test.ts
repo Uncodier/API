@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
-import { ASSISTANT_FAILURE_MESSAGE } from '@/lib/services/robot-instance/assistant-failure-policy';
+import { interruptedPauseMessage } from '../interrupted-pause-policy';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 function setup() {
@@ -18,6 +18,9 @@ function setup() {
   const beginRecoveryStep = jest.fn<typeof import('../assistant-recovery-steps').beginRecoveryStep>().mockResolvedValue('saved');
   const guardRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue(true);
   const checkpointRecoveryStep = jest.fn<typeof import('../assistant-recovery-steps').checkpointRecoveryStep>().mockResolvedValue('saved');
+  const recoverSettledTurnStep = jest.fn<AsyncMock>().mockResolvedValue({ status: 'ready', evidenceOnly: true,
+    messages: transcript, interruptionContext: 'Interrupted: check existing evidence' });
+  const interruptedPause = jest.fn<AsyncMock>().mockResolvedValue('paused');
   const spawnSilentContinueStep = jest.fn<AsyncMock>().mockResolvedValue(true);
   const sleep = jest.fn<AsyncMock>().mockResolvedValue(undefined);
   const completeUserMessageStep = jest.fn<AsyncMock>();
@@ -32,10 +35,11 @@ function setup() {
   });
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
     workflow: { sleep },
-    '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE },
+    './interrupted-pause-step': { pauseInterruptedAssistantStep: interruptedPause },
+    './interrupted-pause-policy': { interruptedPauseMessage },
     '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
     '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },
-    './assistant-turn': { processAssistantTurn }, './steps': { prepareAssistantContext, bindDirectPromptAgentStep },
+    './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn }, './steps': { prepareAssistantContext, bindDirectPromptAgentStep },
     './plan-steps': { getActiveInstancePlan, executePlanStep },
     './persist-and-fail-steps': { completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep,
       persistUserMessageStep: async () => ({ id: 'user-log' }) },
@@ -43,7 +47,7 @@ function setup() {
       isIncompleteTurn: (r: any) => !r.isDone || !r.text?.trim(), SILENT_CONTINUE_PROMPT: 'silent continue',
     },
     './assistant-respawn-steps': { spawnSilentContinueStep },
-    './assistant-recovery-steps': { prepareRecoveryStep, beginRecoveryStep, guardRecoveryStep, checkpointRecoveryStep },
+    './assistant-recovery-steps': { prepareRecoveryStep, beginRecoveryStep, guardRecoveryStep, checkpointRecoveryStep, recoverSettledTurnStep },
   });
   const run = (options: any = { userMessageLogId: 'user-log' }) => workflow.runAssistantWorkflow(
     'instance', 'Publish the connected video', 'site', 'user', execution.customTools, false,
@@ -52,7 +56,7 @@ function setup() {
   );
   return { run, context, execution, transcript, processAssistantTurn, prepareRecoveryStep, beginRecoveryStep, guardRecoveryStep,
     checkpointRecoveryStep, spawnSilentContinueStep, completeUserMessageStep, pauseUserMessageStep,
-    markAssistantFailedStep, prepareAssistantContext, bindDirectPromptAgentStep, getActiveInstancePlan, executePlanStep, result, sleep };
+    markAssistantFailedStep, prepareAssistantContext, bindDirectPromptAgentStep, getActiveInstancePlan, executePlanStep, result, sleep, recoverSettledTurnStep, interruptedPause };
 }
 
 describe('node execution continuation workflow', () => {
@@ -113,38 +117,48 @@ describe('node execution continuation workflow', () => {
     expect(h.executePlanStep).not.toHaveBeenCalled();
   });
 
-  it('silently continues a safely released transient failure without marking or checkpointing it', async () => {
+  it('continues in the same admitted interactive run with the saved tool reply and original actor', async () => {
     const h = setup();
-    h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true });
-    expect(await h.run()).toMatchObject({ execution_status: 'continuing' });
-    expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
-    expect(h.spawnSilentContinueStep).toHaveBeenCalledWith(expect.objectContaining({ userMessageLogId: 'user-log', generation: 0 }));
+    h.context.instanceNodeId = undefined; h.context.connectorAgentId = 'bound-agent';
+    h.bindDirectPromptAgentStep.mockResolvedValue(true);
+    const receipt = {role:'tool',tool_call_id:'call-1',content:'{"post_id":"accepted"}'};
+    h.recoverSettledTurnStep.mockResolvedValue({status:'ready', messages:[...h.transcript,receipt], interruptionContext:'Continue with saved evidence', evidenceOnly:false});
+    h.processAssistantTurn.mockResolvedValueOnce({ interrupted: true }).mockImplementationOnce(async (context, messages) => {
+      expect(context).toMatchObject({ settledRecovery:'context', catalogUserSession:true, connectorAgentId:'bound-agent',
+        recoveryScope: {userMessageLogId:'user-log', userId:'user'} });
+      expect(context.systemPrompt).toContain('Continue with saved evidence');
+      expect(messages.at(-1)).toEqual(receipt);
+      return h.result(messages,'Published.',true);
+    });
+    expect(await h.run({userMessageLogId:'user-log',catalogUserSession:true,callerSource:'interactive',executionMode:'direct'})).toMatchObject({assistant_response:'Published.'});
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
-    expect(h.checkpointRecoveryStep).not.toHaveBeenCalled();
-    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    expect(h.checkpointRecoveryStep).toHaveBeenCalledTimes(1);
+    expect(h.completeUserMessageStep).toHaveBeenCalledWith('user-log',0);
   });
 
-  it('does not start a downgraded continuation from an older retry envelope', async () => {
+  it('pauses when private source access is revoked, without a downgraded continuation', async () => {
     const h = setup();
-    h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true, retryNotBefore: Date.now() + 1000 });
-    expect(await h.run({ userMessageLogId: 'user-log', catalogUserSession: true })).toMatchObject({ success: false });
+    h.processAssistantTurn.mockResolvedValue({ recoveryUnavailable:true,recoveryCode:'private_context_unavailable' });
+    expect(await h.run({ userMessageLogId: 'user-log', catalogUserSession: true })).toMatchObject({ success: false, code:'ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE' });
     expect(h.sleep).not.toHaveBeenCalled();
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 
-  it('returns a safe terminal message when continuation is exhausted', async () => {
+  it('pauses with a specific reason, not failed, when the contextual attempt is spent', async () => {
     const h = setup();
-    h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true });
-    h.spawnSilentContinueStep.mockResolvedValue(false);
-    expect(await h.run()).toMatchObject({ execution_status: 'failed', assistant_response: ASSISTANT_FAILURE_MESSAGE });
-    expect(h.markAssistantFailedStep).toHaveBeenCalledTimes(1);
+    h.processAssistantTurn.mockResolvedValue({ interrupted: true });
+    h.recoverSettledTurnStep.mockResolvedValueOnce({status:'ready', messages:h.transcript, interruptionContext:'saved', evidenceOnly:true}).mockResolvedValueOnce({status:'paused'});
+    expect(await h.run()).toMatchObject({ execution_status: 'paused', reason:'recovery_exhausted' });
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
+    expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
   });
 
   it('does not mark an ambiguously admitted continuation failed', async () => {
     const h = setup();
-    h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true });
-    h.spawnSilentContinueStep.mockResolvedValue(false);
-    h.guardRecoveryStep.mockResolvedValueOnce(true).mockResolvedValue(false);
+    h.processAssistantTurn.mockResolvedValue({ interrupted: true });
+    h.recoverSettledTurnStep.mockResolvedValue({status:'unconfirmed'});
     expect(await h.run()).toMatchObject({ execution_status: 'unconfirmed' });
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
   });
@@ -152,28 +166,33 @@ describe('node execution continuation workflow', () => {
   it('waits durably for Retry-After before requesting a continuation', async () => {
     const h = setup();
     const deadline = Date.now() + 3600000;
-    h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true, retryNotBefore: deadline });
-    h.spawnSilentContinueStep.mockImplementation(async () => {
+    h.processAssistantTurn.mockResolvedValueOnce({ interrupted: true, retryNotBefore: deadline }).mockImplementationOnce(async (_context, messages) => {
       expect(h.sleep).toHaveBeenCalledTimes(1);
-      return true;
+      return h.result(messages, 'Result reported.', true);
     });
-    expect(await h.run()).toMatchObject({ execution_status: 'continuing' });
+    expect(await h.run()).toMatchObject({ execution_status: 'paused', code:'ASSISTANT_EVIDENCE_DELIVERED' });
     expect(h.sleep.mock.calls[0][0].getTime()).toBe(deadline);
   });
 
   it('does not continue after cancellation during the provider wait', async () => {
     const h = setup();
-    h.processAssistantTurn.mockResolvedValue({ recoverableFailure: true, retryNotBefore: Date.now() + 1000 });
-    h.guardRecoveryStep.mockResolvedValue(false);
-    expect(await h.run()).toMatchObject({ execution_status: 'unconfirmed' });
+    h.processAssistantTurn.mockResolvedValue({ interrupted: true, retryNotBefore: Date.now() + 1000 });
+    h.beginRecoveryStep.mockResolvedValueOnce('saved').mockResolvedValueOnce('superseded');
+    expect(await h.run()).toMatchObject({ execution_status: 'superseded' });
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 
-  it('does not respawn arbitrary errors or expose their internal path', async () => {
+  it('a lost step reply can report evidence, but cannot replay a node writer or start a plan', async () => {
     const h = setup();
-    h.processAssistantTurn.mockRejectedValue(new Error('FatalError: step//internal/private/assistant-turn'));
+    h.processAssistantTurn.mockRejectedValueOnce(new Error('FatalError: step//internal/private/assistant-turn'))
+      .mockImplementationOnce(async (context,messages) => {
+        expect(context.settledRecovery).toBe('evidence_only');
+        return h.result(messages,'The publication has not been confirmed.',true);
+      });
     const result = await h.run();
-    expect(result).toMatchObject({ execution_status: 'failed', assistant_response: ASSISTANT_FAILURE_MESSAGE });
+    expect(result).toMatchObject({ execution_status: 'paused', assistant_response:'The publication has not been confirmed.' });
+    expect(h.getActiveInstancePlan).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain('step//internal');
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });

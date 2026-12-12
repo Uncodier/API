@@ -2,13 +2,18 @@ import { connectorObservation, observedToolName } from '@/lib/connectors/connect
 import { isRecord, type AssistantRecoverySnapshot } from './assistant-recovery-schema';
 import { ownerConnectorTranscript } from './owner-connector-transcript';
 
+const OWNER_NOTICE = 'The owner-only connector context was not saved here. Do not replay completed connector calls or infer their contents.';
+const PRIVATE_BATCH_NOTICE = 'Private tool context omitted. Do not replay the batch or infer its outcome. Reconcile in the original system.';
+
 /** Project only a detached, validated checkpoint copy. The live model still receives
- * its exact references/receipts. A respawn is not authorized to replay private calls. */
-export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySnapshot, 'messages'>, privateAsk: boolean): void {
+ * its exact references/receipts. Report private call/unknown-effect evidence, not
+ * mere catalog capability or a discovery-only observation. Safe to re-project. */
+export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySnapshot, 'messages'>, privateAsk: boolean): boolean {
   const owner = privateAsk ? ownerConnectorTranscript(checkpoint.messages) : undefined;
+  let restricted = !!owner;
   if (owner) {
     checkpoint.messages = [...checkpoint.messages.slice(0, owner.start), {
-      role: 'assistant', content: 'The owner-only connector context was not saved here. Do not replay completed connector calls or infer their contents.',
+      role: 'assistant', content: OWNER_NOTICE,
     }];
   }
   // The host rebuilds its system prompt on every resume. Do not duplicate its
@@ -17,6 +22,7 @@ export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySna
   const { messages } = checkpoint;
   const results = new Map<string, Record<string, unknown>>();
   for (const message of messages) {
+    if (isRecord(message) && message.role === 'assistant' && (message.content === OWNER_NOTICE || message.content === PRIVATE_BATCH_NOTICE)) restricted = true;
     if (isRecord(message) && message.role === 'tool' && typeof message.tool_call_id === 'string') {
       results.set(message.tool_call_id, message);
     }
@@ -28,14 +34,15 @@ export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySna
       const result = typeof call.id === 'string' ? results.get(call.id) : undefined;
       const observation = connectorObservation(call.function.name, call.function.arguments, result?.content);
       if (!observation) continue;
+      if (observation.action === 'call' || observation.action === 'connector') restricted = true;
       // A call can include parallel calls, prose and reasoning; later messages
       // can quote the receipt. Never restore those as ordinary shared history.
       // An unparseable/oversized routed call may also have been an HR call.
       if (observation.tool_origin === 'hr' || (observation.action === 'connector' && !observation.tool_origin)) {
         checkpoint.messages = [...messages.slice(0, messages.indexOf(message)), {
-          role: 'assistant', content: 'Private tool context omitted. Do not replay the batch or infer its outcome. Reconcile in the original system.',
+          role: 'assistant', content: PRIVATE_BATCH_NOTICE,
         }];
-        return;
+        return true;
       }
       call.function.name = observedToolName(call.function.name);
       call.function.arguments = JSON.stringify(observation);
@@ -45,4 +52,5 @@ export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySna
       }
     }
   }
+  return restricted;
 }

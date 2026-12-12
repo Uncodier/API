@@ -1,3 +1,8 @@
+// Private screen turns build this disjoint actor-bound catalog before routeTools.
+export async function getScreenAssistantTools(session:import('@/lib/canvas/assistant/session').ScreenSession) {
+  const { getScreenAssistantTools: build } = await import('@/lib/canvas/assistant/registry');
+  return build(session);
+}
 import { normalizePhoneForStorage } from '@/lib/utils/phone-normalizer';
 import { assistantConnectorContext, type ConnectorContextResolver } from '@/lib/connectors/host-context';
 import { readToolExecutionContext, type ToolExecutionContext } from '@/lib/services/tool-execution-context';
@@ -61,6 +66,7 @@ import { assetsTool } from '@/app/api/agents/tools/assets/assistantProtocol';
 import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistantProtocol';
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
 import { recordTool } from '@/app/api/agents/tools/record/assistantProtocol';
+import { guardToolScreen } from '@/app/api/agents/tools/router/screen-access';
 import { workflowsTool } from '@/app/api/agents/tools/workflows/assistantProtocol';
 import { copywritingTool } from '@/app/api/agents/tools/copywriting/assistantProtocol';
 import { sendWhatsAppTool } from '@/app/api/agents/tools/sendWhatsApp/assistantProtocol';
@@ -125,10 +131,8 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = uiMediaOutputType
-    ? customTools.filter((customTool) =>
-        !mediaToolNames.has(customTool?.name) || customTool.name === allowedMediaTool)
-    : customTools;
+  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' &&
+    (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
     generateImageTool(siteId, instanceId),
     generateVideoTool(siteId, instanceId),
@@ -190,7 +194,9 @@ export const getAssistantToolDefinitions = (
     categoriesTool(siteId, userId),
     instancePlanTool(siteId, instanceId, userId, requirementId),
     recordCategoryTool(siteId),
-    recordTool(siteId),
+    // Raw definitions are exported too. Keep the service-backed handler guarded
+    // even if a consumer invokes it without the instance's discovery router.
+    guardToolScreen(recordTool(siteId, userId), { siteId, userId }),
     workflowsTool(siteId, userId),
     copywritingTool(siteId, userId),
     sendWhatsAppTool(siteId),

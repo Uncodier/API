@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { RetryableError } from '@workflow/errors';
 import { execution, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 
 let db: ReturnType<typeof recoveryDatabase>;
@@ -9,6 +10,10 @@ const planExecute = jest.fn<(...args: any[]) => Promise<any>>();
 const getPlan = jest.fn<(...args: any[]) => Promise<any>>();
 const complete = jest.fn<(...args: any[]) => Promise<void>>();
 const getTools = jest.fn<(...args: any[]) => Promise<any>>();
+jest.unstable_mockModule('workflow', () => ({
+  getStepMetadata: () => ({ attempt: 1, stepId: 'step_status' }), RetryableError,
+  sleep: async () => { throw new Error('Unexpected timer'); },
+}));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: (table: string) => db.from(table) } }));
 jest.unstable_mockModule('@/lib/services/workflow-robot/procurement-access', () => ({
   canReadProcurementWorkflowInstanceAsActor: async () => true,

@@ -207,6 +207,35 @@ it('denies execution before parsing or side effects, ignores spoofed model ident
   expect(supabaseAdmin.rpc).toHaveBeenCalledWith('site_user_has_effective_access', { p_site_id: scope.siteId, p_user_id: scope.userId });
 });
 
+it('keeps all record actions behind actual row-unrestricted ownership, not screen visibility or role labels', async () => {
+  const record = tool('record');
+  const actions = ['bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'];
+  const aliases = actions.map(tool);
+  const router = routeTools([record, ...aliases], scope).find(t => t.name === 'tools')!;
+  const call = (action: string, extra = {}) => router.execute({ action: 'call', name: 'record', args: { action, ...extra } });
+  for (const memberRole of ['collaborator', 'admin', 'owner']) {
+    role = memberRole;
+    expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [] });
+    expect(await router.execute({ action: 'search', query: 'record' })).toMatchObject({ tools: [] });
+    expect(await router.execute({ action: 'describe', name: 'record' })).toMatchObject({ status: 403 });
+    for (const action of [...actions, 'list', 'create', 'update', 'delete']) {
+      expect(await call(action, { isSiteOwner: true })).toMatchObject({ status: 403, executed: false });
+    }
+  }
+  expect(record.execute).not.toHaveBeenCalled();
+  ownership = true;
+  expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [{ name: 'record' }] });
+  for (const action of actions) {
+    expect(await call(action)).toMatchObject({ success: true });
+    expect(await router.execute({ action: 'call', name: action })).toMatchObject({ status: 403 });
+  }
+  for (const alias of aliases) expect(alias.execute).not.toHaveBeenCalled();
+  expect(await call('bulk_delete', { user_id: otherUser })).toMatchObject({ status: 403 });
+  ownership = false;
+  expect(await call('list_nodes')).toMatchObject({ status: 403 });
+  expect(record.execute).toHaveBeenCalledTimes(actions.length);
+});
+
 it.each(['owner', 'admin', 'ownership'])('honors %s exemption only with current effective site access', async kind => {
   blocked = ['transactions'];
   if (kind === 'owner') owner = scope.userId;

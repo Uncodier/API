@@ -5,7 +5,7 @@ import { requiresPlatformInferenceCredits } from '@/lib/services/ai/customer-rou
 import { describeOpenRouterFailure } from '@/lib/services/ai/openrouter-chat-request';
 import { createAssistantOnStepHandler, batchCreateResponseNodes } from './assistant-logging';
 import { createNodeStreamingCallbacks, createStreamingLogCallbacks, createThinkingStreamLogCallbacks } from './assistant-streaming-logs';
-import { hydrateMessageImages } from './vision-message-images';
+import { checkpointTextEvidence, hydrateMessageImages } from './vision-message-images';
 import { InstanceContextManager } from './InstanceContextManager';
 import { measureInstanceContext } from './instance-context-budget';
 import { prepareNodeExecutionContext } from './assistant-node-context';
@@ -45,6 +45,10 @@ export async function executeAssistantStep(
   console.log(`₍ᐢ•(ܫ)•ᐢ₎ Executing assistant step. Provider: ${provider}, Messages: ${messages.length}`);
 
   try {
+      if (options.checkpointMediaOnly && (options.instance_node_id || options.node_continuation ||
+          (options.expected_results_amount ?? 1) !== 1 || options.custom_tools?.length || options.use_sdk_tools)) {
+        throw new Error('Checkpoint reports cannot run tools or node writers');
+      }
       const prepared = await prepareAssistantTools(instance, options || {});
 
       // OpenAI / Azure / Gemini - We can step!
@@ -211,7 +215,8 @@ export async function executeAssistantStep(
 
         // The linked-Record host resolves the original user assets before adding
         // private data. Model-produced parts must never trigger a later download.
-        const hydratedMessages = options.privateAssetsHydrated ? messages : await hydrateMessageImages(messages);
+        const hydratedMessages = options.checkpointMediaOnly ? checkpointTextEvidence(messages)
+          : options.privateAssetsHydrated ? messages : await hydrateMessageImages(messages);
 
         executionResult = await executor.act({
                 tools: prepared.tools,

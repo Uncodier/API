@@ -82,3 +82,8 @@ export function isAlwaysOnToolName(name: string): boolean {
   return false;
 }
 
+
+/** Reserved even on hosts without screen support (including custom tool injection). */
+export const screenToolNames:ReadonlySet<string> = new Set([
+  'read_screen_context','list_canvases','read_canvas','write_on_canvas','read_canvas_media_references',
+]);

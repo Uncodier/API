@@ -1,23 +1,29 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { FatalError } from '@workflow/errors';
+import { FatalError, RetryableError } from '@workflow/errors';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { execution, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 import { MAX_RECOVERY_MESSAGES_BYTES, RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
-import { settledTurnRetry, TransientBindingPreflightError } from '../assistant-turn-retry';
+import { settledTurnRetry, classifySettledTurnFailure, TransientBindingPreflightError } from '../assistant-turn-retry';
 
 let db: ReturnType<typeof recoveryDatabase>;
 let recovery: typeof import('@/lib/services/robot-instance/assistant-recovery');
 let turn: typeof import('../assistant-turn');
+let interactive: typeof import('../interactive-assistant-turn');
+let attempt = 1;
+let stepNumber = 0;
+let loseRetryEvent = false;
+let onWake: (() => void) | undefined;
 let run: typeof import('../workflow').runAssistantWorkflow;
 const core = jest.fn<(...args: any[]) => Promise<any>>();
 const complete = jest.fn<(...args: any[]) => Promise<void>>();
 const markFailed = jest.fn<(...args: any[]) => Promise<void>>();
 const pause = jest.fn<(...args: any[]) => Promise<void>>();
+const interruptedPause = jest.fn<(...args: any[]) => Promise<string>>();
 const spawn = jest.fn<(...args: any[]) => Promise<boolean>>();
 
 // Model the SDK's durable boundary: successful data survives serialization;
 // a step_failed event reaches the workflow as FatalError, not RecoveryError.
-const durableTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, messages) => {
+const legacyTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, messages) => {
   try {
     return JSON.parse(JSON.stringify(await turn.processAssistantTurn(context, messages)));
   } catch (error) {
@@ -28,10 +34,29 @@ const durableTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, me
   }
 });
 
+// Real storage/step policy; simulate only SDK scheduling and serialization.
+const durableTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, messages, deferredPermitStepId?) => {
+  stepNumber++;
+  for (attempt = 1; ; attempt++) {
+    try {
+      return JSON.parse(JSON.stringify(await interactive.processInteractiveAssistantTurn(context, structuredClone(messages), deferredPermitStepId)));
+    } catch (error) {
+      if (!(error instanceof RetryableError) || attempt > interactive.processInteractiveAssistantTurn.maxRetries) throw new FatalError('Step failed');
+      if (loseRetryEvent) { loseRetryEvent = false; continue; } // Redelivery before the SDK saved retryAfter.
+      jest.spyOn(Date, 'now').mockReturnValue(error.retryAfter.getTime());
+    } finally { db.error = undefined; }
+  }
+});
+jest.unstable_mockModule('workflow', () => ({ sleep: async (until: Date) => {
+  onWake?.();
+  jest.spyOn(Date, 'now').mockReturnValue(until.getTime());
+} }));
+
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
   supabaseAdmin: { from: (table: string) => db.from(table) },
 }));
-jest.unstable_mockModule('../assistant-turn', () => ({ processAssistantTurn: durableTurn }));
+jest.unstable_mockModule('../interactive-assistant-turn', () => ({ processInteractiveAssistantTurn: durableTurn }));
+jest.unstable_mockModule('../interrupted-pause-step', () => ({ pauseInterruptedAssistantStep: interruptedPause }));
 jest.unstable_mockModule('../steps', () => ({ bindDirectPromptAgentStep: async () => { throw new Error('Not an interactive turn'); }, prepareAssistantContext: async (_id: string, initialMessage: string) => ({
   instance: {}, initialMessage, customTools: [], imageAssets: [],
   expectedResultsAmount: 1, systemPrompt: 'Original instructions', hasLinkedRequirement: false,
@@ -49,6 +74,14 @@ jest.unstable_mockModule('../assistant-respawn-steps', () => ({ spawnSilentConti
 
 beforeAll(async () => {
   recovery = await import('@/lib/services/robot-instance/assistant-recovery');
+  interactive = loadRuntimeModule<typeof import('../interactive-assistant-turn')>(
+    'src/app/api/robots/instance/assistant/interactive-assistant-turn.ts', {
+      workflow: { RetryableError, getStepMetadata: () => ({ attempt, stepId: `step-${stepNumber}` }) },
+      './assistant-turn-core': { processAssistantTurn: core },
+      '@/lib/services/robot-instance/assistant-recovery': recovery,
+      '@/lib/services/robot-instance/assistant-recovery-schema': { RecoveryError },
+      './assistant-turn-retry': { classifySettledTurnFailure },
+    });
   turn = loadRuntimeModule<typeof import('../assistant-turn')>(
     'src/app/api/robots/instance/assistant/assistant-turn.ts', {
       './assistant-turn-core': { processAssistantTurn: core },
@@ -61,13 +94,16 @@ beforeAll(async () => {
   ({ runAssistantWorkflow: run } = await import('../workflow'));
 });
 beforeEach(() => {
-  jest.clearAllMocks(); core.mockReset(); db = recoveryDatabase();
+  jest.clearAllMocks(); core.mockReset(); db = recoveryDatabase(); stepNumber = 0; loseRetryEvent = false; onWake = undefined;
   jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-18T12:00:00Z'));
   complete.mockImplementation(async (_id, generation) => {
     await recovery.assertAssistantRecoveryActive({ ...scope, generation });
     db.action().details.status = 'completed';
   });
   markFailed.mockImplementation(async () => { db.action().details.status = 'failed'; });
+  interruptedPause.mockImplementation(async (_scope, reason) => {
+    Object.assign(db.action().details,{status:'paused', recovery_pause_reason:reason}); return 'paused';
+  });
   jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected live request'));
 });
 afterEach(() => { jest.restoreAllMocks(); });
@@ -194,15 +230,14 @@ describe('recovery failure across the durable assistant boundary', () => {
 
   it('pauses the owned action when private context cannot be verified instead of leaving it eligible for cron', async () => {
     core.mockRejectedValueOnce(new RecoveryError('private_context_unavailable'));
-    pause.mockImplementationOnce(async () => { db.action().details.status = 'paused'; });
     const result = await run(scope.instanceId, 'Check availability', scope.siteId, scope.userId, [], false,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, { userMessageLogId: scope.userMessageLogId });
     expect(result).toMatchObject({success:false, execution_status:'paused', code:'ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE'});
-    expect(pause).toHaveBeenCalledWith(scope.userMessageLogId, 0);
+    expect(interruptedPause).toHaveBeenCalledWith(expect.objectContaining(scope), 'context_unavailable');
     await expect(recovery.claimAssistantRecovery(scope, {allowStaleInFlight:true})).rejects.toMatchObject({code:'inactive'});
     expect(spawn).not.toHaveBeenCalled();
   });
-  it.each(['lost acknowledgement', 'first write lost', 'persistent outage'])('settles only the release write on %s', async fault => {
+  it.each(['lost acknowledgement', 'first write lost', 'persistent outage'])('legacy non-interactive step settles only the release write on %s', async fault => {
     const messages = [{ role: 'user', content: request }];
     await recovery.initializeAssistantRecovery(scope, execution);
     await recovery.markAssistantRecoveryInFlight(scope, messages);
@@ -216,7 +251,7 @@ describe('recovery failure across the durable assistant boundary', () => {
       if (fault === 'lost acknowledgement') db.afterUpdate = () => { throw new Error('response lost'); };
       else if (fault === 'persistent outage' || writes === 1) db.error = { message: 'unavailable' };
     };
-    const result = await durableTurn({ recoveryScope: scope }, messages);
+    const result = await legacyTurn({ recoveryScope: scope }, messages);
     if (fault === 'persistent outage') {
       expect(result).toEqual({ recoveryUnavailable: true, recoveryCode: 'storage_unavailable', isDone: false, text: '' });
       expect(db.snapshot()).toEqual(original);
@@ -227,18 +262,19 @@ describe('recovery failure across the durable assistant boundary', () => {
     }
     expect(writes).toBe(fault === 'lost acknowledgement' ? 1 : 2);
     if (writes === 2) expect(db.writes().at(-1)).toEqual(db.writes().at(-2));
-    expectNoFurtherWork();
+    expect(core).toHaveBeenCalledTimes(1);
+    expect(legacyTurn).toHaveBeenCalledTimes(1);
+    expect(durableTurn).not.toHaveBeenCalled();
   });
 
-  it('does not report terminal failure or start a continuation after an applied but unreadable release', async () => {
+  it('does not report terminal failure or start a continuation after an applied but unreadable native permit', async () => {
     core.mockImplementationOnce(async () => {
       db.afterUpdate = () => { db.error = { message: 'readback unavailable' }; };
       throw new TransientBindingPreflightError();
     });
     await expect(runAction()).resolves.toMatchObject({ success: false, execution_status: 'unconfirmed' });
     expect(db.action().details.status).toBe('running');
-    expect(db.snapshot()).toMatchObject({ inFlight: false, respawnCount: 0,
-      retryNotBefore: new Date(Date.now() + 1000).toISOString() });
+    expect(db.snapshot()).toMatchObject({ inFlight: true, respawnCount: 0, stepRetry:{state:'permitted'} });
     expectNoFurtherWork();
   });
 
@@ -247,7 +283,7 @@ describe('recovery failure across the durable assistant boundary', () => {
     await recovery.initializeAssistantRecovery(scope, execution);
     await recovery.markAssistantRecoveryInFlight(scope, messages);
     core.mockRejectedValueOnce(new TransientBindingPreflightError());
-    const result = await durableTurn({ recoveryScope: scope }, messages);
+    const result = await legacyTurn({ recoveryScope: scope }, messages);
     expect(result).toEqual({ recoverableFailure: true, retryNotBefore: Date.now() + 1000, isDone: false, text: '' });
     expect(db.snapshot()).toMatchObject({ inFlight: false, messages });
     jest.spyOn(Date, 'now').mockReturnValue(result.retryNotBefore);
@@ -256,11 +292,72 @@ describe('recovery failure across the durable assistant boundary', () => {
     const owner = { ...scope, generation: claim.snapshot.respawnCount };
     await recovery.markAssistantRecoveryInFlight(owner, messages);
     core.mockRejectedValueOnce(new TransientBindingPreflightError());
-    await expect(durableTurn({ recoveryScope: owner }, messages)).rejects.toThrow();
+    await expect(legacyTurn({ recoveryScope: owner }, messages)).rejects.toThrow();
     expect(db.snapshot()).toMatchObject({ inFlight: true, respawnCount: 1 });
   });
 
-  it('preserves uncertain effects for delayed agent continuation instead of terminalizing the action', async () => {
+  it.each([false, true])('keeps the original permit across early SDK redelivery (cancelled during wait: %s)', async cancelled => {
+    loseRetryEvent = true;
+    const deadline = Date.now() + 1000;
+    core.mockRejectedValueOnce(new TransientBindingPreflightError()).mockImplementationOnce(async (_ctx, messages, admitted) => {
+      expect(Date.now()).toBe(deadline);
+      expect(admitted).toEqual({ stepId:'step-1' }); // New delivery, original billing/step identity.
+      return { isDone:true, text:'Recovered on retry', messages };
+    });
+    const wake = jest.fn(() => {
+      expect(core).toHaveBeenCalledTimes(1);
+      expect(db.snapshot().stepRetry).toEqual({stepId:'step-1',state:'permitted'});
+      if (cancelled) db.action().details.status = 'cancelled';
+    });
+    onWake = wake;
+    const result = await runAction();
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(durableTurn).toHaveBeenCalledTimes(2);
+    expect(core).toHaveBeenCalledTimes(cancelled ? 1 : 2);
+    expect(db.snapshot().settledRecovery).toBeUndefined(); // Does not spend policy 2.
+    expect(db.action().details.status).toBe(cancelled ? 'cancelled' : 'completed');
+    if (!cancelled) expect(result.assistant_response).toBe('Recovered on retry');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('performs one native step retry then one same-run recovery, retaining the completed tool output', async () => {
+    const execute = toolTurn('Published article 123');
+    core.mockRejectedValueOnce(new TransientBindingPreflightError()).mockRejectedValueOnce(new TransientBindingPreflightError());
+    core.mockImplementationOnce(async (context, messages) => {
+      expect(context.settledRecovery).toBe('context');
+      expect(context.systemPrompt).toContain('Continue the original user request');
+      expect(messages.at(-1)).toMatchObject({ role:'tool', tool_call_id:'write-1', content:expect.stringContaining('Published article 123') });
+      return { isDone:true, text:'Published article 123.', messages };
+    });
+    const result = await runAction();
+    expect(result.assistant_response).toBe('Published article 123.');
+    expect(core).toHaveBeenCalledTimes(4); // tool step, initial admission, native retry, context recovery
+    expect(durableTurn).toHaveBeenCalledTimes(3);
+    expect(db.snapshot()).toMatchObject({respawnCount:0, settledRecovery:'context'});
+    expect(db.action().details.status).toBe('completed');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(markFailed).not.toHaveBeenCalled();
+  });
+
+  it('uses policy 2, not another native permit, when a deferred retry is also rejected', async () => {
+    loseRetryEvent = true;
+    core.mockRejectedValueOnce(new TransientBindingPreflightError()).mockRejectedValueOnce(new TransientBindingPreflightError())
+      .mockImplementationOnce(async (context, messages, admitted) => {
+        expect(admitted).toBeUndefined();
+        expect(context.settledRecovery).toBe('context');
+        return { isDone:true, text:'Recovered with context', messages };
+      });
+    const result = await runAction();
+    expect(result.assistant_response).toBe('Recovered with context');
+    expect(core).toHaveBeenCalledTimes(3);
+    const permitted = db.writes().filter(write => write.update?.details?.assistant_recovery?.stepRetry?.state === 'permitted');
+    expect(permitted).toHaveLength(1);
+    expect(db.snapshot().settledRecovery).toBe('context');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('can report an uncertain send from its own evidence without a new request or repeating it', async () => {
     let effects = 0;
     const messages = [{ role: 'user', content: 'Send the requested message' }];
     core.mockImplementationOnce(async (context) => recovery.runAssistantRecoveryTool(
@@ -270,38 +367,20 @@ describe('recovery failure across the durable assistant boundary', () => {
         return { accepted: true };
       },
     ));
-    const options = { userMessageLogId: scope.userMessageLogId };
-    const first = await run(scope.instanceId, messages[0].content, scope.siteId, scope.userId, [], false,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
-
-    expect(first).toMatchObject({ success: false, execution_status: 'unconfirmed' });
-    expect(first.assistant_response).toBeUndefined();
-    expect(markFailed).not.toHaveBeenCalled();
-    expect(pause).not.toHaveBeenCalled();
-    expect(complete).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-    expect(db.action().details.status).toBe('running');
-    expect(db.snapshot()).toMatchObject({ inFlight: true, respawnCount: 0, messages,
-      toolObservations: [{ name: 'send', outcome: 'unknown' }] });
-    expect(effects).toBe(1);
-    await expect(recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true }))
-      .rejects.toMatchObject({ code: 'in_flight' });
-
-    const expired = new Date(Date.now() - 16 * 60_000).toISOString();
-    db.snapshot().lastActivityAt = db.snapshot().inFlightSince = expired;
-    const { resumeToken } = await recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true });
     core.mockImplementationOnce(async (context, input) => {
+      expect(context.settledRecovery).toBe('evidence_only');
       expect(context.systemPrompt).toContain('unknown');
       expect(context.systemPrompt).toContain('send');
       expect(input).toEqual(messages); // No invented successful tool receipt.
-      return { isDone: true, text: 'Current delivery status checked; no duplicate send.', messages: input };
+      return { isDone: true, text: 'The message was submitted; delivery is unconfirmed.', messages: input };
     });
-    const resumed = await run(scope.instanceId, 'Continue', scope.siteId, scope.userId, [], false,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      { ...options, silentContinue: true, resumeToken });
-    expect(resumed.assistant_response).toContain('no duplicate send');
-    expect(complete).toHaveBeenCalledWith(scope.userMessageLogId, 1);
-    expect(db.action().details.status).toBe('completed');
+    pause.mockImplementationOnce(async () => { db.action().details.status = 'paused'; });
+    const resumed = await runAction();
+    expect(resumed).toMatchObject({success:false, execution_status:'paused', code:'ASSISTANT_EVIDENCE_DELIVERED', assistant_response:expect.stringContaining('unconfirmed')});
+    expect(complete).not.toHaveBeenCalled();
+    expect(markFailed).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(db.action().details.status).toBe('paused');
     expect(effects).toBe(1);
     expect(durableTurn).toHaveBeenCalledTimes(2);
     expect(globalThis.fetch).not.toHaveBeenCalled();

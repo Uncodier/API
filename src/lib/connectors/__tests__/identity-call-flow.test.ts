@@ -68,8 +68,8 @@ beforeEach(() => {
     '@/lib/cloud-files/tools': { createCloudFileTools: () => [] },
   });
   run = load<any>(base + 'workflow.ts', {
-    workflow: {}, './assistant-turn': core, './execution-mode': {},
-    '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE: 'failed' },
+    workflow: {}, './interactive-assistant-turn': { processInteractiveAssistantTurn: core.processAssistantTurn },
+    './interrupted-pause-step': {}, './interrupted-pause-policy': {},
     './steps': { bindDirectPromptAgentStep, prepareAssistantContext: async (_i: any, message: any, _s: any, userId: any) => ({
       executionOptions: { site_id: site, instance_id: instance, user_id: userId }, instance: {},
       connectorAgentId: agent, systemPrompt: 'Actual selected prompt', initialMessage: message, customTools: [], expectedResultsAmount: 1,

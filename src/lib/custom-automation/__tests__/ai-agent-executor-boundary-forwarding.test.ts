@@ -16,7 +16,9 @@ jest.mock('@/lib/services/robot-instance/assistant-logging', () => ({
 jest.mock('@/lib/services/robot-instance/assistant-streaming-logs', () => ({
   createStreamingLogCallbacks: jest.fn(), createThinkingStreamLogCallbacks: jest.fn(), createNodeStreamingCallbacks: jest.fn(),
 }));
-jest.mock('@/lib/services/robot-instance/vision-message-images', () => ({ hydrateMessageImages: jest.fn(async (messages: any[]) => messages) }));
+jest.mock('@/lib/services/robot-instance/vision-message-images', () => ({
+  ...jest.requireActual('@/lib/services/robot-instance/vision-message-images'), hydrateMessageImages: jest.fn(async (messages: any[]) => messages),
+}));
 jest.mock('@/lib/services/robot-instance/InstanceContextManager', () => ({ InstanceContextManager: jest.fn() }));
 jest.mock('@/lib/services/robot-instance/instance-context-budget', () => ({ measureInstanceContext: jest.fn() }));
 jest.mock('@/lib/services/robot-instance/assistant-node-context', () => ({ prepareNodeExecutionContext: jest.fn() }));
@@ -82,4 +84,26 @@ it('routes linked Record evidence to inference without media downloads or shared
     expect(hook).not.toHaveBeenCalled();
   }
   expect(JSON.stringify(jest.mocked(console.log).mock.calls)).not.toContain(privateText);
+});
+
+it('reports checkpoint evidence without reopening PDFs or giving the provider a remote image', async () => {
+  const source = new URL('/saved.pdf', 'https://files.example.test');
+  const ref = { version:1, page:1, index:0, sha256:'a'.repeat(64), args:{url:source.href} };
+  const saved = [{ role:'user', content:[{type:'text',text:'Report what was saved.'},
+    {type:'text',text:`[PDF image reference]: ${JSON.stringify(ref)}`}, {type:'image_url', image_url:{url:source.href}}] },
+    {role:'assistant',tool_calls:[{id:'read-1',type:'function',function:{name:'read_document',arguments:'{}'}}]},
+    {role:'tool',tool_call_id:'read-1',content:'Confirmed extracted text'}];
+  const before = structuredClone(saved);
+  const act = jest.fn().mockResolvedValue(completed);
+  jest.mocked(AIAgentExecutor).mockImplementation(() => ({act}) as any);
+  jest.mocked(prepareNodeExecutionContext).mockResolvedValue({messages:saved,systemPrompt:'Report the available results'} as any);
+  await executeAssistantStep(saved, {}, {checkpointMediaOnly:true, custom_tools:[], enforceSingleTurn:true});
+  const [first, call, receipt] = act.mock.calls[0][0].messages;
+  expect(first.content[0]).toEqual(saved[0].content![0]);
+  expect(first.content.slice(1)).toEqual(Array(2).fill({type:'text',text:expect.stringContaining('unavailable')}));
+  expect(call).toEqual(saved[1]); expect(receipt).toEqual(saved[2]);
+  expect(JSON.stringify(first)).not.toContain(source.href);
+  expect(saved).toEqual(before);
+  expect(hydrateMessageImages).not.toHaveBeenCalled();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
 });

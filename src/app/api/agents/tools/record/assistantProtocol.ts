@@ -1,88 +1,85 @@
-import { createRecordCore } from "./create/core";
-import { getRecordsCore } from "./get/core";
-import { updateRecordCore } from "./update/core";
-import { deleteRecordCore } from "./delete/core";
+import { createRecordCore } from './create/core';
+import { getRecordsCore } from './get/core';
+import { updateRecordCore } from './update/core';
+import { deleteRecordCore } from './delete/core';
+import { listRecordNodesCore, updateRecordNodeCore } from './diagram/core';
+import { batchLimit, parseBatch, parseWrite, recordWriteProperties, type WriteAction } from './write-input';
 
-export interface RecordToolParams {
-  action: "create" | "list" | "update" | "delete";
+interface RecordFields {
   record_id?: string;
   category_id?: string;
   title?: string;
+  content?: string;
+  text?: string;
   description?: string;
   summary?: string;
-  data?: Record<string, any>;
-  relations?: Record<string, any>;
+  data?: Record<string, unknown>;
+  relations?: Record<string, unknown>;
   status?: string;
+}
+export interface RecordToolParams extends RecordFields {
+  action: WriteAction | 'list' | 'bulk_create' | 'bulk_update' | 'bulk_delete' | 'list_nodes' | 'update_node';
+  items?: RecordFields[];
+  node_id?: string;
+  revision?: number;
   limit?: number;
   offset?: number;
 }
 
-export function recordTool(site_id: string) {
+const writers = { create: createRecordCore, update: updateRecordCore, delete: deleteRecordCore };
+const recordIdProperty = { type: 'string', description: 'Record UUID (required for update, delete and both node actions)' };
+
+export function recordTool(site_id: string, actor_id?: string) {
   return {
-    name: "record",
-    description:
-      'Manage dynamic data records. Use this tool to store, read, update, or delete unstructured or semi-structured data (saved in the "data" JSONB field) conforming to a previously defined record_category. Useful for storing things like parsed emails, support tickets, or generated content during a workflow.',
+    name: 'record',
+    description: 'Manage record documents and their structured fields individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete moves the specified record to Trash.',
     parameters: {
-      type: "object",
+      type: 'object',
       properties: {
-        action: {
-          type: "string",
-          enum: ["create", "list", "update", "delete"],
-          description: "Action to perform on records.",
+        action: { type: 'string', enum: ['create', 'list', 'update', 'delete', 'bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'] },
+        record_id: recordIdProperty,
+        ...recordWriteProperties,
+        items: {
+          type: 'array', minItems: 1, maxItems: batchLimit,
+          items: { type: 'object', properties: { record_id: recordIdProperty, ...recordWriteProperties }, additionalProperties: false },
+          description: `Required for bulk actions only (1-${batchLimit}). Each create needs title; each update needs a unique record_id and its own changed fields; each delete needs only record_id. Non-atomic: inspect per-item results before retrying.`,
         },
-        record_id: {
-          type: "string",
-          description: "Record UUID (required for update/delete/get specific)",
-        },
-        category_id: {
-          type: "string",
-          description: "Category UUID this record belongs to",
-        },
-        title: { type: "string", description: "Title of the record" },
-        description: { type: "string", description: "Optional description" },
-        summary: { type: "string", description: "Optional 1-3 sentence factual summary of the record" },
-        data: {
-          type: "object",
-          description:
-            "JSON object containing the dynamic data payload conforming to the category schema",
-        },
-        relations: {
-          type: "object",
-          description: "JSON object defining relations to other entities",
-        },
-        status: {
-          type: "string",
-          description:
-            'Status of the record (e.g. "draft", "active", "archived")',
-        },
-        limit: { type: "number", description: "Limit results for list action" },
-        offset: {
-          type: "number",
-          description: "Offset results for list action",
-        },
+        node_id: { type: 'string', description: 'Canvas node UUID from list_nodes. update_node changes only that node’s content.' },
+        revision: { type: 'integer', description: 'Required for update_node: diagram revision from list_nodes. Pass new node Markdown in content.' },
+        limit: { type: 'number', description: 'Limit results for list action' },
+        offset: { type: 'number', description: 'Offset results for list action' },
       },
-      required: ["action"],
+      required: ['action'],
     },
     execute: async (args: RecordToolParams) => {
-      console.log("[RecordTool] Execute called with action:", args.action);
-      const params = { ...args, site_id };
-
+      if ((args.node_id !== undefined || args.revision !== undefined) && args.action !== 'list_nodes' && args.action !== 'update_node') {
+        throw new Error('Use update_node to edit a node; update edits the parent record');
+      }
+      if (args.items !== undefined && !args.action.startsWith('bulk_')) throw new Error('items requires a bulk action');
       switch (args.action) {
-        case "create":
-          if (!params.title) throw new Error("Missing required field: title");
-          return createRecordCore(params);
-        case "list":
-          return getRecordsCore(params);
-        case "update":
-          if (!params.record_id)
-            throw new Error("Missing required field: record_id");
-          return updateRecordCore(params);
-        case "delete":
-          if (!params.record_id)
-            throw new Error("Missing required field: record_id");
-          return deleteRecordCore(params);
-        default:
-          throw new Error(`Invalid action: ${args.action}`);
+        case 'list': return getRecordsCore({ ...args, site_id });
+        case 'list_nodes': return listRecordNodesCore({ site_id, record_id: args.record_id, node_id: args.node_id });
+        case 'update_node': return updateRecordNodeCore({ site_id, record_id: args.record_id, node_id: args.node_id, revision: args.revision, content: args.content });
+        case 'create': case 'update': case 'delete':
+          return writers[args.action]({ ...parseWrite(args.action, args), site_id, actor_id });
+        case 'bulk_create': case 'bulk_update': case 'bulk_delete': {
+          const action = ({ bulk_create: 'create', bulk_update: 'update', bulk_delete: 'delete' } as const)[args.action];
+          const items = parseBatch(action, args.items);
+          const results = [];
+          for (const [index, item] of items.entries()) {
+            const record_id = 'record_id' in item ? item.record_id : undefined;
+            try {
+              const result = await writers[action]({ ...item, site_id, actor_id });
+              const id = record_id ?? ('data' in result && result.data && typeof result.data === 'object' && 'id' in result.data ? result.data.id : undefined);
+              if (!id) throw new Error('Record ID was not confirmed');
+              results.push({ index, record_id: id, success: true });
+            } catch (error) {
+              results.push({ index, record_id, success: false, error: error instanceof Error ? error.message : 'Record operation failed' });
+            }
+          }
+          return { success: results.every(r => r.success), results };
+        }
+        default: throw new Error(`Invalid action: ${args.action}`);
       }
     },
   };

@@ -1,4 +1,5 @@
 import type { RecoveryToolObservation } from './assistant-recovery-context';
+import { checkpointHasUnknownToolEffect, interruptedContextHasUnknownToolEffect, observationHasUnknownToolEffect } from './assistant-recovery-tool-effect';
 import { containsRecoveryDataUrl } from './recovery-data-url';
 import { MAX_RESPAWNS } from './assistant-respawn-policy';
 import { isAssistantExecutionMode, type AssistantExecutionMode } from '@/app/api/robots/instance/assistant/execution-mode';
@@ -32,6 +33,8 @@ export type AssistantRecoveryExecution = {
   approvedImport?: unknown;
   /** Missing only on legacy snapshots; resume must not infer a new intent. */
   executionMode?: AssistantExecutionMode;
+  /** Exact standalone plan bound by a fresh verified continuation request. */
+  resumePlanId?: string;
 };
 
 export type AssistantRecoverySnapshot = {
@@ -46,9 +49,21 @@ export type AssistantRecoverySnapshot = {
   /** Optional for checkpoints written before heuristic recovery was introduced. */
   inFlightSince?: string;
   inFlightKind?: 'turn' | 'plan';
+  /** Terminal step requested user input; protected by the recovery JSON guard. */
+  waitingPlanId?: string;
   lastActivityAt?: string;
   /** Durable admission deadline; maintenance must not claim earlier. */
   retryNotBefore?: string;
+  /** Only the same durable step may consume this admission, once per turn. */
+  stepRetry?: { stepId: string; state: 'permitted' | 'consumed' };
+  /** A submitted private or uncertain effect can outlive the bounded observation window. */
+  restrictedTurnEvidence?: true;
+  /** Action-sticky: a returned tool receipt did not confirm its operational outcome. */
+  uncertainToolEffect?: true;
+  /** Per-action budget and restriction; preserved even across generation changes. */
+  settledRecovery?: 'context' | 'evidence_only';
+  /** Same-run handoff, not a completed checkpoint eligible for a new workflow. */
+  settledTurnPending?: true;
   toolObservations?: RecoveryToolObservation[];
   interruptionContext?: string;
   /** Server-owned restriction: finish the conversation without executing managed work. */
@@ -146,6 +161,10 @@ function onlyKeys(value: Record<string, unknown>, keys: string[]): void {
   if (Object.keys(value).some(key => !keys.includes(key))) throw new RecoveryError('invalid_state');
 }
 
+export function isRecoveryStepId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[^!-~]/.test(value);
+}
+
 export function assertRecoveryScope(scope: AssistantRecoveryScope): void {
   if (!isRecord(scope) || (['instanceId', 'siteId', 'userId', 'userMessageLogId'] as const).some(key =>
     typeof scope[key] !== 'string' || !scope[key].trim() || scope[key].length > 200)) {
@@ -159,7 +178,7 @@ export function assertRecoveryScope(scope: AssistantRecoveryScope): void {
 export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecution {
   if (!isRecord(value)) throw new RecoveryError('invalid_state');
   const stringKeys = ['systemPrompt', 'agentType', 'userPhone', 'instanceNodeId', 'contextString'];
-  const optionalKeys = [...stringKeys, 'expectedResultsAmount', 'toolOverrides', 'selectedSkills', 'approvedImport', 'executionMode', 'executionRouting', 'callerSource', 'connectorIdHint', 'leadBulkUserSession', 'catalogUserSession'];
+  const optionalKeys = [...stringKeys, 'expectedResultsAmount', 'toolOverrides', 'selectedSkills', 'approvedImport', 'executionMode', 'resumePlanId', 'executionRouting', 'callerSource', 'connectorIdHint', 'leadBulkUserSession', 'catalogUserSession'];
   onlyKeys(value, ['customTools', 'useSdkTools', ...optionalKeys]);
   // Absent optional arguments are common at the workflow boundary. Only this top-level
   // omission is permitted; nested undefined values could erase a tool receipt.
@@ -181,6 +200,9 @@ export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecuti
     (result.expectedResultsAmount ?? 1) !== 1)) throw new RecoveryError('invalid_state');
   if ('catalogUserSession' in result && (result.catalogUserSession !== true || result.callerSource !== 'interactive' || result.instanceNodeId ||
     (result.expectedResultsAmount ?? 1) !== 1)) throw new RecoveryError('invalid_state');
+  if ('resumePlanId' in result && (typeof result.resumePlanId !== 'string' || !UUID.test(result.resumePlanId) ||
+    result.executionMode !== 'harness' || result.callerSource !== 'interactive' || result.instanceNodeId || result.catalogUserSession ||
+    result.connectorIdHint || (result.expectedResultsAmount ?? 1) !== 1)) throw new RecoveryError('invalid_state');
   if ('executionRouting' in result) {
     const ref = result.executionRouting;
     if (!isRecord(ref) || typeof ref.siteId !== 'string' || !ref.siteId.trim()) throw new RecoveryError('invalid_state');
@@ -222,7 +244,8 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
   const result = cloneRecoveryJson(value, MAX_RECOVERY_SNAPSHOT_BYTES);
   if (!isRecord(result)) throw new RecoveryError('invalid_state');
   onlyKeys(result, ['version', 'revision', 'execution', 'nodeFingerprint', 'messages', 'continuation', 'inFlight', 'respawnCount', 'lease_token',
-    'inFlightSince', 'inFlightKind', 'lastActivityAt', 'retryNotBefore', 'toolObservations', 'interruptionContext', 'conversationOnly']);
+    'inFlightSince', 'inFlightKind', 'waitingPlanId', 'lastActivityAt', 'retryNotBefore', 'toolObservations', 'interruptionContext', 'conversationOnly',
+    'stepRetry', 'restrictedTurnEvidence', 'uncertainToolEffect', 'settledRecovery', 'settledTurnPending']);
   if (result.version !== 1 || typeof result.revision !== 'string' || !UUID.test(result.revision) || typeof result.inFlight !== 'boolean' ||
       !Number.isSafeInteger(result.respawnCount) || (result.respawnCount as number) < 0 ||
       ('lease_token' in result && (typeof result.lease_token !== 'string' || !UUID.test(result.lease_token)))) {
@@ -233,8 +256,25 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
       throw new RecoveryError('invalid_state');
     }
   }
+  if ('waitingPlanId' in result && (typeof result.waitingPlanId !== 'string' || !UUID.test(result.waitingPlanId) ||
+      result.inFlightKind !== 'plan' || !isRecord(result.execution) || result.execution.executionMode !== 'harness')) throw new RecoveryError('invalid_state');
   if ('inFlightKind' in result && result.inFlightKind !== 'turn' && result.inFlightKind !== 'plan') {
     throw new RecoveryError('invalid_state');
+  }
+  if ('settledRecovery' in result && result.settledRecovery !== 'context' && result.settledRecovery !== 'evidence_only') {
+    throw new RecoveryError('invalid_state');
+  }
+  if ('settledTurnPending' in result && (result.settledTurnPending !== true || !result.settledRecovery || result.inFlight)) {
+    throw new RecoveryError('invalid_state');
+  }
+  if ('restrictedTurnEvidence' in result && result.restrictedTurnEvidence !== true) throw new RecoveryError('invalid_state');
+  if ('uncertainToolEffect' in result && result.uncertainToolEffect !== true) throw new RecoveryError('invalid_state');
+  if ('stepRetry' in result) {
+    const retry = result.stepRetry;
+    if (!isRecord(retry) || !isRecoveryStepId(retry.stepId) || !result.inFlight || result.inFlightKind !== 'turn' ||
+        (retry.state !== 'permitted' && retry.state !== 'consumed') ||
+        (retry.state === 'permitted' && !result.retryNotBefore)) throw new RecoveryError('invalid_state');
+    onlyKeys(retry, ['stepId', 'state']);
   }
   if ('conversationOnly' in result && (result.conversationOnly !== true ||
       result.inFlightKind === 'plan' || (isRecord(result.execution) && result.execution.instanceNodeId))) {
@@ -248,10 +288,11 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
     if (!Array.isArray(result.toolObservations) || result.toolObservations.length > 8) throw new RecoveryError('invalid_state');
     for (const observation of result.toolObservations) {
       if (!isRecord(observation)) throw new RecoveryError('invalid_state');
-      onlyKeys(observation, ['name', 'args', 'outcome', 'result', 'observedAt']);
+      onlyKeys(observation, ['name', 'args', 'outcome', 'reportedUnknownEffect', 'result', 'observedAt']);
       if (typeof observation.name !== 'string' || Buffer.byteLength(observation.name) > 128 ||
           typeof observation.args !== 'string' || Buffer.byteLength(observation.args) > 1024 ||
           !['unknown', 'returned', 'threw'].includes(observation.outcome as string) ||
+          ('reportedUnknownEffect' in observation && (typeof observation.reportedUnknownEffect !== 'boolean' || observation.outcome !== 'returned')) ||
           typeof observation.observedAt !== 'string' || !Number.isFinite(Date.parse(observation.observedAt)) ||
           ('result' in observation && (typeof observation.result !== 'string' || Buffer.byteLength(observation.result) > 1024))) {
         throw new RecoveryError('invalid_state');
@@ -263,5 +304,14 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
     ? typeof result.nodeFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(result.nodeFingerprint)
     : 'nodeFingerprint' in result) throw new RecoveryError('invalid_state');
   parseRecoveryCheckpoint({ messages: result.messages, ...('continuation' in result ? { continuation: result.continuation } : {}) });
-  return { ...result, execution } as AssistantRecoverySnapshot;
+  const snapshot = { ...result, execution } as AssistantRecoverySnapshot;
+  // Normalize the detached copy, never rewrite an old action outside its owned
+  // revision CAS. Older writers stored only the returned observation or a full
+  // tool message and could clear the ring at the next completed checkpoint.
+  if (snapshot.uncertainToolEffect || snapshot.toolObservations?.some(observationHasUnknownToolEffect) ||
+      checkpointHasUnknownToolEffect(snapshot.messages) || interruptedContextHasUnknownToolEffect(snapshot.interruptionContext)) {
+    snapshot.uncertainToolEffect = true;
+    snapshot.restrictedTurnEvidence = true;
+  }
+  return snapshot;
 }

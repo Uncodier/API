@@ -55,6 +55,23 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     await expect(recovery.claimAssistantRecovery(scope)).rejects.toMatchObject({ code: 'in_flight' });
   });
 
+  it('does not arm a write-capable continuation when the surviving legacy log records an uncertain native publication', async () => {
+    await ready(); expire();
+    delete database.snapshot().toolObservations;
+    database.tables.instance_logs.push(toolLog({ tool_name: 'tools', tool_args: { action: 'call', name: 'publish' },
+      tool_result: { success: false, operation_outcome: 'failed', output: { success: false, name: 'publish',
+        details: 'x'.repeat(2200), code: 'TOOL_OUTCOME_UNKNOWN', automatic_retry: false } } }));
+    const { snapshot, resumeToken } = await recovery.claimAssistantRecovery(scope, { ...staleOptions, expectedRevision: database.snapshot().revision });
+    expect(snapshot.settledRecovery).toBe('evidence_only');
+    const loaded = await recovery.loadAssistantRecovery(scope, resumeToken);
+    expect(loaded).toMatchObject({ settledRecovery: 'evidence_only', uncertainToolEffect: true });
+    const owner = { ...scope, generation: loaded.respawnCount };
+    await recovery.markAssistantRecoveryInFlight(owner, loaded.messages);
+    const publish = jest.fn(async () => 'sent');
+    await expect(recovery.runAssistantRecoveryTool(owner, 'publish', {}, publish)).rejects.toMatchObject({ code: 'inactive' });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it.each([0, IN_FLIGHT_STALL_MS - 1, -60_000])('rejects fresh or future activity, age %i', async age => {
     await ready(); expire(age);
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'in_flight' });
