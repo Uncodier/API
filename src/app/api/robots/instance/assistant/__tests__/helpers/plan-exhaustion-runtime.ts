@@ -3,10 +3,11 @@ import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-run
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import type { AssistantContext } from '../../types';
-import { buildStepExecutionPrompt } from '../../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt } from '../../step-execution-prompt';
 import { createAssistantStepResult } from '../../step-result';
 import { attachAssistantStepResult } from '../../requirement-host';
 import { interruptedPauseMessage } from '../../interrupted-pause-policy';
+import { privateAskInstruction } from '../../private-ask-instruction';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -19,13 +20,14 @@ export function harness() {
     executionOptions: { provider: 'openai', instance_id: 'instance', site_id: 'site', user_id: 'user', use_sdk_tools: false },
   };
   const persisted: any = {
-    id: 'plan', title: 'Test plan', status: 'in_progress', metadata: {},
+    id: 'plan', title: 'Test plan', status: 'in_progress', updated_at: '2026-10-01T12:00:00Z', metadata: {},
     steps: [
       { id: 'step-1', order: 1, title: 'First step', instructions: 'Implement first', status: 'pending', result: { preserved: true } },
       { id: 'step-2', order: 2, title: 'Second step', instructions: 'Implement second', status: 'pending' },
     ],
   };
   const processAssistantTurn = jest.fn<AsyncMock>();
+  const confirmedPlanControlStart = jest.fn<AsyncMock>().mockResolvedValue(true);
   const updateInstancePlanCore = jest.fn<AsyncMock>().mockImplementation(async (request: any) => {
     for (const patch of request.steps) {
       const step = persisted.steps.find((value: any) => value.id === patch.id);
@@ -46,12 +48,13 @@ export function harness() {
   });
   const planSteps = loadRuntimeModule<typeof import('../../plan-steps')>(
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
+      './plan-control-store': { confirmedPlanControlStart },
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
       './assistant-turn': { processAssistantTurn },
-      './step-execution-prompt': { buildStepExecutionPrompt },
+      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
       './step-result': { createAssistantStepResult },
       './requirement-host': { attachAssistantStepResult },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
@@ -77,12 +80,13 @@ export function harness() {
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
+      './private-ask-instruction': { privateAskInstruction },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },
       '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
       './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn },
-      './steps': { prepareAssistantContext },
+      './steps': { prepareAssistantContext, bindDirectPromptAgentStep: async () => true },
       './plan-steps': planSteps,
       './persist-and-fail-steps': {
         persistUserMessageStep, completeUserMessageStep, markAssistantFailedStep, pauseUserMessageStep, pauseAssistantForCreditsStep,
@@ -111,10 +115,10 @@ export function harness() {
       { id: `call-${effects}`, type: 'function', function: { name: 'write', arguments: '{}' } },
     ] }, { role: 'tool', tool_call_id: `call-${effects}`, content: `Effect ${effects} already applied` }]);
   };
-  const run = (options?: { resumePlanId?: string; callerSource?: 'interactive'; userMessageLogId?: string; executionMode?: 'direct' | 'harness'; silentContinue?: boolean; resumeToken?: string }, message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
+  const run = (options?: Parameters<typeof workflow.runAssistantWorkflow>[13], message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
   return { context, persisted, result, doTurn, effects: () => effects, run,
-    resolveAssistantPlanOwnership,
+    resolveAssistantPlanOwnership, confirmedPlanControlStart,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
     completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
 }

@@ -1,0 +1,23 @@
+# Standalone plan controls in Robots Ask
+
+In a fresh, signed-in Ask turn on their own existing instance, the owner can ask the assistant to start or resume a particular plan, pause it, or cancel it. There is no special command spelling or language. Asking about a plan's status is **not** an instruction to run it. If the target or intent is unclear, the assistant should list plans or ask which one the user means.
+
+| Native tool | Behavior |
+| --- | --- |
+| `start_plan({plan_id})` | Requests execution of that exact plan in the current workflow. A start receipt is not a completed step. The executor locks the plan, checks ownership and runs remaining eligible steps in order. An exhausted step uses its saved history; an uncertain external effect must be reconciled instead of repeated. |
+| `pause_plan({plan_id})` | Pauses eligible work without marking steps complete, discarding their checkpoints, or pausing the whole instance. The same plan can later be resumed with `start_plan`. |
+| `cancel_plan({plan_id})` | Cancels eligible unfinished steps without erasing completed work or undoing external effects. Requires site owner/admin update authority in addition to being the instance and plan owner. A cancelled plan cannot be restarted by these tools. |
+
+The model supplies only the plan UUID. The server derives the action, site, instance and actor from the admitted turn. The SQL operation rechecks the current authority and target and records the command. Repeating the same accepted command in the same action is not a second execution. A different command/target cannot replace it. The workflow consumes an actual host tool signal and independently reads its protected receipt, including before each remaining step; there is no fallback to the most recent plan.
+
+The SQL receipt means **start requested**, not “a worker is running.” Failure to acquire the executor lock pauses the turn without confirming any step. The locked executor runs one model turn per durable invocation, saves acknowledged partial history before continuing, and renews only its own Redis lock before each invocation. The step's existing ten-turn budget still applies per explicit execution batch. If a single tool or model call loses its acknowledgement, that is an uncertain effect, not permission to replay it. Closing the chat or timing out its response stream does not stop a worker.
+
+These tools do not take over scheduled workflows, templates or requirement-managed work. They are not available to background jobs, queued chat, MCP, node execution, private connector reads or automatic recovery. A fresh chat request cannot supersede a running tool-started plan: the API returns `409 PLAN_EXECUTION_BUSY` without admitting a new turn. Wait for the turn to settle, or stop it using its own stop control, then send a fresh Ask instruction. An uncertain in-flight effect still needs reconciliation. Messages sent while busy can be queued, but a queued message cannot control plan status. This change does not add a cron that scans orphaned plans.
+
+## Rollout and verification
+
+1. **Shared Makinari: installed and independently verified on 2026-12-12 at 20:34 UTC. Do not replay.** The schema migration is `20261212023000_assistant_plan_control.sql`; `20261212010000` is the separate Canvas asset catalog, installed in the same transaction. Neither backfills, schedules or resumes existing work. The canonical rollout record is `supabase/validation/20261212_canvas_catalog_and_plan_controls.md` in `makinari-db-scheme`.
+2. Deploy the matching orchestration API and workflow implementation. Deploy the web change for exact-plan guidance in the card, removal of the old browser status writes, and accurate busy/paused feedback. The composer sends a normal authenticated Ask; it does not grant lifecycle authority. A missing RPC or unverifiable receipt is not success. Do not retry a mutation automatically after an unknown outcome.
+3. On an authorized disposable instance with a partially completed standalone plan, verify an ordinary status question does not start it; pause it and inspect its steps; resume it and check that the completed step was not replayed. Use a separate plan to verify terminal cancellation, foreign-plan rejection and lost-response behavior. Do not use a customer plan as a rollout test.
+
+See also [assistant response and recovery](ASSISTANT_RESPONSE_LIFECYCLE.md). Local tests and the existence of a migration file do not establish deployment or live model behavior.

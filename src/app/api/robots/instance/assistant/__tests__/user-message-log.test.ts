@@ -43,6 +43,14 @@ describe('insertUserActionLog', () => {
     expect(lookup.insert).not.toHaveBeenCalled();
   });
 
+  it.each([true,false])('preserves the definite database refusal without replaying an insert (keyed=%s)', async keyed => {
+    const db = createChain({ data:null, error:{ code:'P0001',message:'plan_execution_busy' } });
+    jest.mocked(supabaseAdmin.from).mockReturnValue(db);
+    await expect(insertUserActionLog({ instanceId:randomUUID(), siteId:randomUUID(), userId:randomUUID(),
+      message:'New work', skipDuplicateCheck:true, ...(keyed && {actionId:randomUUID()}) })).rejects.toThrow(/^plan_execution_busy$/);
+    expect(db.insert).toHaveBeenCalledTimes(1); expect(db.update).not.toHaveBeenCalled();
+  });
+
   it('inserts a user_action log and throws when the insert fails', async () => {
     const lookup = createChain({ data: [], error: null });
     const insertChain = createChain({ data: null, error: { message: 'db down' } });

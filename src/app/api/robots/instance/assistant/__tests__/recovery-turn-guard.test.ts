@@ -347,7 +347,9 @@ describe('native interactive step retry', () => {
     await expect(interactiveTurn({ ...ask, catalogUserSession: undefined }, messages)).resolves.toMatchObject({ isDone: true });
     expect(loadOwnerFollowup).not.toHaveBeenCalled();
     expect(checkOwnerDelivery).not.toHaveBeenCalled();
-    expect(getTools.mock.calls[0].slice(-3)).toEqual([undefined, undefined, undefined]);
+    // Plan authoring restrictions are independent of private connector/HR admission.
+    expect(getTools.mock.calls[0].slice(17, 20)).toEqual([undefined, undefined, undefined]);
+    expect(getTools.mock.calls[0][20]?.planControl).toBeUndefined();
     await expect(interactiveTurn(ask, messages)).resolves.toEqual(stop('private_context_unavailable'));
     expect(execute).toHaveBeenCalledTimes(1);
     expect(permitRetry).not.toHaveBeenCalled();

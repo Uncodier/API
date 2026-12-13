@@ -151,7 +151,7 @@ export interface InstancePlanToolParams {
   action: 'create' | 'list' | 'update' | 'execute_step';
   
   // Common/Create/Update params
-  instance_id: string; // Required for create/list
+  instance_id?: string; // Required for create/list outside an instance context
   plan_id?: string; // Required for update
   title?: string;
   description?: string;
@@ -186,11 +186,13 @@ export function instancePlanTool(
   instance_id: string,
   user_id?: string,
   requirement_id?: string,
+  definitionOnly = false,
 ) {
   return {
     name: 'instance_plan',
     description:
-      'Manage instance plans. Plans are strict execution paths composed of steps that the system delegates to specialized sub-agents. Use action="create" to define a new plan — each step SHOULD set "skill" (preferred, any SKILL.md slug such as makinari-rol-frontend, makinari-rol-qa, makinari-obj-template-selection) and/or "role" (legacy slug such as frontend/backend/devops/content/investigate/plan/validate/report/qa/template_selection/orchestrator) so the system injects the right skill. Use action="list" to get current plans. Use action="update" to add steps or modify an existing plan. The system auto-executes pending steps as sub-agents after you finish planning. Note: You can create a workflow template (repeatable process) instead of a one-off plan by passing is_template: true and an array of triggers.' +
+      'Manage instance plans. Plans are strict execution paths composed of steps that the system delegates to specialized sub-agents. Use action="create" to define a new plan — each step SHOULD set "skill" (preferred, any SKILL.md slug such as makinari-rol-frontend, makinari-rol-qa, makinari-obj-template-selection) and/or "role" (legacy slug such as frontend/backend/devops/content/investigate/plan/validate/report/qa/template_selection/orchestrator) so the system injects the right skill. Use action="list" in the current instance to get plan UUIDs, titles and statuses, including paused plans; use limit/offset for additional pages. Use action="update" to add steps or modify an existing plan. The harness may execute eligible steps after planning. Creating or editing a plan in direct Ask does not start it. Note: You can create a workflow template (repeatable process) instead of a one-off plan by passing is_template: true and an array of triggers.' +
+      (definitionOnly ? ' Here you may edit an unstarted step definition, not set execution state. For an explicit lifecycle request use the native plan controls when available.' : '') +
       (requirement_id
         ? ' This tool is running in requirement context: action="create" is rejected while another non-template plan is active. action="update" cannot complete/fail steps or terminally transition plans; it may cancel a failing step only when replacing it during plan adaptation. Executor completion requests use action="execute_step", and only the runner persists them after gates. execute_step reports status; it does not start or resume an executor. Never claim that reporting in_progress scheduled work. Technical holds remain authoritative.'
         : ''),
@@ -199,7 +201,7 @@ export function instancePlanTool(
       properties: {
         action: {
           type: 'string',
-          enum: ['create', 'list', 'update', 'execute_step'],
+          enum: definitionOnly ? ['create', 'list', 'update'] : ['create', 'list', 'update', 'execute_step'],
           description: 'Action to perform on instance plans.'
         },
         instance_id: { type: 'string', description: 'Instance UUID (required for create/list if not running in instance context)' },
@@ -219,7 +221,7 @@ export function instancePlanTool(
         status: { 
           type: 'string', 
           enum: ['pending', 'in_progress', 'completed', 'failed', 'cancelled', 'paused', 'blocked'],
-          description: 'Plan status. For create, use "pending" or leave empty for default.' 
+          description: definitionOnly ? 'List filter only, e.g. paused. Do not set a status when authoring.' : 'Plan status. For create, use "pending" or leave empty for default.'
         },
         is_template: { type: 'boolean', description: 'If true, creates a workflow template (repeatable process) instead of a one-off execution. Saves as blocked status.' },
         triggers: { 
@@ -307,8 +309,15 @@ export function instancePlanTool(
       required: ['action'],
     },
     execute: async (args: InstancePlanToolParams) => {
-      console.log('[InstancePlanTool] Execute called with args:', args);
       const { action, ...params } = args;
+      if (definitionOnly) {
+        if (!site_id || !instance_id || !user_id || (params.site_id !== undefined && params.site_id !== site_id) ||
+            (params.instance_id !== undefined && params.instance_id !== instance_id) || (params.user_id !== undefined && params.user_id !== user_id) ||
+            Object.hasOwn(params, 'requirement_id')) throw new Error('Use only the current Robot and actor.');
+        if (action === 'execute_step' || (action !== 'list' && params.status !== undefined)) {
+          throw new Error('Plan authoring cannot set execution state. Use the native plan controls when available.');
+        }
+      }
 
       // Default instance_id if not provided but available in closure
       if (!params.instance_id && instance_id) {
@@ -354,7 +363,7 @@ export function instancePlanTool(
           ...(requirement_id ? { requirement_id } : {}),
         };
         
-        return createInstancePlanCore(body);
+        return definitionOnly ? createInstancePlanCore(body, { definitionOnly: true }) : createInstancePlanCore(body);
       }
 
       if (action === 'execute_step') {
@@ -469,7 +478,7 @@ export function instancePlanTool(
           requirement_id,
         };
         
-        return updateInstancePlanCore(body);
+        return definitionOnly ? updateInstancePlanCore(body, { definitionOnly: true, actorId: user_id }) : updateInstancePlanCore(body);
       }
 
       if (action === 'list') {

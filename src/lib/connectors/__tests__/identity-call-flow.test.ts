@@ -70,6 +70,7 @@ beforeEach(() => {
   run = load<any>(base + 'workflow.ts', {
     workflow: {}, './interactive-assistant-turn': { processInteractiveAssistantTurn: core.processAssistantTurn },
     './interrupted-pause-step': {}, './interrupted-pause-policy': {},
+    './private-ask-instruction': jest.requireActual('@/app/api/robots/instance/assistant/private-ask-instruction'),
     './steps': { bindDirectPromptAgentStep, prepareAssistantContext: async (_i: any, message: any, _s: any, userId: any) => ({
       executionOptions: { site_id: site, instance_id: instance, user_id: userId }, instance: {},
       connectorAgentId: agent, systemPrompt: 'Actual selected prompt', initialMessage: message, customTools: [], expectedResultsAmount: 1,
@@ -99,8 +100,9 @@ async function route(body: Record<string, unknown>) {
     '@/lib/services/robot-instance/ask-record-links': { linkedAskRecordIds },
     './ask-submission': { claimAskSubmission: async () => ({ id: action, replay: false }), firstAskInstanceId: () => instance },
     './response-stream': { assistantResponseStream: (v: any) => NextResponse.json(v.result) },
-    './publish-tool-overrides': {},
-    './skill-selection': { assistantSkillSelectionSchema: z.object({}), approvedCommunityImport: () => null, resolveAssistantSkillSelection: async () => undefined },
+    './publish-tool-overrides': {}, './confirm-record-trash': { parseRecordTrashConfirmation: () => null },
+    './plan-control-admission': jest.requireActual('@/app/api/robots/instance/assistant/plan-control-admission'),
+    './skill-selection': { assistantSkillSelectionSchema: z.object({}), approvedCommunityImport: () => null, resolveAssistantSkillSelection: async () => ({ skill_mode: 'auto', skills: [] }) },
     '@/lib/security/site-access': {}, '@/lib/services/site-skill-access': {},
     '@/lib/security/assistant-instance-access': { assistantInstanceAccess: async (_r:unknown, p: typeof principal, row: {id:string,site_id:string,user_id:string}) =>
       p.internal || (p === principal && row.id === instance && row.site_id === site && row.user_id === actor && p.userId === actor) ? 200 : 404 },
@@ -179,7 +181,7 @@ test.each([
   const original = jest.mocked(supabaseAdmin.from).getMockImplementation()!;
   jest.mocked(supabaseAdmin.from).mockImplementation((table: any) => {
     if (table !== 'instance_pending_work') return original(table);
-    const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: record }) };
+    const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: { ...record, id: pendingId } }) };
     return q;
   });
   const start = jest.fn(async (_fn: any, args: any[]) => run(...args));
@@ -188,13 +190,14 @@ test.each([
     '@/lib/security/tool-request-principal': { canToolPrincipalAccessSite: async () => record.access },
     '@/app/api/robots/instance/assistant/workflow': { runAssistantWorkflow: run },
     '@/app/api/robots/instance/assistant/user-message-log': {
-      insertUserActionLog: async () => ({ id: randomUUID() }), withRetries: (fn: () => any) => fn(),
+      insertUserActionLog: async ({ actionId }: { actionId: string }) => ({ id: actionId }),
     },
     '@/app/api/robots/instance/assistant/execution-mode': { resolveAssistantRequestMode: () => 'direct' },
     '@/app/api/robots/instance/assistant/execution-routing': routing,
   });
-  const dispatch = pending.startPendingAssistant({ id: randomUUID(), instance_id: instance, site_id: site,
-    user_id: actor, message: 'Read contacts', context: { callerSource: 'interactive' } });
+  const pendingId = randomUUID();
+  const dispatch = pending.startPendingAssistant({ id: pendingId, instance_id: instance, site_id: site,
+    status: 'claimed', claimed_at: new Date().toISOString(), user_id: actor, message: 'Read contacts', context: { callerSource: 'interactive' } });
   if (record.starts) {
     await dispatch;
     expect(admitted.callerSource).toBe('background');

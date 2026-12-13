@@ -63,6 +63,7 @@ jest.unstable_mockModule('../steps', () => ({ bindDirectPromptAgentStep: async (
   executionOptions: { instance_id: scope.instanceId, site_id: scope.siteId, user_id: scope.userId },
 }) }));
 jest.unstable_mockModule('../plan-steps', () => ({
+  getContinuedPlanStep: () => { throw new Error('Recovery cannot adopt a plan control receipt'); },
   getActiveInstancePlan: async () => null, getAssistantPlanOwnershipStep: jest.fn(),
   executePlanStep: jest.fn(), acquirePlanExecutionLockStep: jest.fn(), releasePlanExecutionLockStep: jest.fn(),
 }));

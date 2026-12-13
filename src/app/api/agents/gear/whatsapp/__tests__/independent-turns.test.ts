@@ -38,6 +38,7 @@ jest.unstable_mockModule('@/app/api/robots/instance/assistant/steps', () => ({
   }),
 }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/plan-steps', () => ({
+  getContinuedPlanStep: () => { throw new Error('Gear cannot adopt a standalone plan'); },
   getActiveInstancePlan: getPlan, getAssistantPlanOwnershipStep: jest.fn(),
   executePlanStep: jest.fn(), acquirePlanExecutionLockStep: jest.fn(), releasePlanExecutionLockStep: jest.fn(),
 }));

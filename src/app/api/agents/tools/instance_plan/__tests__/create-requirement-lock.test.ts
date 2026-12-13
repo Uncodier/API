@@ -52,7 +52,7 @@ const PLAN_ID = '55555555-5555-4555-8555-555555555555';
 
 function mockSuccessfulInsert() {
   single
-    .mockResolvedValueOnce({ data: { site_id: SITE_ID }, error: null })
+    .mockResolvedValueOnce({ data: { site_id: SITE_ID, user_id: USER_ID }, error: null })
     .mockResolvedValueOnce({
       data: {
         id: PLAN_ID,
@@ -175,6 +175,22 @@ describe('createInstancePlanCore requirement lock', () => {
 
     expect(getBlockingActivePlans).not.toHaveBeenCalled();
     expect(completeInProgressPlans).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates an ordinary Ask draft without closing or cancelling any existing plan', async () => {
+    mockSuccessfulInsert();
+    await createInstancePlanCore({ instance_id:INSTANCE_ID, site_id:SITE_ID, user_id:USER_ID,
+      title:'Another draft', steps:[{ title:'Find the next funding round' }] }, { definitionOnly:true, actorId:USER_ID });
+    expect(updateEq).toHaveBeenCalledWith('id',PLAN_ID);
+    expect(builder.insert).toHaveBeenCalledTimes(1);
+    expect(completeInProgressPlans).not.toHaveBeenCalled();
+  });
+
+  it('refuses a draft for a different instance owner before any write', async () => {
+    single.mockResolvedValueOnce({ data:{site_id:SITE_ID,user_id:REQUIREMENT_ID}, error:null });
+    await expect(createInstancePlanCore({ instance_id:INSTANCE_ID,site_id:SITE_ID,user_id:USER_ID },
+      { definitionOnly:true, actorId:USER_ID })).rejects.toThrow('own this instance');
+    expect(builder.insert).not.toHaveBeenCalled(); expect(completeInProgressPlans).not.toHaveBeenCalled();
   });
 
   it('infers requirement protection when the direct caller omits requirement_id', async () => {

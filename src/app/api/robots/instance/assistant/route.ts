@@ -14,7 +14,8 @@ import { isSiteSkillManager } from '@/lib/services/site-skill-access';
 import { isNodeSpecificContext, NODE_CONTEXT_REQUIRES_NODE, NODE_CONTEXT_REQUIRES_NODE_MESSAGE } from './node-context-boundary';
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { assistantInstanceAccess } from '@/lib/security/assistant-instance-access';
-import { isPlanContinueCommand, resolveContinuePlan } from './continue-plan';
+import { isPlainPlanControlContext } from './plan-control-admission';
+import { confirmRecordTrash, parseRecordTrashConfirmation } from './confirm-record-trash';
 import { resolveAssistantRequestMode } from './execution-mode';
 
 // ------------------------------------------------------------------------------------
@@ -99,7 +100,7 @@ export async function POST(request: NextRequest) {
       use_sdk_tools,
       system_prompt,
     } = parsedBody;
-    let executionMode = resolveAssistantRequestMode(parsedBody.execution_mode, system_prompt);
+    const executionMode = resolveAssistantRequestMode(parsedBody.execution_mode, system_prompt);
     if (providedInstanceId && providedSiteId) {
       const { data: scope } = await supabaseAdmin.from('remote_instances')
         .select('site_id').eq('id', providedInstanceId).maybeSingle();
@@ -110,11 +111,18 @@ export async function POST(request: NextRequest) {
     const selectionSiteId = providedSiteId || site_id_for_validation;
     if (!selectionSiteId) return NextResponse.json({ error: 'site_id is required' }, { status: 400 });
     const verifiedUserId = principal.userId;
-    let catalogUserSession = principal.userSession === true && !principal.internal && executionMode === 'direct' && !providedNodeId && expectedResults === 1;
+    const catalogUserSession = principal.userSession === true && !principal.internal && executionMode === 'direct' && !providedNodeId && expectedResults === 1;
     if (catalogUserSession && !parsedBody.request_id) {
       return NextResponse.json({ success: false, execution_started: false, error: {
         code: 'ASSISTANT_REQUEST_ID_REQUIRED', message: 'A request ID is required for an interactive Ask submission.',
       } }, { status: 400 });
+    }
+    const trashCommand = parseRecordTrashConfirmation(message);
+    if (trashCommand && (!catalogUserSession || !providedInstanceId || !verifiedUserId ||
+        trashCommand.siteId !== selectionSiteId || parsedBody.connector_id_hint || customTools.length || use_sdk_tools ||
+        parsedBody.tool_overrides || (system_prompt && system_prompt !== 'answer'))) {
+      return NextResponse.json({success:false,execution_started:false,error:{code:'RECORD_TRASH_SESSION_REQUIRED',
+        message:'Confirm from your signed-in Ask conversation in the same workspace.'}}, {status:403});
     }
     let recordIds: string[] = [];
     if (catalogUserSession) {
@@ -209,7 +217,7 @@ export async function POST(request: NextRequest) {
     }
     if (!instanceId) throw new AskSubmissionError('ASSISTANT_ADMISSION_UNCONFIRMED');
 
-    let resumePlanId: string | undefined;
+    let planControlSession = false;
     if (!created) {
       const { data: instance, error } = checkedParent ? {data:checkedParent,error:null} : await supabaseAdmin.from('remote_instances')
         .select('site_id, user_id, status, is_archived').eq('id', instanceId).single();
@@ -223,18 +231,13 @@ export async function POST(request: NextRequest) {
       siteId = instance.site_id;
       userId = principal.internal ? providedUserId || instance.user_id : principal.userId!;
       instanceStatus = instance.status || 'running';
-      // A plain Ask follow-up can explicitly resume the last plan. Match only
-      // the owner's fresh, unqualified text turn, never a node or connector.
-      if (providedInstanceId && catalogUserSession && !parsedBody.execution_mode &&
-          (!system_prompt || system_prompt === 'answer') && !connectorIdHint && !customTools.length && !use_sdk_tools &&
-          !normalizedToolOverrides && instance.user_id === verifiedUserId && verifiedUserId && isPlanContinueCommand(message)) {
-        try { resumePlanId = await resolveContinuePlan(request, siteId, instanceId, verifiedUserId); }
-        catch { return NextResponse.json({ success: false, execution_started: false, error: {
-          code: 'PLAN_CONTINUATION_UNAVAILABLE', message: 'Could not verify which plan to continue. No work was started.',
-        } }, { status: 503 }); }
-        if (resumePlanId) { executionMode = 'harness'; catalogUserSession = false; }
-      }
-      if (recordIds.length && instance.user_id !== principal.userId) {
+      // Admit the capability, not a command. Only an actual native tool call
+      // made during this human turn may request a specific plan transition.
+      planControlSession = Boolean(providedInstanceId && catalogUserSession && verifiedUserId && instance.user_id === verifiedUserId &&
+        (!system_prompt || system_prompt === 'answer') && !connectorIdHint && !customTools.length && !use_sdk_tools &&
+        !normalizedToolOverrides && !recordIds.length && !trashCommand && !approvedImport && selectedSkills.skill_mode === 'auto' &&
+        !selectedSkills.skills.length && isPlainPlanControlContext(parsedBody.context));
+      if ((recordIds.length || trashCommand) && instance.user_id !== principal.userId) {
         return NextResponse.json({ success: false, execution_started: false, error: {
           code: 'ASK_RECORDS_REQUIRE_OWNER', message: 'Use your own Ask conversation to reference private Records.',
         } }, { status: 403 });
@@ -254,7 +257,7 @@ export async function POST(request: NextRequest) {
     }
     if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
-      details: { ...leadBulkAdmission, ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
+      details: { ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
         status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
     const turn = { instance_id: instanceId, user_log_id: userAction.id };
     if (userAction.replay) {
@@ -264,6 +267,9 @@ export async function POST(request: NextRequest) {
         code: 'ASSISTANT_REQUEST_RECORDED' }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
     }
     claimedTurn = turn;
+    if (trashCommand && verifiedUserId) return await confirmRecordTrash(request, {
+      actor: verifiedUserId, siteId, instanceId, actionId:userAction.id, recordId:trashCommand.recordId,
+    });
     // Persisting a conversational turn must not implicitly resume plans or advance
     // requirement execution, even for its owner. Changes and explicit retries go
     // through the requirements command queue, which arbitrates execution claims.
@@ -282,7 +288,7 @@ export async function POST(request: NextRequest) {
       expectedResults,
       parsedBody.context,
       normalizedToolOverrides,
-      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(resumePlanId && { resumePlanId }),
+      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);
@@ -313,6 +319,10 @@ export async function POST(request: NextRequest) {
         success: false,
         error: { code: 'REQUIREMENT_EXECUTION_BUSY', message: 'This instance is already executing the requirement. Wait for the current cycle to finish before sending another instruction.' },
       }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'plan_execution_busy') {
+      return NextResponse.json({ success: false, execution_started: false, error: { code: 'PLAN_EXECUTION_BUSY',
+        message: 'This plan still owns the current turn. No new instruction was submitted. Wait for the turn to finish.' } }, { status: 409 });
     }
     if (err instanceof AskSubmissionError) {
       return NextResponse.json({ success: false, error: { code: err.code, message: err.message } },

@@ -14,6 +14,8 @@ function pauseNotice(result: { code?: unknown; reason?: unknown }) {
       return { code: result.code, message: 'The assistant reported the available results. Completion of the interrupted operation is unconfirmed.' };
     case 'PLAN_CONTINUATION_UNAVAILABLE':
       return { code: result.code, message: 'The previous plan is no longer available to continue. No replacement plan was started.' };
+    case 'PLAN_START_NOT_CONFIRMED':
+      return { code: result.code, message: 'A start was requested, but this turn could not acquire the executor. No plan step was confirmed.' };
     case 'PLAN_OWNERSHIP_UNAVAILABLE':
       return { code: result.code, message: 'This turn paused because the assistant could not verify who should execute the plan.' };
     default:

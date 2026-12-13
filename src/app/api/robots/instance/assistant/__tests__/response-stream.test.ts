@@ -68,12 +68,13 @@ describe('assistant lifecycle SSE', () => {
     },
   );
 
-  it.each(['ASSISTANT_EVIDENCE_DELIVERED', 'UNKNOWN_PRIVATE_CODE'])('reports semantic pause without exposing %s payload', async code => {
+  it.each(['ASSISTANT_EVIDENCE_DELIVERED', 'PLAN_START_NOT_CONFIRMED', 'UNKNOWN_PRIVATE_CODE'])('reports semantic pause without exposing %s payload', async code => {
     const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
       returnValue: Promise.resolve({ success: false, execution_status: 'paused', code, reason: 'private diagnostic',
         assistant_response: 'private sample' }) }, 'instance', 'log').text();
     expect(text).toContain('event: paused');
-    expect(text).toContain(code === 'ASSISTANT_EVIDENCE_DELIVERED' ? code : 'ASSISTANT_WORKFLOW_PAUSED');
+    expect(text).toContain(code === 'UNKNOWN_PRIVATE_CODE' ? 'ASSISTANT_WORKFLOW_PAUSED' : code);
+    if (code === 'PLAN_START_NOT_CONFIRMED') expect(text).toContain('No plan step was confirmed.');
     expect(text).not.toMatch(/private sample|private diagnostic|UNKNOWN_PRIVATE_CODE|event: completed/);
   });
 

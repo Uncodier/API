@@ -32,7 +32,7 @@ const recordIdProperty = { type: 'string', description: 'Record UUID (required f
 export function recordTool(site_id: string, actor_id?: string) {
   return {
     name: 'record',
-    description: 'Manage record documents and their structured fields individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete moves the specified record to Trash.',
+    description: 'Manage record documents and their structured fields individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete prepares an explicit confirmation to move the specified record to Trash. Never claim a proposal was executed.',
     parameters: {
       type: 'object',
       properties: {
@@ -63,7 +63,12 @@ export function recordTool(site_id: string, actor_id?: string) {
         case 'create': case 'update': case 'delete':
           return writers[args.action]({ ...parseWrite(args.action, args), site_id, actor_id });
         case 'bulk_create': case 'bulk_update': case 'bulk_delete': {
-          const action = ({ bulk_create: 'create', bulk_update: 'update', bulk_delete: 'delete' } as const)[args.action];
+          if (args.action === 'bulk_delete') {
+            const items = parseBatch('delete', args.items);
+            const results = await Promise.all(items.map((item, index) => deleteRecordCore({ ...item, site_id, actor_id }).then(proposal => ({ index, ...proposal }))));
+            return { success: false, executed: false, code: 'RECORD_TRASH_CONFIRMATION_REQUIRED', results };
+          }
+          const action = ({ bulk_create: 'create', bulk_update: 'update' } as const)[args.action];
           const items = parseBatch(action, args.items);
           const results = [];
           for (const [index, item] of items.entries()) {

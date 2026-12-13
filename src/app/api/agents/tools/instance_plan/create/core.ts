@@ -18,6 +18,7 @@ import {
   normalizePlanStepContract,
 } from '@/lib/services/instance-plan-step-contract';
 import { SkillsService } from '@/lib/services/skills-service';
+import type { PlanAuthoringPolicy } from '../definition-only';
 
 const parseIfString = (val: any) => typeof val === 'string' ? (() => { try { return JSON.parse(val); } catch { return val; } })() : val;
 
@@ -88,21 +89,21 @@ const CreateInstancePlanSchema = z.object({
 /**
  * Core function to create an instance plan
  */
-export async function createInstancePlanCore(params: any) {
+export async function createInstancePlanCore(params: any, options: PlanAuthoringPolicy = {}) {
   const validatedData = CreateInstancePlanSchema.parse(params);
 
-  // Verificar que la instancia existe y pertenece al sitio
+  // Verify the instance and site before publishing a plan.
   console.log(`[CreateInstancePlan] Verifying instance: "${validatedData.instance_id}" for site: "${validatedData.site_id}"`);
     
   // Check in remote_instances first
-  let instanceResult = await supabaseAdmin
+  let instanceResult: { data: { site_id: string; user_id?: string | null } | null; error: { message: string } | null } = await supabaseAdmin
     .from('remote_instances')
-    .select('site_id')
+    .select('site_id,user_id')
     .eq('id', validatedData.instance_id)
     .single();
 
   // Fallback to robot_instances if not found
-  if (instanceResult.error || !instanceResult.data) {
+  if (!options.definitionOnly && (instanceResult.error || !instanceResult.data)) {
      console.log(`[CreateInstancePlan] Not found in remote_instances, checking robot_instances...`);
      instanceResult = await supabaseAdmin
       .from('robot_instances')
@@ -130,6 +131,8 @@ export async function createInstancePlanCore(params: any) {
   if (instance.site_id !== validatedData.site_id) {
     throw new Error('La instancia no pertenece a este sitio');
   }
+  if (options.definitionOnly && (instance.user_id !== validatedData.user_id ||
+      (options.actorId !== undefined && options.actorId !== validatedData.user_id))) throw new Error('The plan author must own this instance.');
 
   const fallbackBacklogCtx = await resolveBacklogContextForInstance(
     validatedData.instance_id,
@@ -139,6 +142,7 @@ export async function createInstancePlanCore(params: any) {
     (!validatedData.is_template
       ? fallbackBacklogCtx.requirementId || undefined
       : undefined);
+  if (options.definitionOnly && effectiveRequirementId) throw new Error('Use the requirement owner to plan managed work.');
   // New requirement steps have no host execution state to echo. Creation must
   // not seed forged repair proofs that the update guard would later preserve.
   assertRequirementPlanUpdateAllowed({
@@ -378,8 +382,8 @@ export async function createInstancePlanCore(params: any) {
 
   // Requirement-bound plans never replace active work. Re-check after insert
   // to catch a concurrent create and remove this unstarted conflicting row.
-  // Generic instance plans retain their historical replacement semantics:
-  // insert the replacement first, then close only older rows.
+  // Legacy executors retain their replacement behavior. Creating a draft in
+  // Ask never supersedes siblings, even when another create races this insert.
   let supersededPlanErrors: string[] = [];
   if (protectRequirementPlan) {
     const contenders = await getBlockingActivePlans({
@@ -403,7 +407,7 @@ export async function createInstancePlanCore(params: any) {
         winningPlan,
       );
     }
-  } else if (!validatedData.is_template) {
+  } else if (!validatedData.is_template && !options.definitionOnly) {
     const closure = await completeInProgressPlans(
       validatedData.instance_id,
       `Superseded by plan ${newPlan.id}`,

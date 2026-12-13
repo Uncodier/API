@@ -34,7 +34,10 @@ export function askPostgres() {
   // non-JWT caller, without installing the unrelated Canvas/media tables.
   db.query('CREATE SCHEMA screen_turn_private; CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;');
   const migration=readFileSync('supabase/migrations/20261210013000_screen_assistant_admission.sql','utf8');
-  db.query(migration.slice(migration.indexOf('ALTER TABLE public.instance_logs ADD COLUMN generic_node_checked'),migration.indexOf('NOTIFY pgrst')));
+  const guardStart = migration.indexOf('CREATE FUNCTION screen_turn_private.guard_generic_node()');
+  const guardEnd = migration.indexOf('NOTIFY pgrst', guardStart);
+  if (guardStart < 0 || guardEnd <= guardStart) throw new Error('Generic node admission guard not found in the migration');
+  db.query(migration.slice(guardStart, guardEnd));
   let loseInsertAck = false;
   const from = (table: string) => {
     let columns = '*', inserted: Record<string, unknown> | undefined;

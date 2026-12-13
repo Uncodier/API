@@ -60,7 +60,7 @@ export async function processAssistantTurn(
         () => processRoutedAssistantTurn(context, messages, () => {
           executorStartedAt = Date.now();
           outcome = 'error';
-        }), { durableBoundary: true });
+        }, admittedRetry === undefined), { durableBoundary: true });
     });
     // Never use provider strings, tool arguments, messages or error details as log fields.
     if ('creditExhausted' in result) outcome = 'credit_exhausted';
@@ -81,7 +81,7 @@ export async function processAssistantTurn(
   }
 }
 
-async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void): Promise<any> {
+async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
   const requirementHost = readRequirementAssistantHost(context);
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
@@ -186,6 +186,13 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     await reauthorize();
     return privateAnswers!.loadOwnerAskRecords(ownerScope!, recordIds);
   };
+  let requestedPlanId: string | undefined;
+  // A queued/direct Ask may author a definition, never control its lifecycle.
+  // This restriction survives background dispatch without granting interactive authority.
+  const definitionOnlyAsk = context.executionMode === 'direct' && context.agentType === undefined && !context.instanceNodeId &&
+    !requirementHost && !context.executionOptions.plan_id && !context.executionOptions.step_id;
+  const planControl = freshAttempt && interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
+    ? { context, onStartRequested: (planId: string) => { requestedPlanId = planId; } } : undefined;
   const availableTools = (prior || privateTurn) && !connectorReady ? [] : context.conversationRecoveryOnly
     ? getConversationRecoveryTools(context.recoveryScope!)
     : context.preResponseOnly
@@ -225,6 +232,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         connectorReady ? true : undefined,
         privateTurn ? reauthorize : undefined,
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
+        definitionOnlyAsk ? { planControl } : undefined,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)
@@ -363,9 +371,11 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (result.messages && ownerTranscript?.ownerConnectorTranscript(result.messages)) {
     // First live result: transition immediately to owner-only inference in the
     // same workflow step rather than returning raw provider data to the workflow.
-    return processRoutedAssistantTurn(context,result.messages,onExecutorStart);
+    return processRoutedAssistantTurn(context, result.messages, onExecutorStart, false);
   }
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
-  return result;
+  // Never accept a handoff field from model output, an injected tool, or a transcript.
+  const { requestedPlanId: _discard, ...reply } = { requestedPlanId: undefined, ...result };
+  return requestedPlanId ? { ...reply, requestedPlanId } : reply;
 }
 

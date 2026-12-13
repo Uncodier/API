@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { updateInstancePlanCore } from '../update/core';
 import { createInstancePlanCore } from '../create/core';
 import { instancePlanTool } from '../assistantProtocol';
@@ -50,6 +51,40 @@ describe('instance plan requirement context', () => {
       expect.objectContaining({ site_id: 'site-1', instance_id: 'instance-1' }),
       { userId: 'user-1', internal: false },
     );
+  });
+
+  it('lets direct Ask identify paused plans by their scoped UUID and paginate without accepting a scope override', async () => {
+    const site = randomUUID(), instance = randomUUID(), actor = randomUUID(), id = randomUUID();
+    const tool = instancePlanTool(site, instance, actor, undefined, true);
+    (getInstancePlansCore as jest.Mock).mockResolvedValue({ success: true, data: {
+      plans: [{ id, title: 'Release notes', status: 'paused' }], pagination: { has_more: true },
+    } });
+    const query = { action: 'list', status: 'paused', offset: 20, limit: 20 } as const;
+    expect(tool.parameters.properties.status.enum).toContain('paused');
+    expect(await tool.execute(query)).toMatchObject({ data: {
+      plans: [{ id, title: 'Release notes', status: 'paused' }], pagination: { has_more: true },
+    } });
+    expect(getInstancePlansCore).toHaveBeenCalledWith({ site_id: site, instance_id: instance, user_id: actor,
+      status: 'paused', offset: 20, limit: 20 }, { userId: actor, internal: false });
+    for (const key of ['site_id', 'instance_id', 'user_id', 'requirement_id']) {
+      await expect(tool.execute({ ...query, [key]: randomUUID() })).rejects.toThrow('current Robot');
+    }
+    expect(getInstancePlansCore).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes direct plan authoring with a fixed server restriction, not an alternative lifecycle update', async () => {
+    const site = randomUUID(), instance = randomUUID(), actor = randomUUID(), id = randomUUID();
+    const tool = instancePlanTool(site, instance, actor, undefined, true);
+    expect(tool.parameters.properties.action.enum).not.toContain('execute_step');
+    await expect(tool.execute({ action: 'execute_step', plan_id: id } as any)).rejects.toThrow('execution state');
+    await expect(tool.execute({ action: 'update', plan_id: id, status: 'in_progress' } as any)).rejects.toThrow('execution state');
+    expect(mockedUpdateInstancePlanCore).not.toHaveBeenCalled();
+    await tool.execute({ action: 'create', title: 'Draft' } as any);
+    expect(mockedCreateInstancePlanCore).toHaveBeenCalledWith({ site_id: site, user_id: actor, instance_id: instance, title: 'Draft' },
+      { definitionOnly: true });
+    await tool.execute({ action: 'update', plan_id: id, steps: [{ title: 'Review design' }] } as any);
+    expect(mockedUpdateInstancePlanCore).toHaveBeenCalledWith(expect.objectContaining({ site_id: site, instance_id: instance,
+      plan_id: id, steps: [{ title: 'Review design' }] }), { definitionOnly: true, actorId: actor });
   });
 
   it('binds updates to the captured requirement instead of caller input', async () => {

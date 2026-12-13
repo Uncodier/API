@@ -85,8 +85,8 @@ it('returns the created IDs and uses the trusted site for each insert', async ()
 it('requires explicit IDs for bulk delete; no filter-based deletion', async () => {
   await expect(tool.execute({ action: 'bulk_delete', items: [{ category_id: first }] })).rejects.toThrow();
   expect(supabaseAdmin.rpc).not.toHaveBeenCalled();
-  jest.mocked(supabaseAdmin.rpc).mockReturnValueOnce(Promise.resolve({ data: { id: first, site_id: site }, error: null }) as never);
-  expect(await tool.execute({ action: 'bulk_delete', items: [{ record_id: first }] }))
-    .toEqual({ success: true, results: [{ index: 0, record_id: first, success: true }] });
-  expect(supabaseAdmin.rpc).toHaveBeenCalledWith('assistant_trash_record', { p_site_id: site, p_actor_id: actor, p_record_id: first });
+  const result = await tool.execute({action:'bulk_delete',items:[{record_id:first},{record_id:second}]});
+  expect(result).toMatchObject({success:false,executed:false,results:[{record_id:first,confirmation:`Confirm trash ${first} in ${site}`},{record_id:second}]});
+  expect(await tool.execute({action:'delete',record_id:first})).toMatchObject({success:false,executed:false,code:'RECORD_TRASH_CONFIRMATION_REQUIRED'});
+  expect(supabaseAdmin.rpc).not.toHaveBeenCalled(); expect(fireWorkflowDispatch).not.toHaveBeenCalled();
 });

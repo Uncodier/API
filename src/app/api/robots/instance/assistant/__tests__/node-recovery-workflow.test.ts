@@ -4,6 +4,7 @@ import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-run
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { interruptedPauseMessage } from '../interrupted-pause-policy';
+import { privateAskInstruction } from '../private-ask-instruction';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 function setup() {
@@ -34,6 +35,7 @@ function setup() {
     messages, text, isDone, continuation: { responseNodeIds: ['response'] }, steps: [], usage: {}, output: null,
   });
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
+    './private-ask-instruction': { privateAskInstruction },
     workflow: { sleep },
     './interrupted-pause-step': { pauseInterruptedAssistantStep: interruptedPause },
     './interrupted-pause-policy': { interruptedPauseMessage },

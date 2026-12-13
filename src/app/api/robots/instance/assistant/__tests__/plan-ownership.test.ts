@@ -1,8 +1,9 @@
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
-import { buildStepExecutionPrompt } from '../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt } from '../step-execution-prompt';
 import { createAssistantStepResult } from '../step-result';
 import { attachAssistantStepResult } from '../requirement-host';
+import { privateAskInstruction } from '../private-ask-instruction';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const scope = { siteId: id(1), instanceId: id(2) };
@@ -121,7 +122,7 @@ describe('post-conversation plan ownership', () => {
       './plan-ownership': f.ownership,
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore: writes },
       './assistant-turn': { processAssistantTurn: effects },
-      './step-execution-prompt': { buildStepExecutionPrompt },
+      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
       './step-result': { createAssistantStepResult },
       './requirement-host': { attachAssistantStepResult },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },
@@ -130,6 +131,7 @@ describe('post-conversation plan ownership', () => {
       '@/lib/utils/redis-client': { getRedisClient: lock },
     });
     const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
+      './private-ask-instruction': { privateAskInstruction },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep: fail }, './interrupted-pause-policy': {},
       './plan-steps': planSteps,
