@@ -31,6 +31,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
   const screens = jest.requireActual<typeof import('@/app/api/agents/tools/router/screen-access')>('@/app/api/agents/tools/router/screen-access');
   const router = loadRuntimeModule<typeof import('@/app/api/agents/tools/router/assistantProtocol')>(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       './screen-access': { ...screens, loadToolScreenAccess: async () => permissions,
         // Direct wrappers use the same current role, without initializing the database.
         guardToolScreen: (tool: { name: string; execute: (...args: any[]) => any }) => ({ ...tool, execute: (...args: any[]) => {

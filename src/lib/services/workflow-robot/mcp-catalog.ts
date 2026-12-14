@@ -1,12 +1,14 @@
-import {
-  TOOL_CATEGORIES,
-  type RoutedTool,
-} from '@/app/api/agents/tools/router/assistantProtocol';
+import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
+import { TOOL_CATEGORIES } from '@/app/api/agents/tools/router/tool-categories';
+import { ordinaryAskScreenPolicy, type CatalogScreenPolicy } from './mcp-catalog-screen-policy';
+import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 
 export interface McpCatalogEntry {
   name: string;
   label: string;
   actions: string[];
+  screenPolicy?: CatalogScreenPolicy;
+  relevantScreens?: string[];
 }
 
 interface ToolParameters {
@@ -42,13 +44,19 @@ function toolLabel(name: string): string {
     .join(' ');
 }
 
-export function listMcpCatalog(tools: RoutedTool[]): McpCatalogEntry[] {
-  return tools
-    .filter((tool) => Object.hasOwn(TOOL_CATEGORIES, tool.name))
-    .map((tool) => ({
+/** Project the base native definitions, never a session's routed or injected tools. */
+export function listMcpCatalog(tools: readonly RoutedTool[]): McpCatalogEntry[] {
+  const entries: McpCatalogEntry[] = [];
+  for (const tool of tools) {
+    const screenPolicy = ordinaryAskScreenPolicy(tool.name);
+    // Preserve the workflow picker, including legacy tools without a screen policy.
+    if (!screenPolicy && !Object.hasOwn(TOOL_CATEGORIES, tool.name)) continue;
+    entries.push({
       name: tool.name,
       label: toolLabel(tool.name),
       actions: actionValues(tool.parameters || {}),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+      ...(screenPolicy && { screenPolicy, relevantScreens: relevantScreensForTool(tool.name) }),
+    });
+  }
+  return entries.sort((a, b) => a.name.localeCompare(b.name));
 }

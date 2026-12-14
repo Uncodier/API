@@ -51,6 +51,14 @@ test('actual normal tools search merges native and concrete connector candidates
   expect(runtime.call).toHaveBeenCalledWith(name, { arguments: {}, version: 'v1', schema_hash: 'test' });
 });
 
+test('a native screen filter leaves account-qualified discovery unchanged', async () => {
+  const router = toolsRouterTool([native, connectorGateway(async () => context)], scope);
+  const result = await router.execute({ action: 'list', screen: 'not-a-native-screen' });
+  expect(result.tools).toEqual([candidate]);
+  expect(runtime.search.mock.calls[0][0]).not.toHaveProperty('screen');
+  expect(runtime.call).not.toHaveBeenCalled();
+});
+
 test('the exact decorated gateway retains host context/dry-run guards for concrete calls', async () => {
   const gateway = connectorGateway(async () => context);
   const decorate = jest.fn(async (_args: unknown) => ({ success: false, executed: false, code: 'HOST_DRY_RUN' }));

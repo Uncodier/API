@@ -63,6 +63,7 @@ export const DEFAULT_ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
   'harness_reference',
   'harness_source',
   'harness_decide',
+  'request_technical_support',
   
   // direct ui feedback surface
   'show_artifact',

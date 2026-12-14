@@ -101,9 +101,42 @@ by market-fit. Its live database schema was not inspected or changed. If a targe
 database lacks the column or effective-access RPC, protected tools fail closed;
 install the application's existing schema before enabling that deployment.
 
+## Workflow catalog and Team permissions
+
+`GET /api/workflows/mcp-catalog` returns schema metadata, not the caller’s permissions.
+For Team’s tools-by-screen display, use only entries with `screenPolicy`. Its `screens`
+are canonical navigation IDs; **all** are required. `adminOnly: true` means owner/admin,
+while `siteOwnerOnly: true` requires actual site ownership, not merely an admin role.
+Procurement tools also project `adminOnly` because their SQL dispatcher requires a
+manager even for reads; location and command checks still apply at execution.
+
+The projector starts from the base native definitions and only attaches policies for
+reviewed ordinary Ask tools. A router rule or a workflow category alone does not
+qualify a tool. Private screen/connector tools, reviewed external imports, and tools
+requiring a special plan, session or runner are not ordinary screen capabilities.
+Legacy workflow names, labels and action enums are preserved; a missing policy does
+not mean unrestricted access. `actions` describes the workflow schema, not which
+actions an Ask session may execute. No tool call or permission lookup is needed to
+build this catalog.
+
+## Screen relevance (discovery, not authority)
+
+`relevantScreens` answers **where the tool is useful**, not **which screens it may access**.
+[`screen-relevance.ts`](../src/lib/tools/screen-relevance.ts) is the shared source for ordinary
+Ask placement, workflow catalog metadata and MCP discovery. Never consult it to authorize
+a call or infer the current page, actor, selected record, site or arguments. A catalog item
+may require Content access while being relevant to Copywriting, or require both POS and
+Orders while being relevant to Shipments for an order lookup. The latter does not provide a
+shipment tracking tool. An empty array means there is no reviewed placement, not unrestricted
+access. Do not add a mapping without checking both the tool handler and the target screen's
+actual data/operations. Private screen tools and conditional hosts keep their existing gates.
+
 ## Offline validation
 
 ```sh
+npm test -- --runInBand --runTestsByPath \
+  src/lib/services/workflow-robot/__tests__/mcp-catalog.test.ts \
+  src/lib/services/workflow-robot/__tests__/workflow-robot.test.ts
 node node_modules/jest/bin/jest.js --config jest.ai.config.js --runInBand \
   --runTestsByPath \
   src/app/api/agents/tools/router/__tests__/tools-router.test.ts \

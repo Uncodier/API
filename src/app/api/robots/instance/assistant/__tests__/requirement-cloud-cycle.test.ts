@@ -281,6 +281,7 @@ test('direct cloud catalog descriptors dispatch through the canonical boundary e
     realTools.createCloudFileTools(scope, assertActive, { ...options, store: { write } as any }));
   const { routeTools } = loadRuntimeModule<typeof import('@/app/api/agents/tools/router/assistantProtocol')>(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
       '@/lib/tools/argument-contract': jest.requireActual('@/lib/tools/argument-contract'),
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),

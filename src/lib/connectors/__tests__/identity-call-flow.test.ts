@@ -62,6 +62,7 @@ beforeEach(() => {
     '@/lib/services/tool-execution-context': { buildToolExecutionContext },
     '@/lib/services/robot-instance/assistant-respawn-policy': { SILENT_CONTINUE_PROMPT: 'silent' },
     './conversation-recovery-tools': {},
+    './technical-support-tool': { TECHNICAL_SUPPORT_TOOL_NAME: 'request_technical_support' },
     './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult: () => undefined,
       filterRequirementEnvironmentTools: (_e: any, tools: any) => tools },
     './cloud-context': { resolveAssistantFileEnvironment: async () => ({ environment: 'cloud' }) },

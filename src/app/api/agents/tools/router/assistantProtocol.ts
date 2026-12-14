@@ -40,6 +40,7 @@ export type RoutedTool = {
   execute: (args: any, ...context: any[]) => Promise<any> | any;
 };
 
+import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { categoryOf } from './tool-categories';
 import { publicInputSchema } from '@/lib/tools/public-input-schema';
 export { TOOL_CATEGORIES, type ToolCategory } from './tool-categories';
@@ -160,6 +161,10 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           description:
             'JSON-encoded object with the arguments to pass to the underlying tool (required for "call"). Example: "{\\"prompt\\":\\"hello\\"}". Use "describe" first if unsure of the schema.',
         },
+        ...(!host && { screen: {
+          type: 'string',
+          description: 'Optional exact workspace screen key for native list/search results. A relevance filter only; it does not select a host, filter connector results, or authorize a call.',
+        } }),
         category: {
           type: 'string',
           description: 'Optional. Filter the "list" action by category (e.g. "media", "messaging", "crm", "commerce", "social", "content", "infra", "research", "ui").',
@@ -167,7 +172,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
       },
       required: ['action'],
     },
-    execute: async (args: { action: 'list' | 'search' | 'describe' | 'call'; name?: string; args?: any; category?: string; query?: string;
+    execute: async (args: { action: 'list' | 'search' | 'describe' | 'call'; name?: string; args?: any; category?: string; query?: string; screen?: string;
       domain?: string; connector_id?: string; connector_cursor?: string; catalog_query?: string; tool_origin?: unknown }) => {
       const { action } = args;
       const denied = () => screenAccessFailure(new ToolScreenAccessDenied(), true);
@@ -192,10 +197,15 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
         throw error;
       }
       const permitted = (name:string) => hosted ? hosted.has(name) : canUseToolScreen(screenName(name), access);
-      const toolIndex = unfilteredToolIndex.filter(tool => permitted(tool.name));
-      const categoriesAvailable = Array.from(new Set(toolIndex.map(tool => tool.category))).sort();
+      const discoveryIndex = () => {
+        const authorized = unfilteredToolIndex.filter(tool => permitted(tool.name));
+        if (host) return authorized;
+        return authorized.map(tool => ({ ...tool, relevantScreens: relevantScreensForTool(tool.name) }))
+          .filter(tool => args.screen === undefined || tool.relevantScreens.includes(args.screen));
+      };
 
       if (action === 'list') {
+        const toolIndex = discoveryIndex();
         const filtered = args.category
           ? toolIndex.filter((t) => t.category === args.category)
           : toolIndex;
@@ -203,7 +213,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           success: true,
           count: filtered.length,
           tools: filtered,
-          categories: categoriesAvailable,
+          categories: Array.from(new Set(toolIndex.map(tool => tool.category))).sort(),
           hint: 'Call action="describe" with a name to get the parameters schema, then action="call" with name+args to execute.',
         };
       }
@@ -214,6 +224,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           return { success: false, error: 'Missing "query" — provide a natural language description for the search.' };
         }
 
+        const toolIndex = discoveryIndex();
         if (host) {
           // Never send a private search phrase to a second inference provider.
           const tools = toolIndex.filter(t => (!args.category || t.category === args.category) &&
@@ -288,6 +299,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           success: true,
           name: tool.name,
           category: categoryOf(tool.name),
+          ...(!host && { relevantScreens: relevantScreensForTool(tool.name) }),
           description: tool.description,
           parameters: publicInputSchema(tool.parameters),
           expected_use:

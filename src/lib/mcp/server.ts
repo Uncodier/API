@@ -17,6 +17,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
+import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { shouldUseRemoteApi } from '@/lib/mcp/remote-client';
 import { DEFAULT_MCP_INSTANCE_ID, mcpContextSchema } from '@/lib/mcp/context';
 
@@ -363,6 +364,7 @@ export function createMcpServer(
         name: tool.name,
         description: tool.description ?? '',
         inputSchema: getInputSchema(tool),
+        _meta: { 'makinari.com/relevantScreens': relevantScreensForTool(tool.name) },
       })),
     };
   });

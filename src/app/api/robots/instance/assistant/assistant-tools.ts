@@ -106,6 +106,7 @@ import { composioActionTool } from '@/app/api/agents/tools/composio/assistantPro
 import { readDocumentTool } from '@/app/api/agents/tools/read_document/assistantProtocol';
 import type { UiMediaOutputType } from './ui-media-contract';
 import { deliverFileTool } from './deliver-file-tool';
+import { createTechnicalSupportTool, TECHNICAL_SUPPORT_TOOL_NAME, type TechnicalSupportAdmission } from './technical-support-tool';
 
 // These names are host-owned even in raw/schema-only catalogs and on hosts without plan controls.
 const isPlanControlName = (name: unknown) => name === 'start_plan' || name === 'pause_plan' || name === 'cancel_plan';
@@ -136,7 +137,7 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' && !isPlanControlName(tool?.name) &&
+  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
     !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
@@ -316,9 +317,10 @@ export const getAssistantTools = (
 // Apply decorators before routeTools captures the catalog. A generic decorator
 // cannot introduce a privileged name; controls enter only via the private native branch.
 function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
-  decorate?: (tools: RoutedTool[]) => RoutedTool[], planControls: RoutedTool[] = []) {
+  decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: RoutedTool[] = []) {
   const decorated = decorate ? decorate(definitions) : definitions;
-  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name)), ...planControls], scope));
+  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name) &&
+    tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME), ...nativeTools], scope));
 }
 
 /**
@@ -347,6 +349,7 @@ export async function getInstanceAssistantTools(
   beforePrivateRead?: () => Promise<void>,
   freshHrUserSession?: true,
   directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void } },
+  technicalSupport?: TechnicalSupportAdmission,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -381,5 +384,12 @@ export async function getInstanceAssistantTools(
     const plan = definitions.find(tool => tool?.name === 'instance_plan');
     if (plan) plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
   }
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, controls);
+  const supportScope = technicalSupport?.scope;
+  const support = technicalSupport && supportScope && !uiMediaOutputType && connectorIdHint === undefined &&
+    commandSource && supportScope.siteId === siteId && supportScope.instanceId === instanceId && supportScope.userId === userId &&
+    commandSource.siteId === siteId && commandSource.instanceId === instanceId && commandSource.userId === userId &&
+    supportScope.userMessageLogId === commandSource.actionId && (technicalSupport.host === 'gear'
+      ? agentType === 'gear' && connectorHost === 'workflow' : agentType === undefined && connectorHost === 'assistant')
+    ? [createTechnicalSupportTool(technicalSupport)] : [];
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support]);
 }

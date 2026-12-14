@@ -40,6 +40,7 @@ function loadSharedServer(getAssistantTools) {
     'zod-to-json-schema': require('zod-to-json-schema'),
     '@/lib/mcp/remote-client': { shouldUseRemoteApi: () => false },
     '@/lib/mcp/context': context,
+    '@/lib/tools/screen-relevance': evaluate('src/lib/tools/screen-relevance.ts', {}),
   });
 }
 

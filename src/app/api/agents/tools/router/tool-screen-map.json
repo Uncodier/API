@@ -138,6 +138,7 @@
     "harness_reference": { "screens": ["requirements"] },
     "harness_source": { "screens": ["requirements"] },
     "harness_decide": { "screens": ["requirements"] },
+    "request_technical_support": { "screens": null, "requiresUser": true, "bindActor": true },
     "sandbox_browser": { "screens": ["applicationsRepositories"] },
     "sandbox_capture_screenshots": { "screens": ["applicationsRepositories"] },
     "sandbox_visual_critique": { "screens": ["applicationsRepositories"] },

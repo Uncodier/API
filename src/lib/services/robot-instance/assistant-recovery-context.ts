@@ -47,7 +47,7 @@ function ownValue(value: unknown, key: string): unknown {
   } catch { return UNAVAILABLE; }
 }
 
-function redactText(value: string): string {
+export function redactRecoveryDiagnosticText(value: string): string {
   // Omit oversized leaves entirely, never redact a raw prefix that could expose
   // part of a credential. All retained text is redacted BEFORE byte truncation.
   if (Buffer.byteLength(value, 'utf8') > MAX_TEXT_BYTES) return '[truncated: oversized text omitted]';
@@ -92,7 +92,7 @@ function summarize(value: unknown, maxBytes = SUMMARY_BYTES): string {
           if (parsed && typeof parsed === 'object') return visit(parsed, depth + 1);
         } catch { /* Ordinary text, or a previously truncated summary. */ }
       }
-      return bounded(redactText(input), maxBytes);
+      return bounded(redactRecoveryDiagnosticText(input), maxBytes);
     }
     if (typeof input !== 'object') return `[${typeof input} omitted]`;
     if (ancestors.has(input)) return '[circular]';
@@ -100,7 +100,7 @@ function summarize(value: unknown, maxBytes = SUMMARY_BYTES): string {
     try {
       if (ArrayBuffer.isView(input) || input instanceof ArrayBuffer) return '[binary data omitted]';
       if (input instanceof Date) return Date.prototype.toISOString.call(input);
-      if (input instanceof URL) return bounded(redactText(URL.prototype.toString.call(input)), maxBytes);
+      if (input instanceof URL) return bounded(redactRecoveryDiagnosticText(URL.prototype.toString.call(input)), maxBytes);
       if (Array.isArray(input)) {
         const length = ownValue(input, 'length');
         if (typeof length !== 'number') return UNAVAILABLE;
@@ -130,7 +130,7 @@ function summarize(value: unknown, maxBytes = SUMMARY_BYTES): string {
         if (!descriptor || CREDENTIAL_KEY.test(key) || BINARY_PAYLOAD_KEY.test(key) ||
             (isError && ['name', 'message', 'cause', 'stack'].includes(key))) continue;
         // Bound/sanitize keys too. A null-prototype output makes __proto__ data.
-        const safeKey = bounded(redactText(key), NAME_BYTES);
+        const safeKey = bounded(redactRecoveryDiagnosticText(key), NAME_BYTES);
         output[safeKey] = 'value' in descriptor ? visit(descriptor.value, depth + 1) : '[accessor omitted]';
       }
       return output;

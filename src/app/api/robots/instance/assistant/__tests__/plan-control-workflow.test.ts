@@ -25,6 +25,9 @@ function fixture() {
 it('hands off within the same Ask run, with a fresh receipt, skips completed steps and uses the normal plan lock', async () => {
   const { h, id } = fixture();
   h.persisted.steps[0].status = 'completed';
+  h.persisted.steps[0].result.assistant_execution = { version: 1, state: 'exhausted', awaitingInput: true,
+    messages: [{ role: 'assistant', content: 'Which region?' }] };
+  const completedStep = structuredClone(h.persisted.steps[0]);
   const outcome = await h.run(options, 'Pick the fundraising research back up from where we left off.');
   expect(outcome).toMatchObject({ plan_id: id, assistant_response: 'Step delivered' });
   expect(h.confirmedPlanControlStart.mock.calls).toEqual(Array(2).fill([{ siteId: 'site', instanceId: 'instance',
@@ -35,6 +38,7 @@ it('hands off within the same Ask run, with a fresh receipt, skips completed ste
   });
   expect(h.updateInstancePlanCore.mock.calls[0][1]).toEqual({ trustedRunner:true, expectedUpdatedAt:h.persisted.updated_at });
   expect(h.persisted.steps.map((s: any) => s.status)).toEqual(['completed', 'completed']);
+  expect(h.persisted.steps[0]).toEqual(completedStep);
   expect(h.redis.set).toHaveBeenCalledTimes(1);
   expect(h.redis.eval.mock.calls.map(([lua]) => lua.includes('EXPIRE'))).toEqual([true,false]);
   expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();

@@ -38,6 +38,7 @@ function catalog() {
   };
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
       '@/lib/tools/argument-contract': jest.requireActual('@/lib/tools/argument-contract'),
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
@@ -75,6 +76,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
       '@/lib/cloud-files/tools': { createCloudFileTools },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },
       './utils': { getInstanceAssistantTools: getTools },
+      './technical-support-tool': { TECHNICAL_SUPPORT_TOOL_NAME: 'request_technical_support' },
       './publish-node-binding': { resolvePublishNodeBinding: async () => null },
       '@/lib/messaging/publish-destinations': {},
       './conversation-recovery-tools': { CONVERSATION_RECOVERY_INSTRUCTION: '', getConversationRecoveryTools: () => [] },

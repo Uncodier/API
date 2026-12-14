@@ -17,6 +17,7 @@ import { buildToolExecutionContext } from '@/lib/services/tool-execution-context
 import { SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { CONVERSATION_RECOVERY_INSTRUCTION, getConversationRecoveryTools } from './conversation-recovery-tools';
 import { readRequirementAssistantHost, guardRequirementAssistantTools, filterRequirementEnvironmentTools, readAssistantStepResult } from './requirement-host';
+import { TECHNICAL_SUPPORT_INSTRUCTION, TECHNICAL_SUPPORT_TOOL_NAME, type TechnicalSupportAdmission } from './technical-support-tool';
 
 function selectExecutionIntent(initialMessage: string, messages: any[]): string | undefined {
   const usable = (text: unknown): text is string => typeof text === 'string'
@@ -193,6 +194,14 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     !requirementHost && !context.executionOptions.plan_id && !context.executionOptions.step_id;
   const planControl = freshAttempt && interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
     ? { context, onStartRequested: (planId: string) => { requestedPlanId = planId; } } : undefined;
+  const supportScope = context.recoveryScope;
+  const supportHost = context.agentType === 'gear' && !interactive ? 'gear' : interactive &&
+    context.agentType === undefined && context.catalogUserSession === true ? 'market_fit' : undefined;
+  const technicalSupport: TechnicalSupportAdmission | undefined = supportScope && supportHost && context.interactiveRecovery &&
+    context.executionMode === 'direct' && !privateTurn && !requirementHost && !context.instanceNodeId &&
+    !context.executionOptions.plan_id && !context.executionOptions.step_id &&
+    !context.nodeContinuation && !context.settledRecovery && !context.connectorIdHint && !context.approvedImport &&
+    (context.expectedResultsAmount ?? 1) === 1 ? { scope: supportScope, host: supportHost } : undefined;
   const availableTools = (prior || privateTurn) && !connectorReady ? [] : context.conversationRecoveryOnly
     ? getConversationRecoveryTools(context.recoveryScope!)
     : context.preResponseOnly
@@ -233,6 +242,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         privateTurn ? reauthorize : undefined,
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
         definitionOnlyAsk ? { planControl } : undefined,
+        technicalSupport,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)
@@ -301,6 +311,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   };
   if (requirementHost) {
     options.system_prompt += `\n\nCURRENT REQUIREMENT EXECUTION CONTEXT\n${await requirementHost.refreshContext()}`;
+  }
+  if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
+    options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
   }
   if (linked) options.system_prompt += `\n${recordGrounding!.RECORD_GROUNDING_INSTRUCTION}`;
   else if (privateTurn) options.system_prompt += destination

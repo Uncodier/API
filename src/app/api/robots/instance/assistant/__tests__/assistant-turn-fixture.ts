@@ -37,6 +37,7 @@ export function turn(creditExhausted = false, failure?: Error) {
       '@/lib/cloud-files/tools': { createCloudFileTools: jest.fn(() => []) },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
       './utils': { getInstanceAssistantTools: getTools },
+      './technical-support-tool': { TECHNICAL_SUPPORT_TOOL_NAME: 'request_technical_support', TECHNICAL_SUPPORT_INSTRUCTION: 'File only when authorized.' },
       './publish-node-binding': { resolvePublishNodeBinding: async () => null },
       '@/lib/messaging/publish-destinations': {},
       './conversation-recovery-tools': { CONVERSATION_RECOVERY_INSTRUCTION: '', getConversationRecoveryTools: () => [] },

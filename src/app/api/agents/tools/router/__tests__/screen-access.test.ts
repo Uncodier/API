@@ -184,6 +184,39 @@ it('hides denied tools in list, keyword search and describe without exposing sch
   expect(transactions.execute).not.toHaveBeenCalled();
 });
 
+it('narrows native discovery by relevance only after permission filtering', async () => {
+  const sales = tool('sales');
+  const transactions = tool('transactions');
+  const router = toolsRouterTool([sales, transactions, tool('generate_audio')], scope);
+  blocked = ['transactions'];
+  expect(await router.execute({ action: 'list' })).toMatchObject({ count: 2 });
+  // Campaigns is relevant to both sales and transactions, but only sales is permitted.
+  for (const action of ['list', 'search'] as const) {
+    const result = await router.execute({ action, screen: 'campaigns', query: 'sales transactions' });
+    expect(result).toMatchObject({ count: 1, tools: [{ name: 'sales', relevantScreens: expect.arrayContaining(['campaigns']) }] });
+    expect(JSON.stringify(result.tools)).not.toContain('Private transactions schema');
+    expect(await router.execute({ action, screen: 'not-a-navigation-key', query: 'sales' })).toMatchObject({ tools: [] });
+  }
+  expect(await router.execute({ action: 'describe', name: 'sales' })).toMatchObject({ relevantScreens: expect.arrayContaining(['campaigns']) });
+  expect(await router.execute({ action: 'describe', name: 'transactions', screen: 'campaigns' })).not.toHaveProperty('relevantScreens');
+  expect(sales.execute).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'call', name: 'transactions', screen: 'campaigns' })).toMatchObject({ status: 403 });
+  expect(transactions.execute).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'call', name: 'sales', screen: 'not-a-navigation-key' })).toMatchObject({ success: true });
+});
+
+it('keeps private host discovery independent of the optional ordinary screen filter', async () => {
+  const router = toolsRouterTool([tool('read_canvas'), tool('sales')], { ...scope, screenHost: {
+    screen: 'canvases', authorize: async () => new Set(['read_canvas']),
+  } });
+  expect(router.parameters.properties).not.toHaveProperty('screen');
+  for (const action of ['list', 'search'] as const) {
+    const result = await router.execute({ action, query: 'canvas', screen: 'campaigns' });
+    expect(result).toMatchObject({ count: 1, tools: [{ name: 'read_canvas' }] });
+    expect(result.tools[0]).not.toHaveProperty('relevantScreens');
+  }
+});
+
 it('filters semantic search too', async () => {
   blocked = ['transactions'];
   (EmbeddingsService.generateEmbeddings as jest.Mock).mockResolvedValue({ embeddings: [[1, 0], [1, 0]] });
