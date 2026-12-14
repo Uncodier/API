@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import * as toolContext from '@/lib/services/tool-execution-context';
 import * as host from '../requirement-host';
+import * as orphanHost from '../orphan-step-host';
 
 const descriptor = (name: string) => ({ name, description: name, parameters: { type: 'object', properties: {} },
   execute: jest.fn(async () => ({ success: true })) });
@@ -50,6 +51,11 @@ function catalog() {
       './screen-access': { loadToolScreenAccess: async () => ({ isAdmin: true, blockedScreens: [] }),
         canUseToolScreen: () => true, assertToolScopeArgs: () => {}, guardToolScreen: (tool: unknown) => tool },
     });
+  for (const [path, factory, name] of [
+    ['record', 'recordTool', 'record'], ['record_category', 'recordCategoryTool', 'record_category'],
+    ['instance_history','instanceHistoryTool','instance_history'], ['webSearch','webSearchTool','webSearch'],
+  ]) dependencies[`@/app/api/agents/tools/${path}/assistantProtocol`] = { [factory]: () => descriptor(name) };
+  dependencies['@/app/api/agents/tools/router/screen-access'] = { guardToolScreen: (tool: unknown) => tool };
   return loadRuntimeModule<typeof import('../utils')>(filename, dependencies);
 }
 
@@ -66,6 +72,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
   const getTools = jest.fn(catalog().getInstanceAssistantTools);
   const run = loadRuntimeModule<typeof import('../assistant-turn-core')>(
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
+      './orphan-step-host': orphanHost,
       'node:crypto': { createHash },
       '@/lib/services/ai/customer-routing': { withCustomerOperation },
       './requirement-host': host,
@@ -204,4 +211,29 @@ test.each(['environment', 'requirement'] as const)('standalone cloud callback re
   expect(f.resolveAssistantFileEnvironment).toHaveBeenCalledTimes(3);
   expect(f.assertAssistantRecoveryActive).toHaveBeenCalled();
   for (const tool of f.cloud) expect(tool.execute).not.toHaveBeenCalled();
+});
+// Real turn and router: a denied tool is neither discoverable nor callable by guessed name.
+test('the unattended turn exposes only the admitted native catalog, with per-dispatch guard and no recovery session', async () => {
+  const f = fixture();
+  delete f.context.recoveryScope;
+  f.context.callerSource = 'background';
+  f.context.customTools = [descriptor('plan_result')];
+  f.context.executionOptions.plan_id = randomUUID();
+  const check = jest.fn(async () => {});
+  orphanHost.attachOrphanStepHost(f.context, check);
+  await f.run(f.context, []);
+  const { names, router } = await f.exposedNames();
+  expect(names).toEqual(expect.arrayContaining(['record','record_category','instance_history','webSearch','plan_result']));
+  for (const name of ['start_plan','use_composio_tools','leads_bulk_operations','request_technical_support','instance_plan','hr_admin']) {
+    expect(names).not.toContain(name);
+    expect(await router.execute({ action:'call', name, args:'{}' })).toMatchObject({success:false});
+  }
+  expect(f.resolveAssistantFileEnvironment).not.toHaveBeenCalled();
+  const options = f.executor.mock.calls[0][2];
+  expect(options.enforceSingleTurn).toBe(true);
+  check.mockRejectedValue(new Error('revoked'));
+  await expect(options.executionBoundary.beforeModel({})).rejects.toThrow('revoked');
+  const effect = jest.fn();
+  await expect(options.executionBoundary.executeTool({}, effect)).rejects.toThrow('revoked');
+  expect(effect).not.toHaveBeenCalled();
 });

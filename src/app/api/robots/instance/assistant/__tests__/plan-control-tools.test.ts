@@ -49,6 +49,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
   const factory = instanceCatalog({
     '@/app/api/agents/tools/router/assistantProtocol': router,
     './plan-control-tools': { planControlTools, PLAN_CONTROL_INSTRUCTION },
+    './orphan-plan-readiness': jest.requireActual('../orphan-plan-readiness'),
     '@/lib/services/tool-execution-context': jest.requireActual('@/lib/services/tool-execution-context'),
     '@/app/api/agents/tools/instance_plan/assistantProtocol': { instancePlanTool: () => ({ name: 'instance_plan',
       description: 'List plans', parameters: {}, execute: jest.fn() }) },
@@ -70,6 +71,7 @@ test('real Ask discovers the strict native tools, executes one exact start, and 
     const listed = await router.execute({ action: 'list', category: 'infra' });
     expect(listed.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(names));
     expect(custom_tools.find((t: any) => t.name === 'instance_plan').description).toContain('start_plan');
+    expect(custom_tools.find((t: any) => t.name === 'instance_plan').parameters.properties.ready_for_execution.type).toBe('boolean');
     for (const name of names) {
       const info = await router.execute({ action: 'describe', name });
       expect(info.success).toBe(true);
@@ -206,6 +208,8 @@ test.each(['direct','harness'] as const)('background %s catalogs enforce ordinar
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore: update },
       '@/lib/database/supabase-client': {}, '@/lib/services/requirement-execution-visibility': {},
       './requirement-plan-lock': { assertRequirementPlanUpdateAllowed: () => {} },
+      './plan-list-projection': jest.requireActual('@/app/api/agents/tools/instance_plan/plan-list-projection'),
+      './orphan-enrollment': jest.requireActual('@/app/api/agents/tools/instance_plan/orphan-enrollment'),
     });
   const { factory } = catalog({ '@/app/api/agents/tools/instance_plan/assistantProtocol': native });
   Object.assign(h.context, context(), { callerSource: 'background', planControlSession: undefined, instanceNodeId: undefined,

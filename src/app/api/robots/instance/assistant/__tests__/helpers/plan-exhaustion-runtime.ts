@@ -1,9 +1,11 @@
+import { saveDeniedOrphanTurn } from '../../orphan-credit-stop';
+import * as orphanHost from '../../orphan-step-host';
 import { jest } from '@jest/globals';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import type { AssistantContext } from '../../types';
-import { assignedPlanSkill, buildStepExecutionPrompt } from '../../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from '../../step-execution-prompt';
 import { createAssistantStepResult } from '../../step-result';
 import { attachAssistantStepResult } from '../../requirement-host';
 import { interruptedPauseMessage } from '../../interrupted-pause-policy';
@@ -46,15 +48,24 @@ export function harness() {
     const requirementId = input.planRequirementId || input.contextRequirementId;
     return requirementId ? { state: 'managed', requirementId, runnable: true } : { state: 'standalone' };
   });
-  const planSteps = loadRuntimeModule<typeof import('../../plan-steps')>(
+  const checkClaim = jest.fn<AsyncMock>().mockResolvedValue({ data: true });
+  const lockRenewal = loadRuntimeModule<typeof import('../../plan-lock-renewal')>('src/app/api/robots/instance/assistant/plan-lock-renewal.ts', {
+    '@/lib/utils/redis-client': { getRedisClient: () => redis },
+  });
+  const guard = loadRuntimeModule<typeof import('../../orphan-step-guard')>('src/app/api/robots/instance/assistant/orphan-step-guard.ts', {
+    '@/lib/database/supabase-client': { supabaseAdmin: { rpc: checkClaim } },
+    './plan-lock-renewal': lockRenewal,
+  });
+  const planSteps: typeof import('../../plan-steps') = loadRuntimeModule<typeof import('../../plan-steps')>(
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
+      './orphan-credit-stop': { saveDeniedOrphanTurn }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
       './plan-control-store': { confirmedPlanControlStart },
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
       './assistant-turn': { processAssistantTurn },
-      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
+      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt, stepMessages },
       './step-result': { createAssistantStepResult },
       './requirement-host': { attachAssistantStepResult },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
@@ -118,7 +129,7 @@ export function harness() {
   const run = (options?: Parameters<typeof workflow.runAssistantWorkflow>[13], message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
   return { context, persisted, result, doTurn, effects: () => effects, run,
-    resolveAssistantPlanOwnership, confirmedPlanControlStart,
+    checkClaim, resolveAssistantPlanOwnership, confirmedPlanControlStart,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
     completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
 }

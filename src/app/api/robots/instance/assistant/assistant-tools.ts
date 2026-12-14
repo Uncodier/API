@@ -25,6 +25,7 @@ import { memoriesTool } from '@/app/api/agents/tools/memories/assistantProtocol'
 import { tasksTool } from '@/app/api/agents/tools/tasks/assistantProtocol';
 import { requirementsTool } from '@/app/api/agents/tools/requirements/assistantProtocol';
 import type { RequirementCommandSource } from '@/lib/services/requirement-command';
+import { offerOrphanPlanEnrollment } from './orphan-plan-readiness';
 import { assertStandaloneCommandPlan } from './command-plan-guard';
 import type { AssistantContext } from './types';
 import { leadsTool } from '@/app/api/agents/tools/leads/assistantProtocol';
@@ -382,7 +383,10 @@ export async function getInstanceAssistantTools(
   const controls = native && planControl ? native.planControlTools(planControl.context, commandSource, planControl.onStartRequested) : [];
   if (controls.length) {
     const plan = definitions.find(tool => tool?.name === 'instance_plan');
-    if (plan) plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
+    if (plan && commandSource) {
+      plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
+      offerOrphanPlanEnrollment(plan, { ...commandSource });
+    }
   }
   const supportScope = technicalSupport?.scope;
   const support = technicalSupport && supportScope && !uiMediaOutputType && connectorIdHint === undefined &&

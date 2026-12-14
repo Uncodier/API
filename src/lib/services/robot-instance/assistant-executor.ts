@@ -1,5 +1,6 @@
 /** Bounded assistant execution, including resumable canvas node chunks. */
 import { AIAgentExecutor } from '@/lib/custom-automation/ai-agent-executor';
+import { checkSiteInferenceAdmission } from './assistant-inference-admission';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { requiresPlatformInferenceCredits } from '@/lib/services/ai/customer-routing';
 import { describeOpenRouterFailure } from '@/lib/services/ai/openrouter-chat-request';
@@ -35,7 +36,7 @@ export async function executeAssistantStep(
   if (site_id && requiresPlatformInferenceCredits(site_id)) {
     try {
       if (options.executionBoundary?.billing) await CreditService.requireCredits(site_id, 0.001);
-      else await CreditService.requireAssistantInferenceCredits(site_id);
+      else await checkSiteInferenceAdmission(options.executionBoundary, () => CreditService.requireAssistantInferenceCredits(site_id));
     } catch (e: any) {
       console.error('Credit validation failed in step:', e.message);
       throw e;

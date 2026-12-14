@@ -269,3 +269,12 @@ it('preserves explicit node identity and skips conversation history after scoped
   expect(context.imageAssets).toEqual([]);
   expect(context.systemPrompt).not.toContain('Conversation asset context');
 });
+it('prepares unattended context for the exact owner without private chat history or attachments', async () => {
+  const run = (user: string) => prepareAssistantContext(INSTANCE, 'Enrolled task', SITE, user, [], false,
+    undefined, undefined, undefined, undefined, 1, undefined, undefined, undefined, undefined, undefined, 'harness', undefined, 'exact-plan');
+  await expect(run('other-user')).rejects.toThrow('scope mismatch');
+  const context = await run(USER);
+  expect(context.executionOptions).toMatchObject({site_id:SITE, instance_id:INSTANCE, user_id:USER});
+  expect(context.imageAssets).toEqual([]);
+  expect(buildHistory).not.toHaveBeenCalled(); expect(InstanceAssetsService.getAssetsContext).not.toHaveBeenCalled();
+});

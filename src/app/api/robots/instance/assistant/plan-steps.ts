@@ -1,3 +1,5 @@
+import { renewPlanLock } from './plan-lock-renewal';
+import type { OrphanClaim } from '@/app/api/cron/orphan-plans/scope';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { updateInstancePlanCore } from '@/app/api/agents/tools/instance_plan/update/core';
 import { processAssistantTurn } from './assistant-turn';
@@ -7,7 +9,7 @@ import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaus
 import type { AssistantContext } from './types';
 import { SkillsService } from '@/lib/services/skills-service';
 import { requiredSkillsPrompt } from './skill-selection';
-import { assignedPlanSkill, buildStepExecutionPrompt } from './step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from './step-execution-prompt';
 import { createAssistantStepResult } from './step-result';
 import { attachAssistantStepResult } from './requirement-host';
 import { SandboxService } from '@/lib/services/sandbox-service';
@@ -55,6 +57,7 @@ export async function getActiveInstancePlan(
       .eq('instance_id', instanceId)
       .eq('site_id', siteId)
       .eq('status', status)
+      .is('metadata->>orphan_plan_action_id', null)
       .or('metadata->>workflow_run.is.null,metadata->>workflow_run.eq.false')
       .or('metadata->>workflow_template.is.null,metadata->>workflow_template.eq.false')
       .order('created_at', { ascending: false })
@@ -128,12 +131,14 @@ export async function getAssistantPlanOwnershipStep(
 }
 
 // Require persistence acknowledgement before tools, resumption or success.
-async function persistPlanStepUpdate(params: any, phase: string, expectedUpdatedAt?: string): Promise<void> {
-  const result: { success?: boolean; error?: unknown } | null | undefined =
-    await updateInstancePlanCore(params, { trustedRunner: true, ...(expectedUpdatedAt && { expectedUpdatedAt }) });
+async function persistPlanStepUpdate(params: any, phase: string, expectedUpdatedAt?: string, orphanActorId?: string) {
+  const result: { success?: boolean; error?: unknown; data?: any } | null | undefined =
+    await updateInstancePlanCore(params, { trustedRunner: true, ...(expectedUpdatedAt && { expectedUpdatedAt }), ...(orphanActorId && { orphanActorId }) });
   if (result?.success !== true) {
     throw new Error(`Failed to persist plan step ${phase}: ${String(result?.error || 'write was not acknowledged')}`);
   }
+  if (orphanActorId && !result.data?.updated_at) throw new Error('Missing orphan checkpoint acknowledgement');
+  return result.data?.updated_at as string | undefined;
 }
 
 /** Execute a single step of the instance plan. */
@@ -143,6 +148,8 @@ export async function executePlanStep(
   step: any,
   controlActionId?: string,
   lockToken?: string,
+  orphan?: OrphanClaim,
+  lastOrphanTurn: false | 'step' | 'workflow' = false,
 ): Promise<PlanStepExecutionResult> {
   'use step';
   if (controlActionId) {
@@ -154,23 +161,36 @@ export async function executePlanStep(
     }
     context = { ...context, executionMode: 'harness' };
   }
+  let check: (() => Promise<void>) | undefined;
+  if (orphan) {
+    const { site_id, instance_id, user_id } = context.executionOptions;
+    if (controlActionId || !lockToken || orphan.plan_id !== plan.id || orphan.site_id !== site_id ||
+        orphan.instance_id !== instance_id || orphan.user_id !== user_id || context.recoveryScope || context.instanceNodeId ||
+        context.instance?.user_id !== user_id || context.executionOptions.requirement_id) throw new Error('Orphan plan scope mismatch');
+    const { assertOrphanActive } = await import('./orphan-step-guard');
+    check = () => assertOrphanActive(orphan, lockToken);
+    await check();
+    if (context.customTools.length || context.interactiveRecovery || context.toolOverrides || context.agentType || context.expectedResultsAmount !== 1) throw new Error('Interactive tools unavailable to orphan plans');
+    context = { ...context, executionMode: 'harness' };
+  }
   const executionRouting = await getPlanRouting(plan.id, context.executionOptions.site_id);
   return withAssistantRouting(context.executionOptions.site_id, executionRouting,
-    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, controlActionId));
+    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, controlActionId, orphan, check, lastOrphanTurn));
 }
 
-async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, controlActionId?: string): Promise<PlanStepExecutionResult> {
-  console.log(`[PlanSteps] Executing step ${step.order}: ${step.title}`);
+async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, controlActionId?: string,
+  orphan?: OrphanClaim, check?: () => Promise<void>, lastOrphanTurn: false | 'step' | 'workflow' = false): Promise<PlanStepExecutionResult> {
   // Workflow inputs are snapshots. Never reuse their checkpoint after another
   // execution has consumed it or changed the step's lifecycle/definition.
-  const { data: currentPlan, error: readError } = await supabaseAdmin
+  let lookup = supabaseAdmin
     .from('instance_plans')
     .select('*')
     .eq('id', plan.id)
     .eq('instance_id', context.executionOptions.instance_id)
-    .eq('site_id', context.executionOptions.site_id)
-    .maybeSingle();
-  if (readError || !currentPlan || (controlActionId && !currentPlan.updated_at)) {
+    .eq('site_id', context.executionOptions.site_id);
+  if (orphan) lookup = lookup.eq('user_id', orphan.user_id).eq('status', 'in_progress');
+  const { data: currentPlan, error: readError } = await lookup.maybeSingle();
+  if (readError || !currentPlan || ((controlActionId || orphan) && !currentPlan.updated_at)) {
     throw new Error(`Failed to load authoritative plan ${plan.id}: ${readError?.message || 'plan not found for this instance and site'}`);
   }
   const currentStep = Array.isArray(currentPlan.steps)
@@ -180,8 +200,10 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
       !currentStep || !['pending', 'in_progress'].includes(currentStep.status)) {
     throw new Error(`Refusing to execute plan step ${step.id}: authoritative plan or step is not runnable.`);
   }
+  if (currentPlan.metadata?.orphan_plan_action_id && !controlActionId && !orphan) throw new Error('Orphan plan requires a scheduler claim or explicit start');
   plan = currentPlan;
   step = currentStep;
+  console.log(`[PlanSteps] Executing step ${step.order}: ${step.title}`);
   // A plan can become managed after workflow admission. Never cancel its
   // pending backlog or run it without the requirement runner's ownership lease.
   const ownership = await resolveAssistantPlanOwnership({
@@ -204,34 +226,39 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   if (checkpoint?.state === 'running') {
     throw new Error(`Plan step ${step.id} has an interrupted execution with uncertain effects; reconcile it before resuming.`);
   }
+  if (!controlActionId && !orphan && checkpoint?.orphan_plan_claim_id) throw new Error('Orphan plan requires explicit resumption');
+  if (orphan && checkpoint && (checkpoint.state !== 'exhausted' || checkpoint.orphan_plan_claim_id !== orphan.claim_id || checkpoint.awaitingInput || checkpoint.manualResumeOnly)) throw new Error('Orphan checkpoint cannot be resumed');
   const resuming = checkpoint?.state === 'exhausted';
   const explicitResult = context.executionMode === 'harness' || checkpoint?.resultContractVersion === 2;
   if (resuming && (checkpoint.version !== 1 || !Array.isArray(checkpoint.messages) || checkpoint.messages.length === 0)) {
     throw new Error(`Plan step ${step.id} has no valid continuation history; refusing to replay it.`);
   }
-    // 1. Update step status to in_progress
-    // Baseline = first time THIS step started (not plan.created_at).
-    const now = new Date().toISOString();
-    const cycleBaselineAt = step.started_at || now;
-
-    await persistPlanStepUpdate({
-      plan_id: plan.id,
-      instance_id: context.executionOptions.instance_id,
-      site_id: context.executionOptions.site_id,
-      requirement_id: context.executionOptions.requirement_id,
-      steps: [{
-        id: step.id,
-        status: 'in_progress',
-        completed_at: null,
-        error_message: null,
-        // Consume the checkpoint before any effects. If the process dies or a
-        // write fails after a tool ran, a new run must not reuse stale history.
-        result: { ...step.result, assistant_execution: { version: 1, state: 'running',
-          ...(controlActionId && { plan_control_action_id: controlActionId }),
-          ...(explicitResult ? { resultContractVersion: 2 } : {}) } },
-        ...(step.started_at ? {} : { started_at: cycleBaselineAt }),
-      }]
-    }, 'start checkpoint', controlActionId ? currentPlan.updated_at : undefined);
+  const cycleBaselineAt = step.started_at || new Date().toISOString();
+  let version: string | undefined = (orphan || controlActionId) ? currentPlan.updated_at : undefined;
+  async function save(params: any, phase: string) {
+    if (check) await check();
+    const next = await persistPlanStepUpdate(params, phase, version, orphan?.user_id);
+    version = orphan ? next : undefined;
+  }
+  await save({
+    plan_id: plan.id,
+    instance_id: context.executionOptions.instance_id,
+    site_id: context.executionOptions.site_id,
+    requirement_id: context.executionOptions.requirement_id,
+    steps: [{
+      id: step.id,
+      status: 'in_progress',
+      completed_at: null,
+      error_message: null,
+      // Consume the checkpoint before any effects. If the process dies or a
+      // write fails after a tool ran, a new run must not reuse stale history.
+      result: { ...step.result, assistant_execution: { ...(orphan && checkpoint), version: 1, state: 'running',
+        ...(orphan && { orphan_plan_claim_id: orphan.claim_id }),
+        ...(controlActionId && { plan_control_action_id: controlActionId }),
+        ...(explicitResult ? { resultContractVersion: 2 } : {}) } },
+      ...(step.started_at ? {} : { started_at: cycleBaselineAt }),
+    }]
+  }, 'start checkpoint');
 
   // 2. Load skill content for this step (if declared)
   let skill: { name: string; content: string } | undefined;
@@ -283,37 +310,8 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   };
   if (resultCapture) attachAssistantStepResult(modifiedContext, resultCapture.getResult);
 
-  let userContent: any = `Execute step ${step.order}: ${step.title}. ${step.instructions}`;
-  
-  // Short HTTP refs only — processAssistantTurn hydrates to data URLs for vision
-  if (context.imageAssets && context.imageAssets.length > 0) {
-    const refUrls = context.imageAssets
-      .map((img: any) => img.publicUrl || (!String(img.url || '').startsWith('data:') ? img.url : null))
-      .filter(Boolean);
-    const assetUrlsText = refUrls.length
-      ? `\n\nCRITICAL - Uploaded Image URLs for reference (YOU MUST PASS THESE URLS EXACTLY AS THEY ARE TO THE APPROPRIATE TOOL PARAMETER, e.g. reference_images):\n${refUrls.join('\n')}`
-      : '';
-
-    userContent = [
-      { type: 'text', text: `Execute step ${step.order}: ${step.title}. ${step.instructions}${assetUrlsText}` }
-    ];
-
-    context.imageAssets.forEach((img: any) => {
-      const visionUrl = img.publicUrl || img.url;
-      if (!visionUrl || String(visionUrl).startsWith('data:')) return;
-      userContent.push({
-        type: 'image_url',
-        image_url: { url: visionUrl }
-      });
-    });
-  }
-
-  const messages = [
-    {
-      role: 'user',
-      content: userContent
-    }
-  ];
+  if (check) (await import('./orphan-step-host')).attachOrphanStepHost(modifiedContext, check);
+  const messages = stepMessages(context, step);
 
   // Each native-plan invocation owns at most one model turn. The workflow can
   // continue from a committed, acknowledged checkpoint in another durable step.
@@ -324,20 +322,22 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
   let isStepDone = false;
   let turns = 0;
-  const MAX_STEP_TURNS = controlActionId ? 1 : 10;
+  const MAX_STEP_TURNS = controlActionId || orphan ? 1 : 10;
 
   try {
     while (!isStepDone && turns < MAX_STEP_TURNS) {
       turns++;
       console.log(`[PlanSteps] Executing turn ${turns} for step ${step.order}`);
       
-      stepResult = await processAssistantTurn(modifiedContext, currentMessages);
+      if (check) await check();
+      stepResult = await processAssistantTurn(modifiedContext, orphan ? structuredClone(currentMessages) : currentMessages);
       if (stepResult.recoveryUnavailable) {
         // Plan effects retain their existing terminal/reconciliation boundary;
         // the conversation-only interruption envelope is not a completed turn.
         throw new Error('Assistant plan recovery unavailable; interrupted effects require reconciliation');
       }
       if (stepResult.creditExhausted) {
+        if (orphan) throw new Error('Unproven orphan billing outcome; reconciliation required');
         return { ...stepResult, output: null, usage: {}, steps: [], turns,
           executionStatus: 'exhausted', isDone: false, resumeFromStepId: step.id };
       }
@@ -359,13 +359,19 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     }
 
   } catch (error: any) {
+      if (orphan) {
+        const { saveDeniedOrphanTurn } = await import('./orphan-credit-stop');
+        return saveDeniedOrphanTurn(error, modifiedContext, orphan, step, currentMessages,
+          resuming ? Number(checkpoint.turns) || 0 : 0, save);
+      }
       // Billing is not a product failure. Keep the incomplete step and its
       // consumed checkpoint; never replay effects after an unpaid model turn.
       if (isInsufficientCreditsError(error)) throw error;
       console.error(`[PlanSteps] Step execution failed:`, error);
       
+      // Uncertain effects retain their consumed checkpoint; never start a later step.
       // Update step status to failed
-      await persistPlanStepUpdate({
+      await save({
         plan_id: plan.id,
         instance_id: context.executionOptions.instance_id,
         site_id: context.executionOptions.site_id,
@@ -382,7 +388,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
 
   const reported = resultCapture?.getResult();
   if (reported?.status === 'failed') {
-    await persistPlanStepUpdate({ plan_id: plan.id, instance_id: context.executionOptions.instance_id,
+    await save({ plan_id: plan.id, instance_id: context.executionOptions.instance_id,
       site_id: context.executionOptions.site_id, status: 'failed', steps: [{ id: step.id, status: 'failed', actual_output: reported.summary,
         error_message: reported.summary, completed_at: new Date().toISOString(),
         result: { ...step.result, assistant_execution: null } }] }, 'reported failure');
@@ -390,12 +396,13 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
   if (!isStepDone) {
     const question = reported?.status === 'needs_input' ? reported.question : undefined;
-    const reason = question || (controlActionId ? 'Partial progress saved at a turn boundary.' : `Turn limit reached (${MAX_STEP_TURNS}); this step is incomplete and can be resumed from its saved history.`);
-    await persistPlanStepUpdate({
+    const reason = question || (controlActionId || orphan ? 'Partial progress saved at a turn boundary.' : `Turn limit reached (${MAX_STEP_TURNS}); this step is incomplete and can be resumed from its saved history.`);
+    await save({
       plan_id: plan.id,
       instance_id: context.executionOptions.instance_id,
       site_id: context.executionOptions.site_id,
       requirement_id: context.executionOptions.requirement_id,
+      ...(orphan && (question || lastOrphanTurn) && { status: 'paused' }),
       steps: [{
         id: step.id,
         status: 'in_progress',
@@ -406,6 +413,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
           assistant_execution: {
             version: 1,
             state: 'exhausted',
+            ...(orphan && { orphan_plan_claim_id: orphan.claim_id }),
             ...(explicitResult ? { resultContractVersion: 2 } : {}),
             ...(question ? { awaitingInput: true } : {}),
             turns: (resuming ? Number(checkpoint.turns) || 0 : 0) + turns,
@@ -415,17 +423,18 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
         },
       }],
     }, 'exhaustion checkpoint');
-    if (controlActionId && !question) return { ...stepResult, executionStatus: 'checkpointed', isDone: false, turns };
+    if ((controlActionId || (orphan && !lastOrphanTurn)) && !question) return { ...stepResult, executionStatus: 'checkpointed', isDone: false, turns };
     return { ...stepResult, ...(question ? { text: question } : {}), isDone: false,
       executionStatus: question ? 'needs_input' : 'exhausted', turns, resumeFromStepId: step.id };
   }
 
   // 4. Only an actually finished assistant turn may complete the step.
-  await persistPlanStepUpdate({
+  await save({
     plan_id: plan.id,
     instance_id: context.executionOptions.instance_id,
     site_id: context.executionOptions.site_id,
     requirement_id: context.executionOptions.requirement_id,
+    ...(orphan && lastOrphanTurn === 'workflow' && plan.steps.some((s: any) => s.id !== step.id && s.status !== 'completed') && { status: 'paused' }),
     steps: [{
       id: step.id,
       status: 'completed',
@@ -444,13 +453,6 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
 // Exhaustion returns a checkpoint instead; ambiguous failures need reconciliation.
 executePlanStep.maxRetries = 0;
 
-async function renewPlanLock(planId: string, token: string) {
-  try {
-    const result = await getRedisClient().eval("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('EXPIRE',KEYS[1],900) end return 0", 1, `workflow_lock:plan:${planId}`, token);
-    return Number(result) === 1;
-  } catch { return false; }
-}
-
 export async function acquirePlanExecutionLockStep(
   planId: string,
 ): Promise<PlanExecutionLockResult> {
@@ -468,6 +470,8 @@ export async function acquirePlanExecutionLockStep(
     return { state: 'unavailable' };
   }
 }
+
+acquirePlanExecutionLockStep.maxRetries = 0;
 
 export async function releasePlanExecutionLockStep(
   planId: string,
@@ -489,3 +493,4 @@ export async function releasePlanExecutionLockStep(
     return false;
   }
 }
+releasePlanExecutionLockStep.maxRetries = 0;

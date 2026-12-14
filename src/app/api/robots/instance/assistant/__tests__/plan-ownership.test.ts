@@ -1,6 +1,6 @@
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
-import { assignedPlanSkill, buildStepExecutionPrompt } from '../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from '../step-execution-prompt';
 import { createAssistantStepResult } from '../step-result';
 import { attachAssistantStepResult } from '../requirement-host';
 import { privateAskInstruction } from '../private-ask-instruction';
@@ -21,9 +21,10 @@ function fixture() {
     queries.push({ table, filters });
     let limit = Infinity;
     const q: any = {};
-    const value = (row: any, key: string) => key === 'metadata->>runner_instance_id' ? row.metadata?.runner_instance_id : row[key];
+    const value = (row: any, key: string) => key.startsWith('metadata->>') ? row.metadata?.[key.slice(11)] : row[key];
     q.select = q.order = q.or = () => q;
     q.eq = (key: string, expected: unknown) => { filters.push([key, expected]); predicates.push(row => value(row, key) === expected); return q; };
+    q.is = (key: string, expected: null) => { predicates.push(row => (value(row, key) ?? null) === expected); return q; };
     q.in = (key: string, values: unknown[]) => { predicates.push(row => values.includes(value(row, key))); return q; };
     q.limit = (n: number) => { limit = n; return q; };
     const result = () => failedTable === table ? { data: null, error: { message: 'offline' } }
@@ -116,13 +117,14 @@ describe('post-conversation plan ownership', () => {
       imageAssets: [], customTools: [], systemPrompt: 'Research', hasLinkedRequirement: false,
       executionOptions: { instance_id: scope.instanceId, site_id: scope.siteId, user_id: id(5) } };
     const planSteps = loadRuntimeModule<typeof import('../plan-steps')>('src/app/api/robots/instance/assistant/plan-steps.ts', {
+      './plan-lock-renewal': {},
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: f.from } },
       './plan-ownership': f.ownership,
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore: writes },
       './assistant-turn': { processAssistantTurn: effects },
-      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
+      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt, stepMessages },
       './step-result': { createAssistantStepResult },
       './requirement-host': { attachAssistantStepResult },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },

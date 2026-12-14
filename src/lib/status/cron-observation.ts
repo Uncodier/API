@@ -20,6 +20,7 @@ export const CRON_JOBS = [
   { key: 'tracking-events', path: '/api/cron/maintenance/tracking-events', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'workflows', path: '/api/cron/workflows', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'assistant-respawn', path: '/api/cron/assistant-respawn', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
+  { key: 'orphan-plans', path: '/api/cron/orphan-plans', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'pending-work', path: '/api/cron/pending-work', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'record-embeddings', path: '/api/cron/record-embeddings', schedule: '*/5 * * * *', cadenceMs: 5 * MINUTE, freshnessMs: 15 * MINUTE },
 ] as const;

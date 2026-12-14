@@ -37,6 +37,15 @@ export interface SiteSettingsParams {
   default_locale?: 'en' | 'es' | 'fr' | 'de' | 'ja';
 }
 
+// Visual references are upload-owned, even when the agent echoes a stale settings object.
+function textBrandingPatch(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Branding must be an object.');
+  const text = { ...value } as Record<string, unknown>;
+  delete text.visual_references;
+  if (!Object.keys(text).length) throw new Error('Provide branding fields other than visual references.');
+  return text;
+}
+
 /**
  * Core function to manage site settings (get or update)
  * @param site_id - The ID of the site
@@ -110,16 +119,24 @@ export async function siteSettingsCore(site_id: string, params: SiteSettingsPara
         };
       }
 
+      const branding = updates.branding === undefined ? undefined : textBrandingPatch(updates.branding);
       // Check if settings record exists first
       const { data: existingSettings, error: fetchError } = await supabaseAdmin
         .from('settings')
-        .select('id')
+        .select('id, branding, updated_at')
         .eq('site_id', site_id)
         .single();
 
       if (fetchError && fetchError.code !== 'PGRST116') {
         console.error(`[SiteSettings] ❌ Error fetching existing settings:`, fetchError);
         throw new Error(`Failed to fetch existing settings: ${fetchError.message}`);
+      }
+
+      if (branding) {
+        const raw = existingSettings?.branding;
+        const stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (stored != null && (typeof stored !== 'object' || Array.isArray(stored))) throw new Error('Invalid stored branding.');
+        updates.branding = { ...stored, ...branding };
       }
 
       let result;
@@ -145,12 +162,15 @@ export async function siteSettingsCore(site_id: string, params: SiteSettingsPara
         // Update existing settings record
         console.log(`[SiteSettings] 📝 Updating existing settings record: ${existingSettings.id}`);
         
-        const { data, error } = await supabaseAdmin
-          .from('settings')
-          .update(updates)
-          .eq('site_id', site_id)
-          .select()
-          .single();
+        let write = supabaseAdmin.from('settings').update(updates).eq('site_id', site_id);
+        // A concurrent settings edit must not be overwritten by the snapshot we just merged.
+        if (branding) {
+          write = existingSettings.updated_at == null
+            ? write.is('updated_at', null)
+            : write.eq('updated_at', existingSettings.updated_at);
+        }
+        const { data, error } = await write.select().single();
+        if (branding && error?.code === 'PGRST116') throw new Error('Settings changed. Read them again before retrying.');
           
         if (error) {
           console.error(`[SiteSettings] ❌ Error updating settings:`, error);

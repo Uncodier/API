@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { updateInstancePlanCore } from '../update/core';
 import { createInstancePlanCore } from '../create/core';
+import { orphanEnrollmentAction } from '../orphan-enrollment';
 import { instancePlanTool } from '../assistantProtocol';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { requirementStepExecutionBlock } from '@/lib/services/requirement-execution-visibility';
@@ -57,12 +58,12 @@ describe('instance plan requirement context', () => {
     const site = randomUUID(), instance = randomUUID(), actor = randomUUID(), id = randomUUID();
     const tool = instancePlanTool(site, instance, actor, undefined, true);
     (getInstancePlansCore as jest.Mock).mockResolvedValue({ success: true, data: {
-      plans: [{ id, title: 'Release notes', status: 'paused' }], pagination: { has_more: true },
+      plans: [{ id, title: 'Release notes', status: 'paused', completion_reason: 'insufficient_credits' }], pagination: { has_more: true },
     } });
     const query = { action: 'list', status: 'paused', offset: 20, limit: 20 } as const;
     expect(tool.parameters.properties.status.enum).toContain('paused');
     expect(await tool.execute(query)).toMatchObject({ data: {
-      plans: [{ id, title: 'Release notes', status: 'paused' }], pagination: { has_more: true },
+      plans: [{ id, title: 'Release notes', status: 'paused', pause_reason: 'insufficient_credits' }], pagination: { has_more: true },
     } });
     expect(getInstancePlansCore).toHaveBeenCalledWith({ site_id: site, instance_id: instance, user_id: actor,
       status: 'paused', offset: 20, limit: 20 }, { userId: actor, internal: false });
@@ -82,6 +83,9 @@ describe('instance plan requirement context', () => {
     await tool.execute({ action: 'create', title: 'Draft' } as any);
     expect(mockedCreateInstancePlanCore).toHaveBeenCalledWith({ site_id: site, user_id: actor, instance_id: instance, title: 'Draft' },
       { definitionOnly: true });
+    await tool.execute({ action: 'create', title: 'Ready', [orphanEnrollmentAction]: id });
+    expect(mockedCreateInstancePlanCore).toHaveBeenLastCalledWith({ site_id: site, user_id: actor, instance_id: instance, title: 'Ready' },
+      { definitionOnly: true, enrolledAction: id });
     await tool.execute({ action: 'update', plan_id: id, steps: [{ title: 'Review design' }] } as any);
     expect(mockedUpdateInstancePlanCore).toHaveBeenCalledWith(expect.objectContaining({ site_id: site, instance_id: instance,
       plan_id: id, steps: [{ title: 'Review design' }] }), { definitionOnly: true, actorId: actor });

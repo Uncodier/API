@@ -67,6 +67,7 @@ describe('getActiveInstancePlan', () => {
       'requirement-1',
     )).resolves.toEqual(expect.objectContaining({ id: 'legacy-plan' }));
 
+    expect(mockIs).toHaveBeenCalledWith('metadata->>orphan_plan_action_id', null);
     expect(mockContains).toHaveBeenCalledWith('metadata', {
       requirement_id: 'requirement-1',
     });

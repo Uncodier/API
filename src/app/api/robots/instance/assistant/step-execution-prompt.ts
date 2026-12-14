@@ -97,3 +97,37 @@ STEP RESULT:
 - Do not present missing information or unfinished work as successful completion. Optional improvements may remain suggestions, but unmet explicit output obligations must be reported honestly. Preserve the host's result/completion protocol; this prompt does not change it.
 - Report only real changes and confirmed effects. Leave execution status, continuation and checkpoint state to the host; do not cancel or rewrite the plan merely because its wording is broad.`;
 }
+export function stepMessages(context: Pick<import('./types').AssistantContext, 'imageAssets'>, step: { order: number; title: string; instructions?: string }) {
+  let userContent: any = `Execute step ${step.order}: ${step.title}. ${step.instructions}`;
+
+  // Short HTTP refs only — processAssistantTurn hydrates to data URLs for vision
+  if (context.imageAssets && context.imageAssets.length > 0) {
+    const refUrls = context.imageAssets
+      .map((img: any) => img.publicUrl || (!String(img.url || '').startsWith('data:') ? img.url : null))
+      .filter(Boolean);
+    const assetUrlsText = refUrls.length
+      ? `\n\nCRITICAL - Uploaded Image URLs for reference (YOU MUST PASS THESE URLS EXACTLY AS THEY ARE TO THE APPROPRIATE TOOL PARAMETER, e.g. reference_images):\n${refUrls.join('\n')}`
+      : '';
+
+    userContent = [
+      { type: 'text', text: `Execute step ${step.order}: ${step.title}. ${step.instructions}${assetUrlsText}` }
+    ];
+
+    context.imageAssets.forEach((img: any) => {
+      const visionUrl = img.publicUrl || img.url;
+      if (!visionUrl || String(visionUrl).startsWith('data:')) return;
+      userContent.push({
+        type: 'image_url',
+        image_url: { url: visionUrl }
+      });
+    });
+  }
+
+  return [
+    {
+      role: 'user',
+      content: userContent
+    }
+  ];
+
+}

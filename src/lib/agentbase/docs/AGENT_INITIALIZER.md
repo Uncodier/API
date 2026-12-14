@@ -113,6 +113,15 @@ El AgentInitializer trabaja estrechamente con el `AgentBackgroundService` para g
 2. El background generado se almacena en el comando y en la caché
 3. El background se preserva durante todo el procesamiento del comando
 
+### Visual references in generated backgrounds
+
+`AgentService` reads `sites` by `id` and `settings` by `site_id`; `DataFetcher.getSiteInfo` forwards both rows to `BackgroundBuilder`. The brand section reads `settings.branding.visual_references`: one optional `logo`, one `icon` and the first four `artwork` slots. Each must contain a lowercase UUID-v4 `.webp` filename. Links use only the configured Supabase origin and the site UUID from the returned rows. They point to `assets/brand-references/<site UUID>/<filename>` in public Storage. Building the prompt does not fetch, verify, attach or inspect these images.
+
+- **Robots Ask:** `loadAssistantAgentContext` builds the active Growth Robot's background. Ordinary turns include it in the system prompt. `fitInstanceRequest` does not clip that prompt: it can omit marked historical user input or reject the request for overflow. Cron/repo callers of `generateAgentBackground` use the same builder.
+- **Scoped prompts:** `WORKFLOW MODE` skips the agent background; native plan steps replace the parent system prompt. The dedicated screen assistant uses its own selected screen context. Brand links are not injected as node inputs or image attachments.
+- **Zavu Voice:** the shared brand section competes for space in the provider's budget, so links may be excerpted or omitted. The pinned voice business brief is for business identity and offerings, not visual references. Existing command backgrounds and provider-stored voice prompts are not retroactively rewritten.
+- **Writes:** the `site_settings` agent tool merges branding text without accepting changes to upload-owned references. A conflicting row version fails the write; reread settings before retrying. This is not a database-wide concurrency guarantee for other writers.
+
 ## Manejo de Errores
 
 El inicializador implementa un robusto sistema de manejo de errores:

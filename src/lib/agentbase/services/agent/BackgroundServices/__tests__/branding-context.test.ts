@@ -75,3 +75,57 @@ describe('agent branding context', () => {
     expect(prompt).toContain('## Copywriting Content');
   });
 });
+describe('brand reference URL boundary', () => {
+  const siteId = 'fbf95410-fc66-4fc2-890b-a352fdcc4683';
+  const file = 'd9dcf918-60ec-4e58-8ab2-f934ce751c35.webp';
+  const oldEnv = process.env;
+  beforeEach(() => {
+    process.env = { ...oldEnv, NEXT_PUBLIC_SUPABASE_URL: 'https://storage.example.test' };
+    delete process.env.SUPABASE_URL;
+  });
+  afterEach(() => { process.env = oldEnv; });
+
+  function render(refs: unknown, settingsId: unknown = null, id: unknown = siteId) {
+    return BackgroundBuilder.buildAgentPrompt('agent', 'Assistant', '', [], undefined, undefined, undefined, {
+      site: { id }, settings: { site_id: settingsId, branding: { brand_values: 'Trust', site_id: siteId, visual_references: refs } },
+    });
+  }
+
+  it('uses sites.id and the configured server URL fallback, never a host supplied by branding', () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    process.env.SUPABASE_URL = 'http://127.0.0.1:54321';
+    const prompt = render({ logo: file, url: 'https://wrong.example.test', artwork: file, icon: { filename: file } });
+    expect(prompt).toContain(`Logo: http://127.0.0.1:54321/storage/v1/object/public/assets/brand-references/${siteId}/${file}`);
+    expect(prompt).not.toMatch(/wrong.example|Artwork|Icon:/);
+  });
+
+  it.each([null, [], file, {}, { logo: '', icon: null, artwork: [] }])('omits an empty/malformed block: %j', refs => {
+    expect(render(refs)).not.toContain('Visual References');
+  });
+
+  it.each([
+    `https://elsewhere.example.test/${file}`, `//elsewhere.example.test/${file}`, `${siteId}/${file}`,
+    `../${file}`, `%2f${file}`, `${file}?size=1`, `${file}#logo`, `${file}\n`, ` ${file}`,
+    file.toUpperCase(), file.replace('.webp', '.png'), file.replace('-4e58', '-3e58'), file.replace('-8ab2', '-7ab2'),
+  ])('never interprets or repairs an invalid stored filename: %j', invalid => {
+    const validSibling = file.replace('d9dc', '1234');
+    const prompt = render({ logo: invalid, icon: invalid, artwork: [null, invalid, validSibling, invalid, file] });
+    expect(prompt.split('\n').filter(line => line.includes('/brand-references/'))).toEqual([
+      `Artwork 3: https://storage.example.test/storage/v1/object/public/assets/brand-references/${siteId}/${validSibling}`,
+    ]);
+    expect(prompt).not.toContain(invalid);
+  });
+
+  it.each([[null, null], [null, '../another'], [siteId + '\n', null], [siteId, 'afe63b03-2c01-4fa8-96f4-78824fdc9780']])(
+    'requires consistent DB scope (%s, %s)', (settingsId, id) => {
+      const prompt = render({ logo: file, site_id: siteId }, settingsId, id);
+      expect(prompt).not.toContain('Visual References');
+      expect(prompt).toContain('Brand Values: Trust');
+    });
+
+  it.each(['', 'not a URL', 'ftp://storage.example.test', 'http://storage.example.test', 'https://storage.example.test/path',
+    'https://storage.example.test/?a=1', 'https://storage.example.test/#frag'])('omits refs for unusable config %j', origin => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = origin;
+    expect(render({ logo: file })).not.toContain('Visual References');
+  });
+});

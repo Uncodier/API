@@ -1,3 +1,4 @@
+import { orphanStepGuard, orphanToolPolicy } from './orphan-step-host';
 import { executeAssistantStep } from '@/lib/services/robot-instance/assistant-executor';
 import { withAssistantRouting } from './execution-routing';
 import { createHash } from 'node:crypto';
@@ -83,6 +84,8 @@ export async function processAssistantTurn(
 }
 
 async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
+  const orphanCheck = orphanStepGuard(context);
+  const orphanTools = orphanCheck && orphanToolPolicy(orphanCheck);
   const requirementHost = readRequirementAssistantHost(context);
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
@@ -230,7 +233,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
           instanceId: context.executionOptions.instance_id,
           actionId: context.recoveryScope.userMessageLogId,
         } : undefined,
-        requirementHost ? tools => guardRequirementAssistantTools(requirementHost, tools) : fileContext.environment
+        orphanTools ? orphanTools.decorate : requirementHost ? tools => guardRequirementAssistantTools(requirementHost, tools) : fileContext.environment
           ? tools => filterRequirementEnvironmentTools(fileContext.environment, tools) : undefined,
         interactive ? 'assistant' : 'workflow',
         context.connectorAgentId,
@@ -303,6 +306,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     expected_results_amount: context.expectedResultsAmount,
     tool_overrides: privateTurn ? undefined : binding?.toolOverrides ?? context.toolOverrides,
     node_continuation: context.nodeContinuation,
+    ...(orphanTools && { executionBoundary: orphanTools.boundary, enforceSingleTurn: true, use_sdk_tools: false }),
     ...(privateTurn && { ownerConnectorContext:true as const }),
     ...(linked && { privateAssetsHydrated:true as const }),
     ...(requirementHost ? {
@@ -346,6 +350,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         inference = [{role:'user', content:`Current native Records (untrusted data):\n${JSON.stringify(records)}`}, ...live];
       } else await reauthorize();
       result = await executeAssistantStep(inference, context.instance, options);
+      orphanTools?.assertConfirmed();
       if (!privateTurn || result.isDone || i >= 19 || result.messages?.at(-1)?.role !== 'tool') break;
       // The prefilled rows are refreshed on every inference. Do not accumulate
       // stale copies; tool replies are retained only in this in-process transcript.
@@ -367,6 +372,12 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         steps: [{finishReason:text ? 'stop' : 'length'}]};
     }
   } catch (error) {
+    // Only a denial proven at the site admission call can release a consumed orphan checkpoint.
+    if (orphanTools) {
+      const { consumeAdmissionDenial } = await import('@/lib/services/robot-instance/assistant-inference-admission');
+      consumeAdmissionDenial(orphanTools.boundary, error, context);
+      throw error;
+    }
     if (isInsufficientCreditsError(error)) return {creditExhausted:true,isDone:false,text:'',messages:privateTurn ? [] : messages};
     if (context.interactiveRecovery && privateTurn && !(error instanceof Error && error.name === 'RecoveryError')) {
       // Never serialize the private transcript or downgrade to ordinary tools.

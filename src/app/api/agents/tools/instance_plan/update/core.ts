@@ -90,7 +90,7 @@ const UpdateInstancePlanSchema = z.object({
  */
 export async function updateInstancePlanCore(
   params: any,
-  options: PlanAuthoringPolicy & { trustedRunner?: boolean; expectedUpdatedAt?: string } = {},
+  options: PlanAuthoringPolicy & { trustedRunner?: boolean; expectedUpdatedAt?: string; orphanActorId?: string } = {},
 ) {
   const validatedData = UpdateInstancePlanSchema.parse(params);
   const {
@@ -106,6 +106,10 @@ export async function updateInstancePlanCore(
     .from('instance_plans')
     .select('site_id, user_id, steps, status, instance_id, metadata, updated_at')
     .eq('id', plan_id);
+  if (options.orphanActorId) {
+    if (!options.trustedRunner || !options.expectedUpdatedAt || !instance_id || requirement_id) throw new Error('Missing orphan write scope');
+    lookup = lookup.eq('user_id', options.orphanActorId).eq('site_id', site_id).eq('instance_id', instance_id).eq('status', 'in_progress');
+  }
   if (options.definitionOnly) {
     if (!instance_id || !options.actorId || requirement_id) throw new Error('A scoped standalone author is required.');
     lookup = lookup.eq('site_id', site_id).eq('instance_id', instance_id).eq('user_id', options.actorId);
@@ -158,6 +162,7 @@ export async function updateInstancePlanCore(
     requirement_id ||
     fallbackCtx.requirementId ||
     undefined;
+  if (options.orphanActorId && effectiveRequirementId) throw new Error('Orphan plan became managed');
   if (options.definitionOnly && effectiveRequirementId) throw new Error('A managed plan cannot be edited by this conversation.');
   if (
     requirement_id &&
@@ -458,6 +463,7 @@ export async function updateInstancePlanCore(
     .update(updateData)
     .eq('id', plan_id)
     .eq('updated_at', existingPlan.updated_at);
+  if (options.orphanActorId) write = write.eq('user_id', options.orphanActorId).eq('site_id', site_id).eq('instance_id', instance_id!).eq('status', 'in_progress');
   if (options.definitionOnly) write = write.eq('site_id',site_id).eq('instance_id',instance_id!).eq('user_id',options.actorId!).eq('status',existingPlan.status);
   const { data: updatedPlan, error } = await write.select().single();
 

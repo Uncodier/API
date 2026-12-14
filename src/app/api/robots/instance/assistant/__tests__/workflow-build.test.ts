@@ -6,6 +6,7 @@ const projectRoot = fileURLToPath(new URL('../../../../../../../', import.meta.u
 
 describe('assistant workflow build boundary', () => {
   it.each([
+    './src/app/api/cron/orphan-plans/workflow.ts',
     './src/app/api/cron/maintenance/workflow.ts',
     './src/app/api/agents/tools/update_repo/workflow.ts',
     './src/app/api/agents/gear/whatsapp/workflow.ts',
@@ -25,7 +26,7 @@ describe('assistant workflow build boundary', () => {
     const { inputs, code } = JSON.parse(output) as { inputs: string[]; code: string };
     expect(inputs).not.toContain('src/lib/services/ai/customer-routing.ts');
     expect(inputs).not.toContain('src/lib/database/supabase-client.ts');
-    expect(code).toContain('executionRouting');
+    expect(code).toContain(entry.includes('orphan-plans') ? 'orphanTurn' : 'executionRouting');
     expect(code).not.toContain('node:async_hooks');
   }, 35000);
 

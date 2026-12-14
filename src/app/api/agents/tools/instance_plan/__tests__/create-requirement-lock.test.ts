@@ -186,6 +186,16 @@ describe('createInstancePlanCore requirement lock', () => {
     expect(completeInProgressPlans).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('only host opt-in can stamp a newly created plan (ready: %s)', async ready => {
+    mockSuccessfulInsert();
+    await createInstancePlanCore({ instance_id: INSTANCE_ID, site_id: SITE_ID, user_id: USER_ID,
+      metadata: { orphan_plan_action_id: PLAN_ID }, enrolledAction: PLAN_ID, steps: [{ title: 'Read evidence' }] },
+      { definitionOnly: true, ...(ready && { enrolledAction: INSTANCE_ID }) });
+    expect(builder.insert).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: ready ? { orphan_plan_action_id: INSTANCE_ID } : {},
+    }));
+  });
+
   it('refuses a draft for a different instance owner before any write', async () => {
     single.mockResolvedValueOnce({ data:{site_id:SITE_ID,user_id:REQUIREMENT_ID}, error:null });
     await expect(createInstancePlanCore({ instance_id:INSTANCE_ID,site_id:SITE_ID,user_id:USER_ID },

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -18,10 +18,14 @@ jest.unstable_mockModule('@/lib/status/telemetry', () => ({
 const businessCall = jest.fn<(...args: unknown[]) => Promise<unknown>>(() => {
   throw new Error('Business work is forbidden in route authentication tests');
 });
+const orphanLimit = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const rpc = (name: string, ...args: unknown[]) => name === 'list_ready_orphan_plans'
+  ? { limit: orphanLimit } : businessCall(name, ...args);
 const mocks: Record<string, Record<string, unknown>> = {
   '@/lib/services/catalog-search/dispatch': { startCatalogIndex: businessCall },
   '@/lib/services/catalog-search/queue-observation': { observeCatalogIndexQueue },
   '@/lib/services/cron/market-fit-dispatch': { dispatchMarketFitWorker: businessCall },
+  '@/app/api/cron/orphan-plans/workflow': { runOrphanPlan: businessCall },
   'workflow/api': { start: businessCall },
   '@/app/api/cron/requirements-apps/workflow': { runCronAppsWorkflow: businessCall },
   '@/app/api/cron/requirements-apps/scheduler-config': { getMaxConcurrentRequirementRuns: businessCall, getRequirementEvaluationLimit: businessCall },
@@ -38,7 +42,7 @@ const mocks: Record<string, Record<string, unknown>> = {
   '@/lib/services/session-event-retention': { runSessionEventRetention: businessCall },
   '@/lib/services/session-recording-queue': { drainRecordingMetadataQueue: businessCall },
   '@/lib/services/tracking-event-queue': { drainTrackingEventQueue: businessCall },
-  '@/lib/database/supabase-client': { supabaseAdmin: { from: businessCall, rpc: businessCall } },
+  '@/lib/database/supabase-client': { supabaseAdmin: { from: businessCall, rpc } },
   '@/lib/services/workflow-robot/materialize': { materializeRunFromGraph: businessCall },
   '@/lib/services/workflow-robot/run-plan': { runWorkflowPlan: businessCall },
   '@/app/api/cron/workflows/workflow': { executeScheduledWorkflow: businessCall },
@@ -82,6 +86,7 @@ beforeEach(() => {
   recordTelemetry.mockReset().mockResolvedValue(undefined);
   getLatestTelemetry.mockReset().mockResolvedValue(null);
   observeCatalogIndexQueue.mockReset().mockResolvedValue(undefined);
+  orphanLimit.mockReset();
   businessCall.mockReset().mockImplementation(() => { throw new Error('Business work is forbidden unless explicitly stubbed'); });
   fetchMock.mockClear();
   globalThis.fetch = fetchMock;
@@ -98,9 +103,9 @@ describe('scheduled registry and actual route authentication (offline)', () => {
   it('matches every Vercel cron except the self-monitor, with a minimal wrapper', () => {
     const config = JSON.parse(readFileSync(resolve(process.cwd(), 'vercel.json'), 'utf8'));
     const configured = config.crons.filter((job: { path: string }) => job.path !== '/api/cron/system-status');
-    expect(CRON_JOBS).toHaveLength(13);
+    expect(CRON_JOBS).toHaveLength(14);
     expect(CRON_JOBS.map(({ path, schedule }) => ({ path, schedule }))).toEqual(configured);
-    expect(new Set(CRON_JOBS.map(job => cronTelemetryKey(job.key))).size).toBe(13);
+    expect(new Set(CRON_JOBS.map(job => cronTelemetryKey(job.key))).size).toBe(14);
     for (const job of CRON_JOBS) {
       const source = readFileSync(resolve(process.cwd(), `src/app${job.path}/route.ts`), 'utf8');
       expect(source).toContain(`export const GET = withCronObservation('${job.key}', runCron)`);
@@ -123,6 +128,7 @@ describe('scheduled registry and actual route authentication (offline)', () => {
     expect(businessCall).not.toHaveBeenCalled();
     expect(recordTelemetry).not.toHaveBeenCalled();
     expect(observeCatalogIndexQueue).not.toHaveBeenCalled();
+    expect(orphanLimit).not.toHaveBeenCalled();
   });
 });
 
@@ -163,6 +169,24 @@ describe('execution/accepted dispatch receipts', () => {
     expect(businessCall).not.toHaveBeenCalled();
     expect(recordTelemetry).not.toHaveBeenCalled();
     expect(observeCatalogIndexQueue).not.toHaveBeenCalled();
+  });
+
+  it('limits the read and only dispatches exact IDs, once per tick, without claiming', async () => {
+    const ids = Array.from({length: 8}, () => randomUUID());
+    orphanLimit.mockResolvedValue({ data: [ids[0], ...ids], error: null });
+    businessCall.mockResolvedValue({}).mockRejectedValueOnce(new Error('dispatch unconfirmed'));
+    const response = await routes.find(job => job.key === 'orphan-plans')!.GET(request());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ accepted: 3, unconfirmed: 1 });
+    expect(orphanLimit).toHaveBeenCalledWith(5);
+    expect(businessCall.mock.calls.map(([, args]) => args)).toEqual(ids.slice(0, 4).map(id => [id]));
+  });
+
+  it.each([{ data: null, error: {} }, { data: ['not-a-plan-id'], error: null }])('rejects unavailable or malformed orphan lists', async reply => {
+    orphanLimit.mockResolvedValue(reply);
+    const response = await routes.find(job => job.key === 'orphan-plans')!.GET(request());
+    expect(response.status).toBe(503);
+    expect(businessCall).not.toHaveBeenCalled();
   });
 
   it.each(['catalog-index', 'marketplace', 'credit-auto-top-up'] as const)('the actual %s route emits its own receipt after stubbed dispatch only', async key => {

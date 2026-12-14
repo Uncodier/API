@@ -45,6 +45,7 @@ async function prepareContext(
     requirementExecution?: { requirementId: string; assertActive: () => Promise<void> },
     executionMode?: AssistantExecutionMode,
     executionRouting?: ExecutionRoutingReference,
+    orphanPlanId?: string,
   ): Promise<AssistantContext> {
   if (requirementExecution) await requirementExecution.assertActive();
   // Direct workflow starts and recovery snapshots also cross this boundary.
@@ -58,6 +59,7 @@ async function prepareContext(
     .single();
   const isRemoteInstance = !instanceResult.error && Boolean(instanceResult.data);
   if (instanceResult.error || !instanceResult.data) {
+    if (orphanPlanId) throw new Error('Orphan instance unavailable');
     console.log(`[Workflow] Instance not found in remote_instances, checking robot_instances: ${instanceId}`);
     instanceResult = await supabaseAdmin
       .from('robot_instances')
@@ -74,7 +76,7 @@ async function prepareContext(
   if (instance.is_archived === true) {
     throw new Error('instance_archived');
   }
-  if (instance.site_id !== siteId || (requirementExecution && instance.user_id !== userId)) {
+  if (instance.site_id !== siteId || ((requirementExecution || orphanPlanId) && instance.user_id !== userId)) {
     throw new Error('Assistant instance scope mismatch');
   }
   if (isRemoteInstance && !await canReadProcurementWorkflowInstanceAsActor(siteId, instanceId, userId)) {
@@ -123,11 +125,16 @@ async function prepareContext(
       }
   }
 
+  // An unattended worker reads only its actor's exact plan; never substitute a recent conversation or another plan.
+  const scopedPlans = <Columns extends string>(columns: Columns) => {
+    const query = supabaseAdmin.from('instance_plans').select(columns).eq('instance_id', instanceId);
+    return orphanPlanId ? query.eq('id', orphanPlanId).eq('site_id', siteId).eq('user_id', userId) : query;
+  };
   const [requirement, { data: lastPlans }, { data: lastCompletedPlans }] = await Promise.all([
     loadAssistantRequirementContext(instanceId),
-    supabaseAdmin.from('instance_plans').select('*').eq('instance_id', instanceId)
+    scopedPlans('*')
       .in('status', ['pending', 'in_progress']).order('created_at', { ascending: false }).limit(20),
-    supabaseAdmin.from('instance_plans').select('id, title, status').eq('instance_id', instanceId)
+    scopedPlans('id, title, status')
       .eq('status', 'completed').order('completed_at', { ascending: false }).limit(1),
   ]);
   const { activeRequirementId: linkedRequirementId, requirementStatusContext, progressContext, backlogContext } = requirement;
@@ -214,14 +221,14 @@ async function prepareContext(
   // Fetch private conversation data only after instance and node/publish validation.
   // Node inputs come from linked nodes, never the conversation's assets.
   const isWorkflowMode = (systemPrompt || '').includes('WORKFLOW MODE');
-  const history = instanceNodeId || isWorkflowMode ? Promise.resolve('')
+  const history = orphanPlanId || instanceNodeId || isWorkflowMode ? Promise.resolve('')
     : new InstanceContextManager(instanceId, siteId).buildHistory(message, finalProvider, finalModel);
   const [agent, historyContext, assets] = await Promise.all([
     isWorkflowMode ? undefined : loadAssistantAgentContext(siteId, userId, instanceId),
     history,
     // File reads can outlive a failed step and overlap its retry. Don't start them
     // if the mandatory history is unreadable. Agent setup still runs in parallel.
-    instanceNodeId ? { text: '', images: [] } : history.then(() => InstanceAssetsService.getAssetsContext(instanceId)),
+    orphanPlanId || instanceNodeId ? { text: '', images: [] } : history.then(() => InstanceAssetsService.getAssetsContext(instanceId)),
   ]);
 
   // Instance renaming logic prompt
