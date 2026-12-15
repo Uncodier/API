@@ -107,6 +107,16 @@ it('never consults the start handoff on an unattended turn, even if a model resu
   expect(h.confirmedPlanControlStart).not.toHaveBeenCalled(); expect(h.redis.set).not.toHaveBeenCalled();
 });
 
+it.each(['no catalog admission', 'unknown requirement linkage'])('cannot grant plan controls with %s', async missing => {
+  const { h, id } = fixture();
+  if (missing === 'unknown requirement linkage') Reflect.deleteProperty(h.context, 'hasLinkedRequirement');
+  h.processAssistantTurn.mockResolvedValue({ ...h.result([], true, 'Reviewed'), requestedPlanId: id });
+  const admission = missing === 'no catalog admission' ? { ...options, catalogUserSession: undefined } : options;
+  expect(await h.run(admission)).not.toHaveProperty('plan_id');
+  expect(h.processAssistantTurn.mock.calls[0][0].planControlSession).toBeUndefined();
+  expect(h.confirmedPlanControlStart).not.toHaveBeenCalled(); expect(h.redis.set).not.toHaveBeenCalled();
+});
+
 it.each([0, 1])('a resumed workflow cannot inherit fresh Ask plan authority, even at generation %i', async generation => {
   const { h, id } = fixture();
   h.prepareRecoveryStep.mockResolvedValueOnce({ ok: true, snapshot: { respawnCount: generation,

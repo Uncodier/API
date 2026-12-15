@@ -146,10 +146,11 @@ export async function runAssistantWorkflow(
   context.systemPrompt += privateAskInstruction(context.catalogUserSession === true, context.connectorIdHint);
   // This capability is neither serialized into a recovery snapshot nor inherited by a child executor.
   context.planControlSession = !isSilentContinue && !recovery.snapshot && !options?.resumeToken && options?.planControlSession === true &&
-    options.callerSource === 'interactive' && options.executionMode === 'direct' && options.userMessageLogId === userMessageLogId &&
-    !instanceNodeId && !agentType && !options.connectorIdHint && !options.approvedImport && !toolOverrides && !useSdkTools && !customTools.length &&
-    options.selectedSkills?.skill_mode !== 'required' && !options.selectedSkills?.skills.length &&
-    !context.hasLinkedRequirement && !context.executionOptions.requirement_id && context.instance?.user_id === userId ? true : undefined;
+    options.catalogUserSession === true && options.callerSource === 'interactive' && options.executionMode === 'direct' &&
+    options.userMessageLogId === userMessageLogId && !instanceNodeId && !agentType && !userPhone && !options.connectorIdHint &&
+    !options.approvedImport && !toolOverrides && !useSdkTools && !customTools.length && (!systemPrompt || systemPrompt === 'answer') &&
+    (expectedResultsAmount ?? 1) === 1 && options.selectedSkills?.skill_mode !== 'required' && !options.selectedSkills?.skills.length &&
+    context.hasLinkedRequirement === false && !context.executionOptions.requirement_id && context.instance?.user_id === userId ? true : undefined;
   if (context.planControlSession) recoveryScope.generation = 0;
   context.recoveryScope = recoveryScope;
   context.interactiveRecovery = true;
