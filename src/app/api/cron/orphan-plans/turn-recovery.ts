@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { assertOrphanActive } from '@/app/api/robots/instance/assistant/orphan-step-guard';
-import type { OrphanClaim } from './scope';
+import { isPlanUuid, type OrphanClaim } from './scope';
 
 /** Consult the authoritative step, not assistant prose, exception names or a missing timeline log.
  * A delayed writer must win its checkpoint CAS before dispatching a mutation; the next turn
@@ -24,15 +24,20 @@ export async function inspectOrphanTurn(claim: OrphanClaim, token: string, stepI
   const matches = data.steps.filter((step: any) => step?.id === stepId);
   if (matches.length !== 1) return 'unverified';
   const [step] = matches, cp = step.result?.assistant_execution;
-  if (step.status === 'completed') return 'completed';
+  // The final step requires the private terminal receipt above. A nonfinal
+  // completion under the live claim must match the host's settled step shape.
+  if (step.status === 'completed') return !lastStep && step.result?.assistant_execution === null &&
+    typeof step.completed_at === 'string' && step.completed_at && typeof step.actual_output === 'string' && step.actual_output.trim()
+    ? 'completed' : 'unverified';
   if (step.status === 'pending' && step.started_at == null && step.completed_at == null && step.result == null &&
       step.actual_output == null && step.error_message == null && (step.retry_count ?? 0) === 0 &&
       (step.artifacts == null || (Array.isArray(step.artifacts) && !step.artifacts.length))) return 'read_safe';
   if (step.status !== 'in_progress' || cp?.version !== 1 || cp.orphan_plan_claim_id !== claim.claim_id) return 'unverified';
-  if (cp.state === 'running') return 'effect_unconfirmed';
-  if (cp.state !== 'exhausted' || cp.resultContractVersion !== 2 || !Array.isArray(cp.messages) || !cp.messages.length ||
+  if (cp.resultContractVersion !== 2 || !Array.isArray(cp.messages) || !cp.messages.length ||
       !Number.isSafeInteger(cp.turns) || cp.turns < 0 || cp.awaitingInput || cp.inFlight || cp.billingUnconfirmed || cp.recoveryBudgetExhausted ||
       ['uncertainToolEffect','inFlightSince','lease_token'].some(key => Object.hasOwn(cp, key))) return 'unverified';
+  if (cp.state === 'running' && isPlanUuid(cp.effectGateId) && !cp.manualResumeOnly) return 'wait_for_completion';
+  if (cp.state !== 'exhausted' || Object.hasOwn(cp, 'effectGateId')) return 'unverified';
   return cp.manualResumeOnly === true ? 'insufficient_credits' : 'read_safe';
 }
 // Read-only: a transient guard/read failure must not cause an uninspected turn to replay.

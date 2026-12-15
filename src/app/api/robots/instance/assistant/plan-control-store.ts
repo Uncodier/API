@@ -30,7 +30,21 @@ const messages: Record<Outcome, string> = {
 };
 
 const unknown = () => ({ success: false as const, outcome: 'unconfirmed' as const, code: 'TOOL_OUTCOME_UNKNOWN',
-  automatic_retry: false, message: 'The plan operation could not be confirmed. Check the plan; do not retry automatically.' });
+  automatic_retry: false, message: 'No matching plan control receipt could be verified. Inspect the plan status; do not repeat the operation or report success.' });
+
+function acceptedReceipt(data: { outcome?: unknown; plan_id?: unknown } | null, planId: string, command: PlanControlCommand) {
+  if (data?.plan_id !== planId || typeof data.outcome !== 'string' ||
+      !(transitions[command] as readonly string[]).includes(data.outcome)) return undefined;
+  const outcome = data.outcome as Accepted;
+  return { success: true as const, outcome, plan_id: planId, message: messages[outcome] };
+}
+
+async function readReceipt(source: RequirementCommandSource, planId: string, command: PlanControlCommand) {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('read_assistant_plan_control', scopeArgs(source)).abortSignal(AbortSignal.timeout(RPC_TIMEOUT_MS));
+    return error ? undefined : acceptedReceipt(data, planId, command);
+  } catch { return undefined; }
+}
 
 /** The host has admitted this action. The service-only RPC independently checks
  * the current actor, grants, ownership and execution state while serializing the change. */
@@ -42,23 +56,22 @@ export async function controlAssistantPlan(source: RequirementCommandSource, pla
     const { data, error } = await supabaseAdmin.rpc('control_assistant_instance_plan', {
       ...scopeArgs(source), p_plan_id: planId, p_command: command,
     }).abortSignal(AbortSignal.timeout(RPC_TIMEOUT_MS));
-    if (error || !data || typeof data.outcome !== 'string') return unknown();
-    if ((refusals as readonly string[]).includes(data.outcome)) {
-      const outcome = data.outcome as typeof refusals[number];
-      return { success: false as const, outcome, message: messages[outcome] };
+    if (!error && data && typeof data.outcome === 'string') {
+      if ((refusals as readonly string[]).includes(data.outcome)) {
+        const outcome = data.outcome as typeof refusals[number];
+        return { success: false as const, outcome, message: messages[outcome] };
+      }
+      const receipt = acceptedReceipt(data, planId, command);
+      if (receipt) return receipt;
     }
-    if (!(transitions[command] as readonly string[]).includes(data.outcome) || data.plan_id !== planId) return unknown();
-    const outcome = data.outcome as Accepted;
-    return { success: true as const, outcome, plan_id: planId, message: messages[outcome] };
-  } catch { return unknown(); }
+  } catch { /* A lost response is not evidence that the write failed. */ }
+  // One read, never another mutation. The RPC binds the receipt to this exact Ask action.
+  return (await readReceipt(source, planId, command)) ?? unknown();
 }
 
 /** The durable workflow must recheck the exact start, independently of model
  * output, before handing off to any executor. A missing migration fails closed. */
 export async function confirmedPlanControlStart(source: RequirementCommandSource, planId: string): Promise<boolean> {
   if (!identity.safeParse(source).success || !uuid.safeParse(planId).success) return false;
-  try {
-    const { data, error } = await supabaseAdmin.rpc('read_assistant_plan_control', scopeArgs(source)).abortSignal(AbortSignal.timeout(RPC_TIMEOUT_MS));
-    return !error && data?.outcome === 'start_requested' && data.plan_id === planId;
-  } catch { return false; }
+  return !!(await readReceipt(source, planId, 'start'));
 }

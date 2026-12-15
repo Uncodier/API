@@ -16,17 +16,30 @@ async function runClaim(claim: OrphanClaim, token: string) {
       for (let turn = 1; turn <= 10; turn++) {
         const lastTurn = --remaining === 0 ? 'workflow' : turn === 10 ? 'step' : false;
         let status: Awaited<ReturnType<typeof orphanTurn>>;
+        let lostReply = false;
         try {
           status = await orphanTurn(context, claim, token, stepId, lastTurn, feedback);
         } catch {
-          // An SDK transport failure may hide a committed result. It carries no trusted prompt data.
+          // Unlike a failure returned by the worker, this does not tell us it
+          // stopped. Its model call, billing or checkpoint CAS may still be live.
+          lostReply = true;
           status = { failure:'turn_interrupted' };
         }
         feedback = undefined;
         if (status && typeof status === 'object') {
           failureReason = 'reconciliation_required';
-          const saved = await inspectOrphanTurn(claim, token, stepId, stepId === stepIds[stepIds.length - 1]);
-          if (saved === 'completed') break;
+          const lastStep = stepId === stepIds[stepIds.length - 1];
+          let saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
+          if (saved === 'wait_for_completion' || (lostReply && saved === 'read_safe')) {
+            // A lost worker reply can race its completion CAS. Observe once;
+            // never turn a running gate, elapsed time, or a reset into a retry.
+            await sleep(1000);
+            saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
+            if (saved !== 'completed' && saved !== 'insufficient_credits') {
+              stop = { reason:'reconciliation_required', outcome:'reconciliation_required' }; break steps;
+            }
+          }
+          if (saved === 'completed') { failureReason = 'interrupted'; break; }
           if (saved === 'insufficient_credits') {
             stop = { reason:'insufficient_credits', outcome:'insufficient_credits' }; break steps;
           }

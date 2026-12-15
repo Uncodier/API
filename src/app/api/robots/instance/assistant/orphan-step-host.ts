@@ -1,4 +1,5 @@
 import { ZodError } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { confirmedNative, fingerprint, observedEffect, type OrphanEffect } from './orphan-effect-receipt';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import type { AssistantContext } from './types';
@@ -16,13 +17,13 @@ export function attachOrphanStepHost(context: AssistantContext, check: Check, be
 export function orphanStepHost(context: AssistantContext) { return hosts.get(context); }
 
 export async function startOrphanTurn(claim: OrphanClaim, step: any, messages: any[], startedAt: string,
-  save: (patch: any, phase: string) => Promise<void>) {
+  save: (patch: any, phase: string, gateId?: string) => Promise<void>) {
   const prior = step.result?.assistant_execution;
   if (prior) {
     if (step.status !== 'in_progress' || prior.version !== 1 || prior.state !== 'exhausted' ||
         prior.orphan_plan_claim_id !== claim.claim_id || prior.manualResumeOnly || prior.awaitingInput || prior.resultContractVersion !== 2 ||
-        !Number.isSafeInteger(prior.turns) || prior.turns < 0 || prior.inFlight ||
-        ['uncertainToolEffect', 'inFlightSince', 'lease_token'].some(key => Object.hasOwn(prior, key))) {
+        !Number.isSafeInteger(prior.turns) || prior.turns < 0 || prior.inFlight || prior.billingUnconfirmed || prior.recoveryBudgetExhausted ||
+        ['effectGateId', 'uncertainToolEffect', 'inFlightSince', 'lease_token'].some(key => Object.hasOwn(prior, key))) {
       throw new Error('Invalid orphan continuation checkpoint');
     }
   } else if (step.status !== 'pending' || step.started_at != null || step.completed_at != null ||
@@ -30,19 +31,26 @@ export async function startOrphanTurn(claim: OrphanClaim, step: any, messages: a
     throw new Error('Orphan step has no pristine starting point');
   }
   const base = { version: 1, resultContractVersion: 2, orphan_plan_claim_id: claim.claim_id, turns: prior?.turns ?? 0, messages };
-  async function mark(state: 'exhausted' | 'running', billingUnconfirmed = false) {
+  async function mark(state: 'exhausted' | 'running', billingUnconfirmed = false, gateId?: string) {
     await save({ plan_id: claim.plan_id, instance_id: claim.instance_id, site_id: claim.site_id,
       steps: [{ id: step.id, status: 'in_progress', started_at: startedAt, completed_at: null, error_message: null,
-        result: { ...step.result, assistant_execution: { ...base, state, ...(billingUnconfirmed && { billingUnconfirmed: true }) } } }] }, `orphan ${state} checkpoint`);
+        result: { ...step.result, assistant_execution: { ...base, state, ...(gateId && { effectGateId: gateId }),
+          ...(billingUnconfirmed && { billingUnconfirmed: true }) } } }] }, `orphan ${state} checkpoint`, gateId);
   }
   // A fresh CAS fences concurrent attempts even if we loaded an exhausted checkpoint.
   await mark('exhausted');
   let gateAttempted = false;
+  let gateUnconfirmed = false;
   return {
     gateAttempted: () => gateAttempted,
+    gateUnconfirmed: () => gateUnconfirmed,
     beforeWrite: async () => {
       gateAttempted = true; // Acknowledgement can be lost; never undo this transition on error.
-      await mark('running');
+      // Unique even for two identical operations in the same model response. Only
+      // this still-waiting native invocation knows it hasn't dispatched yet.
+      gateUnconfirmed = true;
+      await mark('running', false, randomUUID());
+      gateUnconfirmed = false;
     },
     markBillingUnconfirmed: async () => {
       // Billing uncertainty must not replace the evidence for a potential paid search or Records write.

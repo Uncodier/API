@@ -222,13 +222,25 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
   const cycleBaselineAt = step.started_at || new Date().toISOString();
   let version: string | undefined = (orphan || controlActionId) ? currentPlan.updated_at : undefined;
-  async function save(params: any, phase: string) {
+  async function save(params: any, phase: string, gateId?: string) {
     if (check) await check();
     try {
       const next = await persistPlanStepUpdate(params, phase, version, orphan?.user_id);
       if (controlActionId && params.steps?.[0]?.result?.assistant_execution?.manualReportOnly && (!next || next === version)) throw new Error('Manual recovery checkpoint unacknowledged');
       version = orphan || controlActionId ? next : undefined;
     } catch (error) {
+      if (orphan && gateId && version && check) {
+        // The gate CAS may have committed without its reply. Confirm only this
+        // invocation's exact marker; never resend the CAS or run another turn.
+        const { readBackOrphanGate } = await import('./orphan-gate-readback');
+        await check();
+        const revision = await readBackOrphanGate(orphan, step.id, gateId, params.steps[0].result.assistant_execution, version);
+        if (revision) {
+          await check();
+          version = revision;
+          return;
+        }
+      }
       if (orphan) throw new (await import('@/app/api/cron/orphan-plans/scope')).OrphanCheckpointError();
       throw error;
     }
@@ -354,6 +366,10 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
 
   } catch (error: any) {
       if (orphan && orphanTurn) {
+        // We already have a model decision. A missing gate acknowledgement
+        // isn't a read-only model failure, even if the pre-gate checkpoint survived.
+        if (orphanTurn.gateUnconfirmed()) return { executionStatus:'reconciliation_required', isDone:false,
+          turns, text:'', messages:[], usage:{}, steps:[] };
         if (orphanTurn.gateAttempted()) throw error;
         const { saveDeniedOrphanTurn } = await import('./orphan-credit-stop');
         return saveDeniedOrphanTurn(error, modifiedContext, orphan, step, currentMessages,

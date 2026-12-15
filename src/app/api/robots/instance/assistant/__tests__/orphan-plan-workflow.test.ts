@@ -38,14 +38,15 @@ function fixture() {
   });
   const delay = jest.fn(async (_ms: number) => {});
   const recovery = loadRuntimeModule<typeof import('@/app/api/cron/orphan-plans/turn-recovery')>(`${base}/turn-recovery.ts`, {
-    '@/lib/database/supabase-client': {supabaseAdmin:{rpc, from:() => query}},
+    './scope':scope, '@/lib/database/supabase-client': {supabaseAdmin:{rpc, from:() => query}},
     '@/app/api/robots/instance/assistant/orphan-step-guard': {assertOrphanActive:check},
   });
+  const deliverTurn = jest.fn(steps.orphanTurn);
   const flow = loadRuntimeModule<typeof import('@/app/api/cron/orphan-plans/workflow')>(`${base}/workflow.ts`, {
-    './steps':steps, './scope':scope, './turn-recovery':recovery, workflow:{ sleep:delay },
+    './steps':{...steps, orphanTurn:deliverTurn}, './scope':scope, './turn-recovery':recovery, workflow:{ sleep:delay },
     '@/app/api/robots/instance/assistant/plan-steps': {acquirePlanExecutionLockStep:acquire, releasePlanExecutionLockStep:release},
   });
-  return {claim, token, delay, plan, query, context, check, prepare, execute, release, acquire, rpc, routing, steps,
+  return {claim, token, delay, plan, query, context, check, prepare, execute, release, acquire, rpc, routing, steps, deliverTurn,
     run: () => flow.runOrphanPlan(claim.plan_id)};
 }
 
@@ -169,7 +170,8 @@ it('bounds repeated read failures and reports interruption, not an unconfirmed w
 
 it('skips a committed step after a lost reply and never retries after loss of authority', async () => {
   const f = fixture(); f.execute.mockImplementationOnce(async () => {
-    f.plan.steps[1].status = 'completed'; throw new Error('Reply lost');
+    Object.assign(f.plan.steps[1], {status:'completed', result:{assistant_execution:null}, completed_at:new Date().toISOString(), actual_output:'Done'});
+    throw new Error('Reply lost');
   });
   expect(await f.run()).toBe('completed'); expect(f.execute.mock.calls.map(args => args[2].id)).toEqual(['a','b']);
   const g = fixture(); g.execute.mockImplementationOnce(async () => {
@@ -208,6 +210,50 @@ it('recognizes a lost final reply only by an exact terminal receipt, without rea
   expect(await f.run()).toBe('completed');
   expect(f.rpc.mock.calls.at(-1)).toEqual(['read_orphan_plan_completion', {p_plan_id:f.claim.plan_id, p_claim_id:f.claim.claim_id, p_step_id:'b'}]);
   expect(f.execute).toHaveBeenCalledTimes(1); expect(f.delay).not.toHaveBeenCalled();
+});
+
+it.each(['late completion','late final receipt','still running','reset to pending','partial checkpoint','unwitnessed final','lost claim'])
+('reconciles a lost delivery using only scoped reads: %s', async kind => {
+  const f = fixture();
+  const final = kind === 'late final receipt' || kind === 'unwitnessed final';
+  if (final) f.plan.steps.splice(0, 1); // only a
+  const step = f.plan.steps.find(s => s.id === 'a')!;
+  const cp = {version:1, resultContractVersion:2, state:'running', effectGateId:randomUUID(), orphan_plan_claim_id:f.claim.claim_id,
+    turns:1, messages:[{role:'user',content:'Run this step'}]};
+  f.deliverTurn.mockImplementationOnce(async () => {
+    Object.assign(step, {status:'in_progress', result:{assistant_execution:cp}});
+    throw new Error('Worker reply lost');
+  });
+  f.delay.mockImplementationOnce(async () => {
+    if (kind === 'lost claim') f.check.mockRejectedValue(new Error('Revoked'));
+    if (kind === 'reset to pending') Object.assign(step, {status:'pending',result:null});
+    if (kind === 'partial checkpoint') {
+      const {effectGateId, ...partial} = cp;
+      Object.assign(step, {result:{assistant_execution:{...partial, state:'exhausted', turns:2}}});
+    }
+    if (kind === 'late completion' || final) Object.assign(step, {status:'completed', completed_at:new Date().toISOString(),
+      actual_output:'Original turn finished', result:{assistant_execution:null}});
+    if (kind === 'late final receipt') {
+      f.rpc.mockResolvedValueOnce({data:true});
+      f.check.mockRejectedValue(new Error('Retired claim'));
+    }
+  });
+  if (kind === 'lost claim') await expect(f.run()).rejects.toThrow('Revoked');
+  else expect(await f.run()).toBe(kind.startsWith('late') ? 'completed' : 'reconciliation_required');
+  expect(f.delay.mock.calls).toEqual([[1000]]);
+  expect(f.deliverTurn.mock.calls.map(args => args[3])).toEqual(kind === 'late completion' ? ['a','b'] : ['a']);
+  if (!kind.startsWith('late')) expect(f.rpc.mock.calls.at(-1)).toEqual(['pause_orphan_plan',
+    {p_plan_id:f.claim.plan_id,p_claim_id:f.claim.claim_id,p_reason:'reconciliation_required'}]);
+  if (final) expect(f.rpc.mock.calls.filter(([name]) => name === 'read_orphan_plan_completion')).toEqual(Array(2).fill(
+    ['read_orphan_plan_completion', {p_plan_id:f.claim.plan_id,p_claim_id:f.claim.claim_id,p_step_id:'a'}]));
+  expect(f.release).toHaveBeenCalledWith(f.claim.plan_id, f.token);
+});
+
+it('does not pay for another model decision on an SDK failure just because the starting checkpoint still looks pristine', async () => {
+  const f = fixture(); f.deliverTurn.mockRejectedValueOnce(new Error('Ambiguous delivery'));
+  expect(await f.run()).toBe('reconciliation_required');
+  expect(f.delay.mock.calls).toEqual([[1000]]); expect(f.deliverTurn).toHaveBeenCalledTimes(1);
+  expect(f.execute).not.toHaveBeenCalled();
 });
 
 it('honors provider backpressure instead of an immediate new inference', async () => {

@@ -3,6 +3,7 @@ import * as orphanRecovery from '../../orphan-step-recovery';
 import * as orphanScope from '@/app/api/cron/orphan-plans/scope';
 import { saveDeniedOrphanTurn, unconfirmedOrphanBilling } from '../../orphan-credit-stop';
 import * as orphanHost from '../../orphan-step-host';
+import { fingerprint } from '../../orphan-effect-receipt';
 import { jest } from '@jest/globals';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
@@ -42,8 +43,9 @@ export function harness() {
     return { success: true };
   });
   const maybeSingle = jest.fn<AsyncMock>().mockImplementation(async () => ({ data: clone(persisted), error: null }));
-  const query: any = { maybeSingle };
-  for (const method of ['select', 'eq', 'or', 'order', 'limit', 'contains', 'is', 'in']) query[method] = jest.fn(() => query);
+  const single = jest.fn<AsyncMock>().mockImplementation(async () => ({ data: clone(persisted), error: null }));
+  const query: any = { maybeSingle, single };
+  for (const method of ['select', 'eq', 'or', 'order', 'limit', 'contains', 'is', 'in', 'abortSignal']) query[method] = jest.fn(() => query);
   const redis = {
     set: jest.fn<AsyncMock>().mockResolvedValue('OK'),
     eval: jest.fn<AsyncMock>().mockResolvedValue(1),
@@ -60,11 +62,14 @@ export function harness() {
     '@/lib/database/supabase-client': { supabaseAdmin: { rpc: checkClaim } },
     './plan-lock-renewal': lockRenewal,
   });
+  const gateReadback = loadRuntimeModule<typeof import('../../orphan-gate-readback')>('src/app/api/robots/instance/assistant/orphan-gate-readback.ts', {
+    '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } }, './orphan-effect-receipt': { fingerprint },
+  });
   const planSteps: typeof import('../../plan-steps') = loadRuntimeModule<typeof import('../../plan-steps')>(
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
       './manual-step-report': manualReport, './orphan-step-recovery': orphanRecovery, '@/app/api/cron/orphan-plans/scope': orphanScope,
       './orphan-credit-stop': { saveDeniedOrphanTurn, unconfirmedOrphanBilling }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
-      './plan-control-store': { confirmedPlanControlStart },
+      './plan-control-store': { confirmedPlanControlStart }, './orphan-gate-readback': gateReadback,
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
@@ -135,7 +140,7 @@ export function harness() {
   const run = (options?: Parameters<typeof workflow.runAssistantWorkflow>[13], message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
   return { context, persisted, result, doTurn, effects: () => effects, run,
-    checkClaim, resolveAssistantPlanOwnership, confirmedPlanControlStart,
+    checkClaim, single, resolveAssistantPlanOwnership, confirmedPlanControlStart,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
     completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
 }
