@@ -86,7 +86,7 @@ Saved `message_type`, `media_url`, `mime_type` and voice guidance survive genera
 
 ## Atomic limits, recovery, and operational trade-offs
 
-Uses existing `REDIS_CACHE_URL` or `REDIS_URL` infrastructure; no migrations/deployment dependencies. Missing/unavailable Redis means **no send**. One Lua transaction reserves site/activity/local-day capacity, global message identity, and a per-lead lease across channels. No in-process counter fallback. Counters last three days; message/ambiguous lead leases do not expire automatically.
+The ledger uses existing `REDIS_CACHE_URL` or `REDIS_URL` infrastructure. Missing/unavailable Redis means **no send**. One Lua transaction reserves site/activity/local-day capacity, global message identity, and a per-lead lease across channels. No in-process counter fallback. Counters last three days; message/ambiguous lead leases do not expire automatically.
 
 Before transport, a compare-and-set writes `custom_data.outreach_delivery` with `state: dispatching`, `attempt_id`, `activity`, `account_id`, `local_day`, `timezone`, `started_at`. A durable site/day reservation count seeds Redis after resets and is rechecked after claim. This guards against counter loss without a SQL function. Reservation counting intentionally includes blocked/uncertain attempts and may under-utilize the daily budget; it never refunds an ambiguous send. All writers must preserve this marker. Daily durable count queries are unindexed JSON lookups and may need indexing later for large tenants.
 
@@ -99,7 +99,7 @@ The worker passes `verify_only: true` with `site_id` and `message_id` when check
 
 Only an exact positive provider match permits reconciliation to `sent`. A local receipt clue alone is never confirmation.
 
-History paginates tenant conversation joins; histories at/above 20,000 rows defer rather than silently undercount. Recipient removal/unsubscribe/assignment/quarantine and inactive/segment/day changes defer without deleting contact data.
+Deploy the canonical DB migration `20261127210000_outreach_history_page.sql` **before the API**. The service-only history RPC joins the lead's site-scoped conversations to their messages and reads up to 1,000 rows per ID cursor (requires the standard PostgREST row cap of at least 1,000). It uses the existing lead and conversation indexes. Generation and both delivery checks read fresh history; errors and histories at/above 20,000 rows block outreach rather than silently undercount. Do not fall back to the global messages scan. Recipient removal/unsubscribe/assignment/quarantine and inactive/segment/day changes defer without deleting contact data.
 
 ## Verification
 
