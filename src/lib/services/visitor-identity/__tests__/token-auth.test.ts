@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 const mockSingle = jest.fn();
 const mockDecrypt = jest.fn();
 const mockGetUser = jest.fn();
@@ -9,22 +10,29 @@ jest.mock('@/lib/services/api-keys/api-key-crypto', () => ({ decryptApiKey: (...
 jest.mock('@/lib/security/visitor-session-token', () => ({ verifiedVisitorSessionClaims: (...args: unknown[]) => mockProof(...args) }));
 jest.mock('@supabase/supabase-js', () => ({ createClient: jest.fn(() => ({ auth: { getUser: mockGetUser } })) }));
 import { authenticateFirstPartyUser, authenticateIdentityIssuer, requireIdentitySession } from '../token-auth';
-import { FIRST_PARTY_AUTH_URL, SUPPORT_SITE_ID } from '../token-crypto';
+import { FIRST_PARTY_ISSUER, SUPPORT_SITE_ID } from '../token-crypto';
+import { FIRST_PARTY_PROJECT_REF } from '@/lib/database/first-party-realm';
 import { createClient } from '@supabase/supabase-js';
 
-const key = 'key_test_secret';
+const key = randomBytes(32).toString('hex');
+const stable = 'https://db.makinari.com';
+const historical = `https://${FIRST_PARTY_PROJECT_REF}.supabase.co`;
+const token = randomBytes(32).toString('hex');
+const originalEnv = process.env;
 const keyVersion = '77777777-7777-4777-8777-777777777777';
 const keyRow = { id: 'key-id', key_hash: 'encrypted', site_id: SUPPORT_SITE_ID, scopes: ['identity:issue'], status: 'active', expires_at: '2099-01-01', identity_token_version: keyVersion };
 const request = (headers: Record<string, string>) => new Request('http://localhost/api', { headers });
 
 describe('identity issuance independent authentication', () => {
   beforeEach(() => {
+    process.env = { ...originalEnv, SUPABASE_URL: stable };
     jest.clearAllMocks();
     mockSingle.mockResolvedValue({ data: keyRow, error: null });
     mockDecrypt.mockResolvedValue(key);
     mockProof.mockResolvedValue({ visitorId: 'visitor' });
     mockGetUser.mockResolvedValue({ data: { user: { id: 'user', role: 'authenticated' } }, error: null });
   });
+  afterEach(() => { process.env = originalEnv; jest.restoreAllMocks(); });
 
   it('requires exact encrypted key match and explicit scoped DB identity:issue permission', async () => {
     await expect(authenticateIdentityIssuer(request({ 'x-api-key': key }))).resolves.toEqual({ siteId: SUPPORT_SITE_ID, issuer: `integration:${SUPPORT_SITE_ID}`, keyId: 'key-id', keyFingerprint: createHash('sha256').update('encrypted').digest('hex'), keyVersion });
@@ -54,11 +62,40 @@ describe('identity issuance independent authentication', () => {
     await expect(authenticateIdentityIssuer(request({ 'x-api-key': key }))).rejects.toMatchObject({ status: 503 });
   });
 
-  it('uses server getUser against the pinned auth realm, not supplied principal headers', async () => {
-    const token = 'x'.repeat(40);
-    await expect(authenticateFirstPartyUser(request({ authorization: `Bearer ${token}`, 'x-auth-user-id': 'forged' }))).resolves.toMatchObject({ id: 'user' });
+  it.each([stable, historical])('uses only a pinned endpoint for getUser: %s', async origin => {
+    process.env.SUPABASE_URL = origin + '/';
+    await expect(authenticateFirstPartyUser(request({ authorization: `Bearer ${token}`, 'x-auth-user-id': 'forged',
+      'x-forwarded-host': 'foreign.example.invalid' }))).resolves.toMatchObject({ id: 'user' });
     expect(mockGetUser).toHaveBeenCalledWith(token);
-    expect(createClient).toHaveBeenCalledWith(FIRST_PARTY_AUTH_URL, expect.any(String), expect.any(Object));
+    expect(createClient).toHaveBeenCalledWith(origin, expect.any(String), expect.any(Object));
+    const transport = jest.mocked(createClient).mock.calls[0][2]?.global?.fetch;
+    const http = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+    await transport!(origin + '/auth/v1/user', { redirect: 'follow' });
+    expect(http).toHaveBeenCalledWith(origin + '/auth/v1/user', { redirect: 'error', cache: 'no-store' });
+  });
+
+  it.each(['', 'http://db.makinari.com', `${stable}:443`, stable + '/.', stable + '#', stable + '?',
+    stable + '.example.invalid', 'https://db.makinari.com@other.invalid', 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co'])
+  ('does not send the bearer for an unsupported configured origin (%s)', async bad => {
+    process.env.SUPABASE_URL = bad;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = stable; // A bad explicit override is not an invitation to fall back.
+    await expect(authenticateFirstPartyUser(request({ authorization: `Bearer ${token}` }))).rejects.toMatchObject({ status: 503 });
+    expect(createClient).not.toHaveBeenCalled();
+  });
+
+  it('uses an explicitly configured public origin only if the server override is absent', async () => {
+    delete process.env.SUPABASE_URL;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = stable;
+    await authenticateFirstPartyUser(request({ authorization: `Bearer ${token}` }));
+    expect(createClient).toHaveBeenCalledWith(stable, expect.any(String), expect.any(Object));
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    await expect(authenticateFirstPartyUser(request({ authorization: `Bearer ${token}` }))).rejects.toMatchObject({ status: 503 });
+    expect(createClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the SQL exchange namespace and support site across transport changes', () => {
+    const sql = readFileSync('supabase/migrations/20260929210000_visitor_identity_tokens.sql', 'utf8');
+    expect(sql).toContain(`p_issuer = '${FIRST_PARTY_ISSUER}'\n        and p_site_id = '${SUPPORT_SITE_ID}'::uuid`);
   });
 
   it.each([null, { id: 'anonymous', role: 'authenticated', is_anonymous: true }, { id: 'service', role: 'service_role' }])('rejects invalid first-party principal', async user => {

@@ -1,11 +1,11 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { VisitorIdentityError } from './contracts';
+import { FIRST_PARTY_ISSUER } from '@/lib/database/first-party-realm';
+export { FIRST_PARTY_ISSUER };
 
 export const IDENTITY_TOKEN_TTL_SECONDS = 90;
 export const SUPPORT_SITE_ID = '9be0a6a2-5567-41bf-ad06-cb4014f0faf2';
-export const FIRST_PARTY_ISSUER = 'supabase:rnjgeloamtszdjplmqxy';
-export const FIRST_PARTY_AUTH_URL = 'https://rnjgeloamtszdjplmqxy.supabase.co';
 
 export const IdentityClaimsSchema = z.object({
   purpose: z.literal('visitor_identity'),

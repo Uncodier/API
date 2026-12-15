@@ -5,10 +5,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
  * PostgREST base URL for the **service role** client (server/cron, `supabaseAdmin`).
  * If unset, falls back to `NEXT_PUBLIC_SUPABASE_URL`.
  *
- * Use the default `https://<project-ref>.supabase.co` here when
- * `NEXT_PUBLIC_SUPABASE_URL` is a custom domain whose PostgREST lags the schema
- * (e.g. `42703` on new columns) while the project-ref URL is correct.
- * Server-only — not exposed to the browser.
+ * Server-only. Keep both URLs on the same installation; never route around a
+ * schema-cache or gateway failure by retrying a different database.
  */
 export function getSupabaseServiceRoleUrl(): string {
   return process.env.SUPABASE_URL?.trim() || process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || '';

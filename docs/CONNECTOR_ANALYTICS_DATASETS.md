@@ -4,6 +4,8 @@
 
 ## Native sources
 
+For the fixed first-party alias, a hosted proof must also identify the historical first-party ref. On Azure, a successful actor RPC alone is not proof of a hosted project. Do not use a hosted PAT to substitute the retired database for live native analytics. See [endpoint portability and capability limits](SUPABASE_ENDPOINT_PORTABILITY.md).
+
 All accounts use the same connector runtime. A verified active connector must match the exact project, actor, agent and permitted operation. The **installation identity** is inferred from the existing, successful server-side catalog-actor authorization against the effective local database. An exact canonical Supabase project origin identifies itself; for a custom origin, its direct hosted CNAME and the gateway project header on that same HTTPS RPC must agree. No connector value, model input, key format or per-project environment variable establishes local identity. Missing or inconsistent evidence leaves direct analytics unavailable, not an empty report. This proof belongs to one authorization, not to a shared account cache.
 
 | Logical source | Grain, money and dates | Tenant and supporting schema |

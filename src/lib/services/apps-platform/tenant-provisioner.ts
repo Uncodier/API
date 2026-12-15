@@ -150,8 +150,7 @@ export async function ensureTenant(input: EnsureTenantInput): Promise<EnsureTena
       });
     }
   }
-  // Automatically expose the new schema to PostgREST
-  const syncResult = await syncPostgrestSchemas();
+  const syncResult = await syncPostgrestSchemas({ schema: resolvedSchema, tenantId, state: 'present' });
   if (!syncResult.ok) {
     throw new Error(
       `tenant-provisioner: failed to sync schemas: ${syncResult.error}`,
@@ -188,11 +187,12 @@ export async function ensureTenant(input: EnsureTenantInput): Promise<EnsureTena
 
 export async function destroyTenant(requirement_id: string): Promise<{ ok: boolean; error?: string }> {
   const client = getAppsAdminClient();
-  const { data: row } = await client
+  const { data: row, error: registryError } = await client
     .from('apps_tenants')
     .select('tenant_id, schema')
     .eq('requirement_id', requirement_id)
     .maybeSingle();
+  if (registryError) return { ok: false, error: 'Could not verify the Apps tenant registry.' };
   if (!row) return { ok: true };
   if (
     typeof row.schema !== 'string' ||
@@ -218,14 +218,16 @@ export async function destroyTenant(requirement_id: string): Promise<{ ok: boole
   if (!drop.ok) return { ok: false, error: drop.error };
 
   // Update exposed schemas after dropping
-  const syncResult = await syncPostgrestSchemas();
+  const syncResult = await syncPostgrestSchemas({ schema: row.schema, tenantId: row.tenant_id, state: 'removed' });
   if (!syncResult.ok) {
-    console.warn(`[tenant-provisioner] failed to sync schemas with Supabase Management API after drop: ${syncResult.error}`);
+    // Keep the registry evidence so an operator can reconcile the exposure and retry cleanup.
+    return syncResult;
   }
-  await execSql(`
+  const reloaded = await execSql(`
     notify pgrst, 'reload config';
     notify pgrst, 'reload schema';
   `);
+  if (!reloaded.ok) return reloaded;
 
   const { error } = await client.from('apps_tenants').delete().eq('requirement_id', requirement_id);
   if (error) return { ok: false, error: error.message };

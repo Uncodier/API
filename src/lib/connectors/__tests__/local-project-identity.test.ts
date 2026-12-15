@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { FIRST_PARTY_HOST, FIRST_PARTY_PROJECT_REF } from '@/lib/database/first-party-realm';
 
 const ref = 'a'.repeat(20), other = 'b'.repeat(20);
 const canonical = `https://${ref}.supabase.co`, alias = 'https://data.example.com';
@@ -117,6 +118,20 @@ test('does not normalize ambiguous or non-public configured authorities into pro
     gateway(ref); expect(await load(bad).check()).toEqual(noProof);
   }
   expect(mockCname).not.toHaveBeenCalled();
+});
+
+test('the stable first-party origin is not a transferable Supabase Cloud binding', async () => {
+  const f = load(`https://${FIRST_PARTY_HOST}`);
+  gateway(ref); // Even matching DNS and header cannot prove another customer project here.
+  expect(await f.check()).toEqual(noProof);
+  gateway(null);
+  expect(await f.check()).toEqual(noProof);
+  expect(mockCname).not.toHaveBeenCalled();
+  gateway(FIRST_PARTY_PROJECT_REF);
+  mockCname.mockResolvedValueOnce(['example.azurefd.net.']);
+  expect(await f.check()).toEqual(noProof);
+  mockCname.mockResolvedValueOnce([`${FIRST_PARTY_PROJECT_REF}.supabase.co.`]);
+  expect(await f.check()).toEqual({ allowed: true, localProjectRef: FIRST_PARTY_PROJECT_REF });
 });
 
 test('response URL, 200 status and no redirect are mandatory; actor denial or RPC failure never starts DNS', async () => {

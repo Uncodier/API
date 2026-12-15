@@ -4,6 +4,8 @@ import { buildSandboxCreateParams, requirementSandboxTags } from '@/lib/services
 import { requirementSandboxName, sandboxVcpus } from '@/lib/services/sandbox-constants';
 import { isInvalidOriginBranchName } from '@/lib/services/sandbox-git-push';
 import { isFatalGitLayoutReason } from '@/lib/services/sandbox-git-layout';
+import { buildRequirementNetworkPolicy } from '@/lib/services/sandbox-network-policy';
+import { randomBytes } from 'node:crypto';
 
 describe('sandbox harness phase 0 / create params', () => {
   it('skips npm when the lockfile hash matches', () => {
@@ -35,6 +37,15 @@ describe('sandbox harness phase 0 / create params', () => {
     });
     expect(params.failoverRegions).toBeUndefined();
     expect((params.source as { type: string }).type).toBe('snapshot');
+  });
+
+  it('permits the stable host without forwarding GitHub credentials to it or adding a wildcard', () => {
+    const plain = buildRequirementNetworkPolicy().allow;
+    expect(plain).toContain('db.makinari.com');
+    expect(plain).not.toContain('*.makinari.com');
+    const brokered = buildRequirementNetworkPolicy(randomBytes(32).toString('hex')).allow;
+    expect(brokered).toHaveProperty(['db.makinari.com'], []);
+    expect(brokered).not.toHaveProperty(['*.makinari.com']);
   });
 
   it('supports a workflow-specific network policy override', () => {

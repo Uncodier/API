@@ -12,7 +12,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { assertAppsPublicKey } from './apps-public-key';
 
-let cachedClient: SupabaseClient | null = null;
+let cached: { client: SupabaseClient; url: string } | null = null;
 
 interface AppsSupabaseEnv {
   url: string;
@@ -46,12 +46,18 @@ function readAppsEnv(): AppsSupabaseEnv {
 
 /** Server-only admin client. Never expose to the dashboard bundle. */
 export function getAppsAdminClient(): SupabaseClient {
-  if (cachedClient) return cachedClient;
+  return getAppsAdminConnection().client;
+}
+
+/** Keep management operations bound to the actual cached tenant-registry client. */
+export function getAppsAdminConnection(): Readonly<{ client: SupabaseClient; url: string }> {
+  if (cached) return cached;
   const { url, serviceKey } = readAppsEnv();
-  cachedClient = createClient(url, serviceKey, {
+  const client = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }) },
   });
-  return cachedClient;
+  return cached = Object.freeze({ client, url });
 }
 
 export function getAppsPublicConfig(): { url: string; anonKey: string } {

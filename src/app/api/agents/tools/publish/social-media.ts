@@ -1,3 +1,5 @@
+import { FIRST_PARTY_HOST } from '@/lib/database/first-party-realm';
+
 export interface SocialMediaInput {
   text?: string;
   urls?: string[];
@@ -59,19 +61,12 @@ function parseWebUrl(value: string): URL {
 }
 
 function trustedStorageHosts(): Set<string> {
-  const hosts = new Set(['db.makinari.com']);
+  const hosts = new Set([FIRST_PARTY_HOST]);
   for (const value of [process.env.SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_URL]) {
     if (!value) continue;
-    try {
-      const url = parseWebUrl(value);
-      // Only the configured Supabase project, never every *.supabase.co tenant.
-      if (url.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash
-        && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.supabase\.co$/.test(url.hostname)) {
-        hosts.add(url.hostname);
-      }
-    } catch {
-      // Invalid/private development configuration must not widen the allowlist.
-    }
+    // Match the raw configured origin, not a normalized URL (which discards ports/dot segments).
+    const host = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.supabase\.co)\/?$/i.exec(value);
+    if (host && host[0] === value) hosts.add(host[1].toLowerCase());
   }
   return hosts;
 }

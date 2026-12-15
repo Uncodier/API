@@ -5,6 +5,7 @@ import { getNextJsCorsConfig } from './cors.config.js'
 import { createRequire } from 'module'
 import { readFileSync } from 'node:fs'
 const require = createRequire(import.meta.url)
+require('./scripts/check-production-supabase.cjs').checkProductionSupabase(process.env)
 // Match the exact source allowlist without importing any server/TypeScript module
 // during Next configuration. A narrow list prevents shipping secrets or the full repo.
 const harnessReference = readFileSync(new URL('./src/lib/services/harness-diagnostics/reference.ts', import.meta.url), 'utf8')

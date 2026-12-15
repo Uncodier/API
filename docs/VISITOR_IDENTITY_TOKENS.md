@@ -27,6 +27,7 @@ even when a caller has a valid user bearer or API key.
   letters, digits, `_`, or `-`.
 - Existing visitor-session signing configuration, Supabase configuration, and
   production Upstash admission configuration remain required.
+- `SUPABASE_URL` (or `NEXT_PUBLIC_SUPABASE_URL` if the former is absent) selects a pinned `auth.getUser` transport, not an issuer. The production origin is `https://db.makinari.com`. See [endpoint and SQL continuity gates](SUPABASE_ENDPOINT_PORTABILITY.md) before changing traffic.
 
 There are no signing fallbacks. Missing/short configuration fails closed with
 503. Deploy the same secret/key ID to all issuing and exchanging instances.

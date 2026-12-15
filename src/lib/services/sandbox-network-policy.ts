@@ -1,3 +1,5 @@
+import { FIRST_PARTY_HOST } from '@/lib/database/first-party-realm';
+
 /**
  * Minimal egress allow-list for requirement sandboxes.
  * When a GitHub token is provided, inject Basic auth so the git remote
@@ -17,6 +19,7 @@ const ALLOW_HOSTS = [
   '*.vercel.app',
   '*.supabase.co',
   'supabase.com',
+  FIRST_PARTY_HOST,
 ];
 
 export const SANDBOX_FAILOVER_REGIONS = ['sfo1'] as const;

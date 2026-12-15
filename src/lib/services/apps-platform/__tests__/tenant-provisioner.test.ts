@@ -2,7 +2,7 @@ import {
   getAppsAdminClient,
   issueTenantJWT,
 } from '@/lib/database/apps-supabase';
-import { ensureTenant } from '../tenant-provisioner';
+import { destroyTenant, ensureTenant } from '../tenant-provisioner';
 import { syncPostgrestSchemas } from '../postgrest-config';
 import { ensureTenantStorage } from '../tenant-storage';
 
@@ -60,6 +60,18 @@ describe('tenant provisioner', () => {
       'atomic provisioning failed: baseline rejected',
     );
     expect(issueTenantJWT).not.toHaveBeenCalled();
+  });
+
+  it('retains the registry on failed exposure cleanup so the same drop can be reconciled', async () => {
+    const remove = jest.fn();
+    const rpc = jest.fn().mockResolvedValue({ error: null });
+    const row = { tenant_id: capabilityReceipt.tenant_id, schema: capabilityReceipt.schema };
+    const table = { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }), delete: remove };
+    (getAppsAdminClient as jest.Mock).mockReturnValue({ rpc, from: () => table });
+    (syncPostgrestSchemas as jest.Mock).mockResolvedValue({ ok: false, error: 'Pending operator removal' });
+    expect(await destroyTenant(requirementId)).toEqual({ ok: false, error: 'Pending operator removal' });
+    expect(syncPostgrestSchemas).toHaveBeenCalledWith({ schema: row.schema, tenantId: row.tenant_id, state: 'removed' });
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it('uses the receipt from the atomic concurrent provisioning RPC', async () => {

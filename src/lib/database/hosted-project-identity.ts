@@ -1,5 +1,6 @@
 import { Resolver } from 'node:dns/promises';
 import { captureCatalogActorReply, captureSupportAccountReply } from './supabase-admin';
+import { FIRST_PARTY_HOST, FIRST_PARTY_PROJECT_REF } from './first-party-realm';
 
 const hosted = /^([a-z]{20})\.supabase\.co$/;
 const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -25,6 +26,9 @@ async function projectRef(baseUrl: string, header: string | null): Promise<strin
   const direct = hosted.exec(host)?.[1];
   if (direct) return header === null || header === direct ? direct : null;
   if (header === null) return null;
+  // The stable first-party DNS name is not itself a hosted-project proof. In particular,
+  // a migrated Azure gateway must never designate another customer's hosted project as native.
+  if (host === FIRST_PARTY_HOST && header !== FIRST_PARTY_PROJECT_REF) return null;
 
   // https://supabase.com/docs/guides/platform/custom-domains#add-a-cname-record
   // Query only the configured FQDN's CNAME record, once. No alias walking or address/HTTP probes.

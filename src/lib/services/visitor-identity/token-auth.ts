@@ -4,7 +4,7 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { decryptApiKey } from '@/lib/services/api-keys/api-key-crypto';
 import { verifiedVisitorSessionClaims } from '@/lib/security/visitor-session-token';
 import { VisitorIdentityError } from './contracts';
-import { FIRST_PARTY_AUTH_URL } from './token-crypto';
+import { firstPartyAuthOrigin } from '@/lib/database/first-party-realm';
 
 export async function authenticateIdentityIssuer(request: Request) {
   const key = request.headers.get('x-api-key');
@@ -47,9 +47,11 @@ export async function authenticateFirstPartyUser(request: Request) {
     throw new VisitorIdentityError('user_required', 'A first-party user session is required', 401);
   }
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!key) throw new VisitorIdentityError('identity_configuration_error', 'User validation is unavailable', 503);
-  const authClient = createClient(FIRST_PARTY_AUTH_URL, key, {
+  const origin = firstPartyAuthOrigin();
+  if (!key || !origin) throw new VisitorIdentityError('identity_configuration_error', 'User validation is unavailable', 503);
+  const authClient = createClient(origin, key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: (input, init) => fetch(input, { ...init, redirect: 'error', cache: 'no-store' }) },
   });
   const { data, error } = await authClient.auth.getUser(authorization.slice(7));
   if (error || !data.user || data.user.is_anonymous || data.user.role !== 'authenticated') {

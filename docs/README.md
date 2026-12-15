@@ -16,6 +16,8 @@ Documents are ordered below by relevance and freshness. A dated checkpoint recor
 
 ## Current architecture
 
+- [First-party Supabase endpoint portability](SUPABASE_ENDPOINT_PORTABILITY.md) — stable API/Auth origin, independent hosted connector proof, separate Apps PostgREST modes and release gates.
+
 - [Plan controls in Robots Ask](ROBOTS_PLAN_CONTROLS.md) — native start/resume, pause and cancel tools, opt-in standalone plan scheduling, execution ownership and rollout.
 
 - [Gear independent channel turns](GEAR_INDEPENDENT_TURNS.md) — per-message ownership, shared context, continuation delivery, offline checks and deployment boundaries.

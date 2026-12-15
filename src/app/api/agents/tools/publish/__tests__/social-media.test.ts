@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { randomBytes } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
 import { prepareSocialMedia, type SocialMediaInput } from '../social-media';
 
 const siteId = '00000000-0000-4000-8000-000000000001';
@@ -84,6 +86,18 @@ describe('prepareSocialMedia', () => {
     expect((await prepareSocialMedia(client, siteId, { media_urls: [projectImage] })).media).toHaveLength(1);
   });
 
+  it('accepts the public Storage URL produced by the SDK for a mixed-case hosted origin', async () => {
+    const origin = 'HTTPS://Current-Project.SUPABASE.CO/';
+    process.env.SUPABASE_URL = origin;
+    const sdk = createClient(origin, randomBytes(32).toString('hex'), {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const { publicUrl } = sdk.storage.from('generative_images').getPublicUrl(`${siteId}/launch.png`).data;
+    expect(new URL(publicUrl).hostname).toBe('current-project.supabase.co');
+    expect((await prepareSocialMedia(client, siteId, { media_urls: [publicUrl] })).media)
+      .toEqual([{ url: publicUrl, filename: 'launch.png' }]);
+  });
+
   it('accepts documented Outstand organization paths and normalized video rendition paths', async () => {
     const rendition = 'https://media.outstand.so/renditions/org-example/568/master.mp4';
     expect((await prepareSocialMedia(client, siteId, { media_urls: [providerImage, rendition] })).media).toEqual([
@@ -148,6 +162,8 @@ describe('prepareSocialMedia', () => {
     'https://current-project.supabase.co.evil.example',
     'https://user:password@current-project.supabase.co',
     'https://current-project.supabase.co:8443',
+    'https://current-project.supabase.co:443', 'https://current-project.supabase.co/.',
+    'https://current-project.supabase.co?', 'https://current-project.supabase.co#',
     'http://current-project.supabase.co', 'not a URL',
   ])('does not trust unsafe Supabase configuration %s', async (origin) => {
     process.env.SUPABASE_URL = origin;
