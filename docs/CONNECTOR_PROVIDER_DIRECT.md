@@ -102,7 +102,7 @@ It does not enter provider arguments or the dispatch digest. A successful save a
 `record_status: "unconfirmed"` and any available data only after fresh release
 authorization. Never repeat the provider action to get a link afterward.
 
-Apply `20261123172000_connector_optional_result_records.sql` before deploying the
+   Apply `20261123172000_connector_optional_result_records.sql` before deploying the
 matching Ask API/workers. It installs the no-report release check: the original
 claim and authenticated parent visibility are still checked, without a report write,
 retention cleanup, or per-owner report lock. Existing private links are unchanged.

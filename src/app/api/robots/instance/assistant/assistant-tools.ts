@@ -1,3 +1,8 @@
+// Private screen turns build this disjoint actor-bound catalog before routeTools.
+export async function getScreenAssistantTools(session:import('@/lib/canvas/assistant/session').ScreenSession) {
+  const { getScreenAssistantTools: build } = await import('@/lib/canvas/assistant/registry');
+  return build(session);
+}
 import { normalizePhoneForStorage } from '@/lib/utils/phone-normalizer';
 import { assistantConnectorContext, type ConnectorContextResolver } from '@/lib/connectors/host-context';
 import { readToolExecutionContext, type ToolExecutionContext } from '@/lib/services/tool-execution-context';
@@ -20,6 +25,7 @@ import { memoriesTool } from '@/app/api/agents/tools/memories/assistantProtocol'
 import { tasksTool } from '@/app/api/agents/tools/tasks/assistantProtocol';
 import { requirementsTool } from '@/app/api/agents/tools/requirements/assistantProtocol';
 import type { RequirementCommandSource } from '@/lib/services/requirement-command';
+import { offerOrphanPlanEnrollment } from './orphan-plan-readiness';
 import { assertStandaloneCommandPlan } from './command-plan-guard';
 import type { AssistantContext } from './types';
 import { leadsTool } from '@/app/api/agents/tools/leads/assistantProtocol';
@@ -62,6 +68,7 @@ import { assetsTool } from '@/app/api/agents/tools/assets/assistantProtocol';
 import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistantProtocol';
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
 import { recordTool } from '@/app/api/agents/tools/record/assistantProtocol';
+import { guardToolScreen } from '@/app/api/agents/tools/router/screen-access';
 import { workflowsTool } from '@/app/api/agents/tools/workflows/assistantProtocol';
 import { copywritingTool } from '@/app/api/agents/tools/copywriting/assistantProtocol';
 import { sendWhatsAppTool } from '@/app/api/agents/tools/sendWhatsApp/assistantProtocol';
@@ -100,13 +107,17 @@ import { composioActionTool } from '@/app/api/agents/tools/composio/assistantPro
 import { readDocumentTool } from '@/app/api/agents/tools/read_document/assistantProtocol';
 import type { UiMediaOutputType } from './ui-media-contract';
 import { deliverFileTool } from './deliver-file-tool';
+import { createTechnicalSupportTool, TECHNICAL_SUPPORT_TOOL_NAME, type TechnicalSupportAdmission } from './technical-support-tool';
 
-// Host-owned names may not be introduced by a custom tool, including schema-only catalogs.
+// These names are host-owned even in raw/schema-only catalogs and on hosts without plan controls.
 const isPlanControlName = (name: unknown) => name === 'start_plan' || name === 'pause_plan' || name === 'cancel_plan';
 
 /**
  * Helper to get all assistant tools including custom ones
  */
+type BeforeEffect = (name: 'webSearch' | 'record', operation: unknown) => Promise<void>;
+type HostDecorator = ((tools: RoutedTool[]) => RoutedTool[]) & { beforeEffect?: BeforeEffect };
+
 export const getAssistantToolDefinitions = (
   siteId: string,
   userId: string | undefined,
@@ -121,6 +132,7 @@ export const getAssistantToolDefinitions = (
   commandSource?: RequirementCommandSource,
   connectorContext?: ConnectorContextResolver,
   definitionOnly = false,
+  beforeEffect?: BeforeEffect,
 ) => {
   const allowedMediaTool = uiMediaOutputType === 'image'
     ? 'generate_image'
@@ -130,7 +142,8 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => !isPlanControlName(tool?.name) && !(definitionOnly && tool?.name === 'instance_plan') &&
+  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
+    !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
     generateImageTool(siteId, instanceId),
@@ -152,7 +165,7 @@ export const getAssistantToolDefinitions = (
     ...mediaTools,
     instanceTool(siteId, instanceId, userId),
     updateSiteSettingsTool(siteId),
-    webSearchTool(siteId),
+    beforeEffect ? webSearchTool(siteId, op => beforeEffect('webSearch', op)) : webSearchTool(siteId),
     memoriesTool(siteId, userId ?? '', instanceId),
     tasksTool(siteId, userId),
     requirementsTool(siteId, userId, instanceId, commandSource),
@@ -193,7 +206,9 @@ export const getAssistantToolDefinitions = (
     categoriesTool(siteId, userId),
     instancePlanTool(siteId, instanceId, userId, requirementId, definitionOnly),
     recordCategoryTool(siteId),
-    recordTool(siteId),
+    // Raw definitions are exported too. Keep the service-backed handler guarded
+    // even if a consumer invokes it without the instance's discovery router.
+    guardToolScreen(beforeEffect ? recordTool(siteId, userId, op => beforeEffect('record', op)) : recordTool(siteId, userId), { siteId, userId }),
     workflowsTool(siteId, userId),
     copywritingTool(siteId, userId),
     sendWhatsAppTool(siteId),
@@ -296,19 +311,21 @@ export const getAssistantTools = (
   approvedImport?: { url: string; sha256: string; userId: string },
   executionContext?: ToolExecutionContext,
   commandSource?: RequirementCommandSource,
-  decorateHostTools?: (tools: RoutedTool[]) => RoutedTool[],
+  decorateHostTools?: HostDecorator,
   connectorContext?: ConnectorContextResolver,
 ) => {
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, customTools,
-    agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext);
+    agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext, false, decorateHostTools?.beforeEffect);
   return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools);
 };
 
-// A decorator cannot introduce a privileged name into the closure captured by routeTools.
+// Apply decorators before routeTools captures the catalog. A generic decorator
+// cannot introduce a privileged name; controls enter only via the private native branch.
 function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
-  decorate?: (tools: RoutedTool[]) => RoutedTool[], planControls: RoutedTool[] = []) {
+  decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: RoutedTool[] = []) {
   const decorated = decorate ? decorate(definitions) : definitions;
-  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name)), ...planControls], scope));
+  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name) &&
+    tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME), ...nativeTools], scope));
 }
 
 /**
@@ -327,7 +344,7 @@ export async function getInstanceAssistantTools(
   approvedImport?: { url: string; sha256: string; userId: string },
   executionContext?: ToolExecutionContext,
   commandSource?: RequirementCommandSource,
-  decorateHostTools?: (tools: RoutedTool[]) => RoutedTool[],
+  decorateHostTools?: HostDecorator,
   connectorHost: 'assistant' | 'workflow' = 'workflow',
   connectorAgentId?: string,
   connectorIdHint?: string,
@@ -337,6 +354,7 @@ export async function getInstanceAssistantTools(
   beforePrivateRead?: () => Promise<void>,
   freshHrUserSession?: true,
   directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void } },
+  technicalSupport?: TechnicalSupportAdmission,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -360,7 +378,7 @@ export async function getInstanceAssistantTools(
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
     agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext,
-    directAsk !== undefined);
+    directAsk !== undefined, decorateHostTools?.beforeEffect);
   const planControl = directAsk?.planControl;
   const bound = planControl && connectorHost === 'assistant' && !decorateHostTools && connectorIdHint === undefined &&
     agentType === undefined && userPhone === undefined && requirementId === undefined && uiMediaOutputType === undefined &&
@@ -369,7 +387,17 @@ export async function getInstanceAssistantTools(
   const controls = native && planControl ? native.planControlTools(planControl.context, commandSource, planControl.onStartRequested) : [];
   if (controls.length) {
     const plan = definitions.find(tool => tool?.name === 'instance_plan');
-    if (plan) plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
+    if (plan && commandSource) {
+      plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
+      offerOrphanPlanEnrollment(plan, { ...commandSource });
+    }
   }
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, controls);
+  const supportScope = technicalSupport?.scope;
+  const support = technicalSupport && supportScope && !uiMediaOutputType && connectorIdHint === undefined &&
+    commandSource && supportScope.siteId === siteId && supportScope.instanceId === instanceId && supportScope.userId === userId &&
+    commandSource.siteId === siteId && commandSource.instanceId === instanceId && commandSource.userId === userId &&
+    supportScope.userMessageLogId === commandSource.actionId && (technicalSupport.host === 'gear'
+      ? agentType === 'gear' && connectorHost === 'workflow' : agentType === undefined && connectorHost === 'assistant')
+    ? [createTechnicalSupportTool(technicalSupport)] : [];
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support]);
 }

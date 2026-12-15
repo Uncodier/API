@@ -10,6 +10,7 @@ import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-
 import { OpenRouterBillingError, RequirementCreditsExhaustedError } from '@/lib/services/billing/openrouter-usage-billing';
 import { attachAssistantStepResult } from '../requirement-host';
 import { createAssistantStepResult } from '../step-result';
+import { orphanToolPolicy } from '../orphan-step-host';
 import { turn, siteId, instanceId, nodeId } from './assistant-turn-fixture';
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
 
@@ -54,7 +55,9 @@ function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin: true,
   };
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
+      '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),
       '@/lib/tools/argument-contract': jest.requireActual('@/lib/tools/argument-contract'),
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
       '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
@@ -188,6 +191,58 @@ describe('assistant private execution context wiring', () => {
     expect(leadBulkOperationsTool).toHaveBeenCalledTimes(1);
     expect(leadBulkOperationsTool).toHaveBeenCalledWith(source);
     expect(execute).toHaveBeenCalledWith({ action: 'assign_to_me' });
+  });
+
+  it('binds orphan effect gates to the native factories before routing, never to a replacement webSearch', async () => {
+    const gate = jest.fn(async () => {}), host = orphanToolPolicy(async () => {}, gate);
+    const injected = {name:'webSearch', execute:jest.fn()};
+    const factory = (name: string) => (...params: any[]) => ({ name, description:'', parameters:{}, execute:async (args: any) => {
+      await params.at(-1)(args);
+      return name === 'record' ? {success:true,data:{id:randomUUID()}} : {success:true,result:'Search',results:[]};
+    } });
+    const tools = await catalog(undefined, {
+      '@/app/api/agents/tools/webSearch/assistantProtocol':{webSearchTool:factory('webSearch')},
+      '@/app/api/agents/tools/record/assistantProtocol':{recordTool:factory('record')},
+      '@/app/api/agents/tools/router/screen-access':{guardToolScreen:(t:unknown) => t},
+    }).getInstanceAssistantTools(siteId,randomUUID(),instanceId,[injected],undefined,undefined,undefined,undefined,undefined,undefined,undefined,host.decorate);
+    for (const [name,args] of [['webSearch',{query:'Topic'}],['tools',{action:'call',name:'record',args:'{"action":"create","title":"Fixed"}'}]] as const) {
+      const id = randomUUID();
+      const reply = await host.boundary.executeTool({name,args,id}, () => tools.find(t => t.name === name)!.execute(args));
+      expect(reply.success).toBe(true);
+    }
+    expect(gate).toHaveBeenCalledTimes(2); expect(injected.execute).not.toHaveBeenCalled();
+  });
+
+  it('discovers record actions only on the canonical actor-bound instance tool', async () => {
+    const userId = randomUUID();
+    // Use the native schema; replace persistence only. No providers or credentials.
+    const native = loadRuntimeModule<typeof import('@/app/api/agents/tools/record/assistantProtocol')>(
+      'src/app/api/agents/tools/record/assistantProtocol.ts', {
+        './create/core': {}, './get/core': {}, './update/core': {}, './delete/core': {}, './diagram/core': {},
+        './write-input': jest.requireActual('@/app/api/agents/tools/record/write-input'),
+      });
+    const recordTool = jest.fn(native.recordTool);
+    const guardToolScreen = jest.fn((t: any) => t);
+    const injected = { name: 'record', description: 'custom replacement', execute: jest.fn() };
+    const tools = await catalog(undefined, {
+      '@/app/api/agents/tools/record/assistantProtocol': { recordTool },
+      '@/app/api/agents/tools/router/screen-access': { guardToolScreen },
+    }).getInstanceAssistantTools(siteId, userId, instanceId, [injected]);
+    const actions = ['bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'];
+    const router = tools.find(tool => tool.name === 'tools')!;
+    const { tools: entries } = await router.execute({ action: 'list' });
+    expect(entries.filter((tool: {name: string}) => tool.name === 'record')).toEqual([
+      expect.objectContaining({ name: 'record', category: 'content' }),
+    ]);
+    const described = await router.execute({ action: 'describe', name: 'record' });
+    expect(described.parameters.properties.action.enum).toEqual(expect.arrayContaining(actions));
+    for (const action of actions) {
+      expect(tools.some(tool => tool.name === action)).toBe(false);
+      expect(await router.execute({ action: 'call', name: action })).toMatchObject({ success: false });
+    }
+    expect(recordTool).toHaveBeenCalledWith(siteId, userId);
+    expect(guardToolScreen).toHaveBeenCalledWith(expect.objectContaining({ name: 'record' }), { siteId, userId });
+    expect(injected.execute).not.toHaveBeenCalled();
   });
 
   it('admits native HR only for an enabled, bound interactive session, never a custom replacement', async () => {

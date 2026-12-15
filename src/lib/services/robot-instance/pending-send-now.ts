@@ -26,11 +26,11 @@ function quiescentRevision(details: Record<string, unknown>) {
   let snapshot: AssistantRecoverySnapshot;
   try { snapshot = parseRecoverySnapshot(details.assistant_recovery); } catch { throw busy(); }
   const host = snapshot.execution;
-  // parseRecoverySnapshot rejects unknown checkpoint/host keys, including newer recovery markers.
-  if (snapshot.inFlight || snapshot.inFlightKind || snapshot.respawnCount !== 0 || snapshot.lease_token ||
-      snapshot.conversationOnly || snapshot.continuation || snapshot.retryNotBefore || snapshot.interruptionContext ||
+  if (snapshot.inFlight || snapshot.inFlightKind || snapshot.respawnCount !== 0 || snapshot.lease_token || snapshot.stepRetry ||
+      snapshot.settledRecovery || snapshot.settledTurnPending || snapshot.conversationOnly || snapshot.continuation ||
+      snapshot.waitingPlanId || snapshot.retryNotBefore || snapshot.restrictedTurnEvidence || snapshot.uncertainToolEffect || snapshot.interruptionContext ||
       snapshot.toolObservations?.some(o => o.outcome !== 'returned') || host.executionMode !== 'direct' ||
-      !['background','interactive'].includes(host.callerSource ?? '') || host.agentType || host.instanceNodeId ||
+      !['background','interactive'].includes(host.callerSource ?? '') || host.agentType || host.instanceNodeId || host.resumePlanId ||
       host.connectorIdHint || host.userPhone || host.approvedImport || host.toolOverrides || host.customTools.length ||
       host.useSdkTools || (host.expectedResultsAmount ?? 1) !== 1) throw busy();
   return snapshot.revision;

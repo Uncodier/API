@@ -51,7 +51,6 @@ describe('insertUserActionLog', () => {
     expect(db.insert).toHaveBeenCalledTimes(1); expect(db.update).not.toHaveBeenCalled();
   });
 
-
   it('inserts a user_action log and throws when the insert fails', async () => {
     const lookup = createChain({ data: [], error: null });
     const insertChain = createChain({ data: null, error: { message: 'db down' } });
@@ -257,6 +256,19 @@ describe('setUserMessageStatus', () => {
     await markRemoteInstanceError(params);
     expect(saved.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
     expect(lookup.update).not.toHaveBeenCalled();
+  });
+
+  it('saves the waiting plan inside the protected checkpoint in the same fenced completion', async () => {
+    const plan = randomUUID(), revision = randomUUID();
+    const recovery = { respawnCount: 0, revision, inFlightKind: 'plan', execution: { executionMode: 'harness' } };
+    const lookup = createChain({ data: { details: { status: 'running', assistant_recovery: recovery } } });
+    const update = createChain({data: {id:'log'}});
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(lookup).mockReturnValueOnce(update);
+    expect(await setUserMessageStatus('log','completed',0,plan)).toBe(true);
+    const details = update.update.mock.calls[0][0].details;
+    expect(details).toMatchObject({status:'completed', assistant_recovery:{...recovery, revision:expect.any(String), waitingPlanId:plan}});
+    expect(details.assistant_recovery.revision).not.toBe(revision);
+    expect(update.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
   });
 
   it('preserves request correlation when completing a persisted user turn', async () => {

@@ -16,8 +16,9 @@ export async function getRecordsCore(params: any) {
 
   let query = supabaseAdmin
     .from('records')
-    .select('*, category:record_categories(*)')
-    .eq('site_id', validated.site_id);
+    .select('*, category:record_categories!records_category_site_fkey(*)')
+    .eq('site_id', validated.site_id)
+    .is('deleted_at', null);
 
   if (validated.record_id) {
     query = query.eq('id', validated.record_id);

@@ -184,6 +184,48 @@ it('hides denied tools in list, keyword search and describe without exposing sch
   expect(transactions.execute).not.toHaveBeenCalled();
 });
 
+it('narrows native discovery by relevance only after permission filtering', async () => {
+  const sales = tool('sales');
+  const transactions = tool('transactions');
+  const router = toolsRouterTool([sales, transactions, tool('generate_audio')], scope);
+  blocked = ['transactions'];
+  expect(await router.execute({ action: 'list' })).toMatchObject({ count: 2 });
+  // Campaigns is relevant to both sales and transactions, but only sales is permitted.
+  for (const action of ['list', 'search'] as const) {
+    const result = await router.execute({ action, screen: 'campaigns', query: 'sales transactions' });
+    expect(result).toMatchObject({ count: 1, tools: [{ name: 'sales', relevantScreens: expect.arrayContaining(['campaigns']) }] });
+    expect(JSON.stringify(result.tools)).not.toContain('Private transactions schema');
+    expect(await router.execute({ action, screen: 'not-a-navigation-key', query: 'sales' })).toMatchObject({ tools: [] });
+  }
+  expect(await router.execute({ action: 'describe', name: 'sales' })).toMatchObject({ relevantScreens: expect.arrayContaining(['campaigns']) });
+  expect(await router.execute({ action: 'describe', name: 'transactions', screen: 'campaigns' })).not.toHaveProperty('relevantScreens');
+  expect(sales.execute).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'call', name: 'transactions', screen: 'campaigns' })).toMatchObject({ status: 403 });
+  expect(transactions.execute).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'call', name: 'sales', screen: 'not-a-navigation-key' })).toMatchObject({ success: true });
+});
+
+it('keeps private host discovery independent of the optional ordinary screen filter', async () => {
+  const canvas = tool('read_canvas');
+  const allowed = new Set([canvas.name]);
+  const router = toolsRouterTool([canvas, tool('sales')], { ...scope, screenHost: {
+    screen: 'canvases', authorize: async () => allowed,
+  } });
+  expect(router.parameters.properties).not.toHaveProperty('screen');
+  for (const action of ['list', 'search'] as const) {
+    const result = await router.execute({ action, query: 'canvas', screen: 'campaigns' });
+    expect(result).toMatchObject({ count: 1, tools: [{ name: 'read_canvas' }] });
+    expect(result.tools[0]).not.toHaveProperty('relevantScreens');
+    expect(result.tools[0]).not.toHaveProperty('parameters');
+    expect(result.hint).toContain('action="describe"');
+  }
+  expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'describe', name: canvas.name })).toMatchObject({ parameters: canvas.parameters });
+  allowed.clear();
+  expect(await router.execute({ action: 'call', name: canvas.name, args: {} })).toMatchObject({ code: 'TOOL_SCREEN_ACCESS_DENIED' });
+  expect(canvas.execute).not.toHaveBeenCalled();
+});
+
 it('filters semantic search too', async () => {
   blocked = ['transactions'];
   (EmbeddingsService.generateEmbeddings as jest.Mock).mockResolvedValue({ embeddings: [[1, 0], [1, 0]] });
@@ -205,6 +247,35 @@ it('denies execution before parsing or side effects, ignores spoofed model ident
     .toMatchObject({ status: 403 });
   expect(transactions.execute).toHaveBeenCalledTimes(1);
   expect(supabaseAdmin.rpc).toHaveBeenCalledWith('site_user_has_effective_access', { p_site_id: scope.siteId, p_user_id: scope.userId });
+});
+
+it('keeps all record actions behind actual row-unrestricted ownership, not screen visibility or role labels', async () => {
+  const record = tool('record');
+  const actions = ['bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'];
+  const aliases = actions.map(tool);
+  const router = routeTools([record, ...aliases], scope).find(t => t.name === 'tools')!;
+  const call = (action: string, extra = {}) => router.execute({ action: 'call', name: 'record', args: { action, ...extra } });
+  for (const memberRole of ['collaborator', 'admin', 'owner']) {
+    role = memberRole;
+    expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [] });
+    expect(await router.execute({ action: 'search', query: 'record' })).toMatchObject({ tools: [] });
+    expect(await router.execute({ action: 'describe', name: 'record' })).toMatchObject({ status: 403 });
+    for (const action of [...actions, 'list', 'create', 'update', 'delete']) {
+      expect(await call(action, { isSiteOwner: true })).toMatchObject({ status: 403, executed: false });
+    }
+  }
+  expect(record.execute).not.toHaveBeenCalled();
+  ownership = true;
+  expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [{ name: 'record' }] });
+  for (const action of actions) {
+    expect(await call(action)).toMatchObject({ success: true });
+    expect(await router.execute({ action: 'call', name: action })).toMatchObject({ status: 403 });
+  }
+  for (const alias of aliases) expect(alias.execute).not.toHaveBeenCalled();
+  expect(await call('bulk_delete', { user_id: otherUser })).toMatchObject({ status: 403 });
+  ownership = false;
+  expect(await call('list_nodes')).toMatchObject({ status: 403 });
+  expect(record.execute).toHaveBeenCalledTimes(actions.length);
 });
 
 it.each(['owner', 'admin', 'ownership'])('honors %s exemption only with current effective site access', async kind => {

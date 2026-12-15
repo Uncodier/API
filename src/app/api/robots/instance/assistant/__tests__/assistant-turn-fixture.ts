@@ -1,3 +1,5 @@
+import * as admission from '@/lib/services/robot-instance/assistant-inference-admission';
+import * as orphanHost from '../orphan-step-host';
 import { createHash, randomUUID } from 'node:crypto';
 import { withCustomerOperation } from '@/lib/services/ai/customer-routing';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
@@ -27,6 +29,7 @@ export function turn(creditExhausted = false, failure?: Error) {
     publishOwnerConnectorAnswer:jest.fn(async (_scope:unknown,_claims:string[],_text:string) => 'Open your owner answer')};
   const run = loadRuntimeModule<typeof import('../assistant-turn-core')>(
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
+      './orphan-step-host': orphanHost, '@/lib/services/robot-instance/assistant-inference-admission': admission,
     'node:crypto': { createHash },
     '@/lib/services/ai/customer-routing': { withCustomerOperation },
       './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult },
@@ -37,6 +40,7 @@ export function turn(creditExhausted = false, failure?: Error) {
       '@/lib/cloud-files/tools': { createCloudFileTools: jest.fn(() => []) },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
       './utils': { getInstanceAssistantTools: getTools },
+      './technical-support-tool': { TECHNICAL_SUPPORT_TOOL_NAME: 'request_technical_support', TECHNICAL_SUPPORT_INSTRUCTION: 'File only when authorized.' },
       './publish-node-binding': { resolvePublishNodeBinding: async () => null },
       '@/lib/messaging/publish-destinations': {},
       './conversation-recovery-tools': { CONVERSATION_RECOVERY_INSTRUCTION: '', getConversationRecoveryTools: () => [] },

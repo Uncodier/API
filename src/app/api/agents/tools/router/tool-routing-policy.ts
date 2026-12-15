@@ -63,6 +63,7 @@ export const DEFAULT_ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
   'harness_reference',
   'harness_source',
   'harness_decide',
+  'request_technical_support',
   
   // direct ui feedback surface
   'show_artifact',
@@ -82,3 +83,8 @@ export function isAlwaysOnToolName(name: string): boolean {
   return false;
 }
 
+
+/** Reserved even on hosts without screen support (including custom tool injection). */
+export const screenToolNames:ReadonlySet<string> = new Set([
+  'read_screen_context','list_canvases','read_canvas','write_on_canvas','read_canvas_media_references',
+]);

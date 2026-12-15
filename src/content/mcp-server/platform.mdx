@@ -33,7 +33,7 @@ POST /api/agents/tools/requirements/update
 
 Actions: `create` · `read` · `update`. `site_id` required for create/read.
 
-Call `update` if the instance is still named “Assistant Session” / “New Instance”, or the objective changed.
+Use `update` with `name` when the user asks to rename the instance. Do not call it just because the current name is generic or the topic has changed.
 
 ```
 POST /api/agents/tools/instance

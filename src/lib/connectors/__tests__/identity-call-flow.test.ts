@@ -62,14 +62,16 @@ beforeEach(() => {
     '@/lib/services/tool-execution-context': { buildToolExecutionContext },
     '@/lib/services/robot-instance/assistant-respawn-policy': { SILENT_CONTINUE_PROMPT: 'silent' },
     './conversation-recovery-tools': {},
+    './technical-support-tool': { TECHNICAL_SUPPORT_TOOL_NAME: 'request_technical_support' },
     './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult: () => undefined,
       filterRequirementEnvironmentTools: (_e: any, tools: any) => tools },
     './cloud-context': { resolveAssistantFileEnvironment: async () => ({ environment: 'cloud' }) },
     '@/lib/cloud-files/tools': { createCloudFileTools: () => [] },
   });
   run = load<any>(base + 'workflow.ts', {
-    workflow: {}, './assistant-turn': core, './execution-mode': {},
-    '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE: 'failed' },
+    workflow: {}, './interactive-assistant-turn': { processInteractiveAssistantTurn: core.processAssistantTurn },
+    './interrupted-pause-step': {}, './interrupted-pause-policy': {},
+    './private-ask-instruction': jest.requireActual('@/app/api/robots/instance/assistant/private-ask-instruction'),
     './steps': { bindDirectPromptAgentStep, prepareAssistantContext: async (_i: any, message: any, _s: any, userId: any) => ({
       executionOptions: { site_id: site, instance_id: instance, user_id: userId }, instance: {},
       connectorAgentId: agent, systemPrompt: 'Actual selected prompt', initialMessage: message, customTools: [], expectedResultsAmount: 1,
@@ -99,7 +101,7 @@ async function route(body: Record<string, unknown>) {
     '@/lib/services/robot-instance/ask-record-links': { linkedAskRecordIds },
     './ask-submission': { claimAskSubmission: async () => ({ id: action, replay: false }), firstAskInstanceId: () => instance },
     './response-stream': { assistantResponseStream: (v: any) => NextResponse.json(v.result) },
-    './publish-tool-overrides': {},
+    './publish-tool-overrides': {}, './confirm-record-trash': { parseRecordTrashConfirmation: () => null },
     './plan-control-admission': jest.requireActual('@/app/api/robots/instance/assistant/plan-control-admission'),
     './skill-selection': { assistantSkillSelectionSchema: z.object({}), approvedCommunityImport: () => null, resolveAssistantSkillSelection: async () => ({ skill_mode: 'auto', skills: [] }) },
     '@/lib/security/site-access': {}, '@/lib/services/site-skill-access': {},

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { RetryableError } from '@workflow/errors';
 import { execution, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 
 let db: ReturnType<typeof recoveryDatabase>;
@@ -9,6 +10,10 @@ const planExecute = jest.fn<(...args: any[]) => Promise<any>>();
 const getPlan = jest.fn<(...args: any[]) => Promise<any>>();
 const complete = jest.fn<(...args: any[]) => Promise<void>>();
 const getTools = jest.fn<(...args: any[]) => Promise<any>>();
+jest.unstable_mockModule('workflow', () => ({
+  getStepMetadata: () => ({ attempt: 1, stepId: 'step_status' }), RetryableError,
+  sleep: async () => { throw new Error('Unexpected timer'); },
+}));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: (table: string) => db.from(table) } }));
 jest.unstable_mockModule('@/lib/services/workflow-robot/procurement-access', () => ({
   canReadProcurementWorkflowInstanceAsActor: async () => true,
@@ -21,7 +26,7 @@ jest.unstable_mockModule('../steps', () => ({ bindDirectPromptAgentStep: async (
   executionOptions: { instance_id: scope.instanceId, site_id: scope.siteId, user_id: scope.userId, use_sdk_tools: false, provider: 'openrouter' },
 }) }));
 jest.unstable_mockModule('../plan-steps', () => ({ getActiveInstancePlan: getPlan,
-  getContinuedPlanStep: async () => { throw new Error('A recovery cannot start a standalone plan'); },
+  getContinuedPlanStep: () => { throw new Error('A recovered conversation cannot request plan execution'); },
   getAssistantPlanOwnershipStep: jest.fn(),
   executePlanStep: planExecute, acquirePlanExecutionLockStep: jest.fn(), releasePlanExecutionLockStep: jest.fn() }));
 jest.unstable_mockModule('../persist-and-fail-steps', () => ({

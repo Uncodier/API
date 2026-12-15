@@ -2,6 +2,8 @@
  * Prompt fragments only (no sandbox / assistant imports) — safe for workflow bundles.
  */
 
+import { TOOL_SCHEMA_GUIDANCE } from '@/lib/tools/schema-guidance';
+
 export const MAX_PUSH_RECOVERY_TURNS = 2;
 
 export const ORCHESTRATOR_STEP_ORIGIN_RULE =
@@ -22,7 +24,7 @@ export const ORCHESTRATOR_SKILL_LOOKUP_HINT =
 export const TOOL_LOOKUP_HINT = [
   'TOOLS (beyond sandbox_*, instance_plan, requirement_status, requirements, skill_lookup):',
   '- Use `tools({ action: "list" })` to see every routed tool grouped by category (media, messaging, crm, social, content, infra, research).',
-  '- Use `tools({ action: "describe", name: "<tool>" })` to get the exact parameters schema + expected_use for a specific tool before calling it.',
+  `- ${TOOL_SCHEMA_GUIDANCE}`,
   '- Use `tools({ action: "call", name: "<tool>", args: "{ ... }" })` to execute it (args must be a JSON string). If args are invalid the error includes the parameters schema so you can auto-correct and retry.',
   '- Examples: generate_image, sendEmail, leads, sales, publish, content — those live behind tools.',
   '- RESEARCH EXCEPTION: `webSearch` is a first-class tool. Call it directly (name=webSearch, query=...). Do not discover it via tools() — that wastes a turn.',

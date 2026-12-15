@@ -5,7 +5,7 @@ import { settledTurnRetry } from './assistant-turn-retry';
 import { readRequirementAssistantHost } from './requirement-host';
 
 /** No automatic replay of a step that can publish, send or mutate state. */
-export async function processAssistantTurn(...args: Parameters<typeof processTurn>) {
+export async function processAssistantTurn(...args: [Parameters<typeof processTurn>[0], Parameters<typeof processTurn>[1]]) {
   'use step';
   try {
     return await processTurn(...args);

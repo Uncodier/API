@@ -2,7 +2,7 @@
 
 import {
   initializeAssistantRecovery, loadAssistantRecovery, assertAssistantRecoveryActive,
-  markAssistantRecoveryInFlight, checkpointAssistantRecovery,
+  markAssistantRecoveryInFlight, checkpointAssistantRecovery, recoverSettledAssistantTurn,
   RecoveryError,
   type AssistantRecoveryScope, type AssistantRecoveryExecution,
 } from '@/lib/services/robot-instance/assistant-recovery';
@@ -56,8 +56,14 @@ export async function checkpointRecoveryStep(
   } catch (error) { return writeOutcome(error); }
 }
 
+export async function recoverSettledTurnStep(scope: AssistantRecoveryScope, retryNotBefore?: number, forceEvidenceOnly = false) {
+  'use step';
+  return recoverSettledAssistantTurn(scope, retryNotBefore, forceEvidenceOnly);
+}
+
 // Retrying these read-modify-write steps could consume another generation's claim.
 prepareRecoveryStep.maxRetries = 0;
 guardRecoveryStep.maxRetries = 0;
 beginRecoveryStep.maxRetries = 0;
 checkpointRecoveryStep.maxRetries = 0;
+recoverSettledTurnStep.maxRetries = 0;

@@ -22,7 +22,7 @@ export interface InstanceToolParams {
 export function instanceTool(site_id: string, instance_id?: string, user_id?: string) {
   return {
     name: 'instance',
-    description: 'Manage AI assistant instances (CRU operations: create, read, update). Use "create" to start a new instance for a specific activity. Use "read" to get details of the current instance or list instances for the site. Use "update" to automatically rename the instance based on context (if it has a generic name or the objective changed) or update other properties. IMPORTANT: You MUST call this tool with action "update" if the instance has a generic name ("Assistant Session", "New Instance", etc.) or if the conversation objective has changed significantly.',
+    description: 'Manage AI assistant instances: create an instance for an activity, read or list instances, or update an instance. Rename only when the user asks for a title change. A generic title or change of topic is not a reason to call this tool.',
     parameters: {
       type: 'object',
       properties: {

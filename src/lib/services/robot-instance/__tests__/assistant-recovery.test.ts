@@ -16,6 +16,102 @@ const receipts = [
   { role: 'assistant', content: null, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'publish', arguments: '{"text":"hello"}' } }] },
   { role: 'tool', tool_call_id: 'call-1', content: '{"success":true,"post_id":"posted-once"}' },
 ];
+
+describe('one retry of the same rejected step', () => {
+  const id = 'step-rejected';
+  async function begin(frozen = execution) {
+    await recovery.initializeAssistantRecovery(scope, frozen);
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    database.queries.length = 0;
+  }
+
+  it('does not admit crash redelivery; reconciles an exact retry permit and consumes it just once', async () => {
+    await begin({ ...execution, callerSource: 'interactive', catalogUserSession: true, connectorIdHint: randomUUID() });
+    expect(await recovery.consumeAssistantStepRetry(scope, id)).toBe('unavailable');
+    const original = database.snapshot().revision;
+    database.beforeUpdate = () => { throw new Error('request lost before commit'); };
+    expect(await recovery.permitAssistantStepRetry(scope, id, Date.now())).toBe(true);
+    expect(database.writes()[1]).toEqual(database.writes()[0]);
+    expect(database.writes()[0].filters).toEqual(expect.arrayContaining([
+      { column: 'details->assistant_recovery->>revision', value: original, operator: 'eq' },
+      { column: 'details->assistant_recovery->>respawnCount', value: '0', operator: 'eq' },
+      { column: 'details->assistant_recovery->>lease_token', value: null, operator: 'is' },
+    ]));
+    expect(await recovery.permitAssistantStepRetry(scope, id, Date.now())).toBe(false);
+    expect(await recovery.consumeAssistantStepRetry(scope, 'a-different-step')).toBe('unavailable');
+    await expect(recovery.consumeAssistantStepRetry({ ...scope, generation: 1 }, id)).rejects.toMatchObject({ code: 'conflict' });
+    database.afterUpdate = () => { throw new Error('response lost after commit'); };
+    expect(await recovery.consumeAssistantStepRetry(scope, id)).toBe('consumed');
+    expect(await recovery.consumeAssistantStepRetry(scope, id)).toBe('unavailable');
+    expect(await recovery.permitAssistantStepRetry(scope, 'step-new', Date.now())).toBe(false);
+    expect(database.snapshot()).toMatchObject({ inFlight: true, inFlightKind: 'turn', messages: receipts, respawnCount: 0 });
+    expect(database.snapshot().retryNotBefore).toBeUndefined();
+    await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
+    expect(database.snapshot().stepRetry).toBeUndefined();
+  });
+
+  it('honors provider deadlines in the executing step and maintenance without releasing in-flight ownership', async () => {
+    await begin();
+    const now = Date.now(), future = now + 2 * 3600000;
+    expect(await recovery.permitAssistantStepRetry(scope, id, future)).toBe(true);
+    expect(database.snapshot().lastActivityAt).toBe(new Date(future).toISOString()); // legacy pause RPC checks activity
+    const revision = database.snapshot().revision;
+    expect(await recovery.consumeAssistantStepRetry(scope, id)).toEqual({ waitUntil:future });
+    expect(await recovery.consumeAssistantStepRetry(scope, 'foreign-step')).toBe('unavailable');
+    expect(database.snapshot().revision).toBe(revision);
+    await expect(recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true })).rejects.toMatchObject({ code: 'in_flight' });
+    await expect(recovery.recoverSettledAssistantTurn(scope)).resolves.toEqual({ status: 'unconfirmed' });
+    const effect = jest.fn(async () => ({}));
+    await expect(recovery.runAssistantRecoveryTool(scope, 'send', {}, effect)).rejects.toMatchObject({ code: 'inactive' });
+    expect(effect).not.toHaveBeenCalled();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(future);
+    try {
+      // The first post-deadline delivery races another worker. Only a confirmed
+      // consume may run; never rebase the losing write over a consumed marker.
+      const results = await Promise.allSettled([recovery.consumeAssistantStepRetry(scope, id), recovery.consumeAssistantStepRetry(scope, id)]);
+      expect(results.filter(r => r.status === 'fulfilled' && r.value === 'consumed')).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each(['plan', 'legacy', 'unknown', 'threw', 'returned', 'multi', 'node', 'empty', 'missing observations'])('refuses a permit for %s', async kind => {
+    await begin(kind === 'node' ? seedRecoveryNodes(database) : execution);
+    const s = database.snapshot();
+    if (kind === 'plan') s.inFlightKind = 'plan';
+    if (kind === 'legacy') delete s.inFlightKind;
+    if (kind === 'multi') s.execution.expectedResultsAmount = 2;
+    if (kind === 'empty') s.messages = [];
+    if (kind === 'missing observations') delete s.toolObservations;
+    if (['unknown', 'threw', 'returned'].includes(kind)) s.toolObservations = [{ name: 'send', args: '{}', observedAt: new Date().toISOString(), outcome: kind }];
+    expect(await recovery.permitAssistantStepRetry(scope, id, Date.now())).toBe(false);
+    expect(database.writes()).toHaveLength(0);
+    expect(database.snapshot().inFlight).toBe(true);
+  });
+
+  it('refuses invalid deadlines and unconfirmed storage; no permit means no retry', async () => {
+    await begin();
+    for (const bad of [Infinity, NaN, -1, Date.now() + 2 * 86400000]) {
+      await expect(recovery.permitAssistantStepRetry(scope, id, bad)).rejects.toMatchObject({ code: 'invalid_state' });
+    }
+    database.beforeQuery = q => { database.error = q.update ? { message: 'unavailable' } : undefined; };
+    await expect(recovery.permitAssistantStepRetry(scope, id, Date.now())).rejects.toMatchObject({ code: 'storage_unavailable' });
+    expect(await recovery.consumeAssistantStepRetry(scope, id)).toBe('unavailable');
+    expect(database.snapshot().stepRetry).toBeUndefined();
+  });
+
+  it.each(['cancelled', 'lease', 'generation', 'revision', 'newer action'])('rejects a %s race at consume without running', async changed => {
+    await begin();
+    await recovery.permitAssistantStepRetry(scope, id, Date.now());
+    database.beforeUpdate = () => {
+      if (changed === 'cancelled') database.action().details.status = 'cancelled';
+      if (changed === 'lease') database.snapshot().lease_token = randomUUID();
+      if (changed === 'revision') database.snapshot().revision = randomUUID();
+      if (changed === 'generation') database.snapshot().respawnCount++;
+      if (changed === 'newer action') database.tables.instance_logs.push({ ...database.action(), id: 'new', created_at: '2099-01-01' });
+    };
+    await expect(recovery.consumeAssistantStepRetry(scope, id)).rejects.toBeInstanceOf(recovery.RecoveryError);
+    expect(database.writes()).toHaveLength(2);
+  });
+});
 async function ready() {
   await recovery.initializeAssistantRecovery(scope, execution);
   await recovery.checkpointAssistantRecovery(scope, { messages: receipts, continuation: { responseNodeIds: ['response-1'] } });
@@ -105,6 +201,280 @@ describe('exact checkpoint persistence', () => {
     database.snapshot().revision = 'invalid';
     await expect(recovery.checkpointAssistantRecovery(scope, { messages: [] })).rejects.toMatchObject({ code: 'invalid_state' });
     expect(database.writes()).toHaveLength(0);
+  });
+});
+
+describe('settled same-run turn continuation', () => {
+  const continuation = { responseNodeIds: ['response-1'] };
+  async function begin(frozen = execution, messages: unknown[] = receipts) {
+    await recovery.initializeAssistantRecovery(scope, frozen);
+    await recovery.checkpointAssistantRecovery(scope, { messages, continuation });
+    await recovery.markAssistantRecoveryInFlight(scope, messages);
+    database.queries.length = 0;
+  }
+
+  it('reconciles only the original write, returns exact prior messages, and merges only this action’s observations', async () => {
+    await begin();
+    database.snapshot().interruptionContext = 'Earlier observation: draft-7';
+    await recovery.runAssistantRecoveryTool(scope, 'content', { action: 'inspect' }, async () => ({ observed_id: 'draft-8' }));
+    database.tables.instance_logs.push({ id: 'other-tool', instance_id: scope.instanceId, site_id: scope.siteId,
+      created_at: new Date().toISOString(), log_type: 'tool_call', tool_name: 'send', tool_result: { note: 'unrelated-sibling' } });
+    database.queries.length = 0;
+    const caller = { ...scope };
+    database.beforeUpdate = () => { caller.userMessageLogId = 'different-action'; throw new Error('write not delivered'); };
+    database.afterUpdate = () => { throw new Error('commit acknowledgement lost'); };
+    const out = await recovery.recoverSettledAssistantTurn(caller);
+    expect(out).toEqual({ status: 'ready', messages: receipts, continuation, evidenceOnly: false, interruptionContext: expect.any(String) });
+    expect(database.writes()).toHaveLength(2);
+    expect(database.writes()[1]).toEqual(database.writes()[0]);
+    const snapshot = database.snapshot();
+    expect(snapshot).toMatchObject({ inFlight: false, settledRecovery: 'context', respawnCount: 0, messages: receipts, continuation });
+    expect(snapshot.toolObservations).toBeUndefined();
+    expect(snapshot.interruptionContext).toContain('draft-7');
+    expect(snapshot.interruptionContext).toContain('draft-8');
+    expect(snapshot.interruptionContext).not.toContain('unrelated-sibling');
+    expect(database.queries.some(q => q.columns?.includes('tool_result'))).toBe(false);
+    // A prepared handoff is not a completed turn for a cron takeover. The next
+    // begin can clear observations without losing the merged untrusted context.
+    await expect(recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true })).rejects.toMatchObject({ code: 'in_flight' });
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    expect(database.snapshot().interruptionContext).toBe(snapshot.interruptionContext);
+    expect(await recovery.permitAssistantStepRetry(scope, 'another-step', Date.now())).toBe(false);
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toEqual({ status: 'paused' });
+    // A later incomplete-turn respawn may still occur after a complete native
+    // checkpoint, but cannot reset the per-action recovery budget.
+    await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
+    const claim = await recovery.claimAssistantRecovery(scope);
+    expect((await recovery.loadAssistantRecovery(scope, claim.resumeToken)).settledRecovery).toBe('context');
+    const next = { ...scope, generation: 1 };
+    await recovery.markAssistantRecoveryInFlight(next, receipts);
+    expect(await recovery.recoverSettledAssistantTurn(next)).toEqual({ status: 'paused' });
+  });
+
+  it('does not release or disclose a checkpoint if reconciliation is unavailable', async () => {
+    await begin();
+    database.afterUpdate = () => { database.throwError = true; };
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toEqual({ status: 'unconfirmed' });
+    expect(database.writes()).toHaveLength(1);
+  });
+
+  it('does not re-open a paused turn or disclose it to a stale generation', async () => {
+    await begin();
+    database.action().details.status = 'paused';
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toEqual({ status: 'paused' });
+    database.action().details.recovery_pause_reason = 'checkpoint_rejected';
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toEqual({ status: 'checkpoint_rejected' });
+    expect(await recovery.recoverSettledAssistantTurn({ ...scope, generation: 1 })).toEqual({ status: 'superseded' });
+    expect(database.writes()).toHaveLength(0);
+  });
+
+  it.each(['cancelled', 'superseded', 'lease', 'revision', 'generation'])('does not expose a checkpoint across a %s race', async changed => {
+    await begin();
+    database.beforeUpdate = () => {
+      if (changed === 'cancelled') database.action().details.status = 'cancelled';
+      if (changed === 'superseded') database.tables.instance_logs.push({ ...database.action(), id: 'another', created_at: '2099-01-01' });
+      if (changed === 'lease') database.snapshot().lease_token = randomUUID();
+      if (changed === 'revision') database.snapshot().revision = randomUUID();
+      if (changed === 'generation') database.snapshot().respawnCount++;
+    };
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toEqual({ status: 'superseded' });
+    expect(database.writes()).toHaveLength(1);
+  });
+
+  it.each(['siteId', 'userId', 'userMessageLogId', 'instanceId', 'generation'] as const)('requires exact %s before reading a transcript', async key => {
+    await begin();
+    expect(await recovery.recoverSettledAssistantTurn({ ...scope, [key]: key === 'generation' ? 1 : 'foreign' })).toEqual({ status: 'superseded' });
+    expect(database.writes()).toHaveLength(0);
+  });
+
+  it.each(['not in flight', 'plan', 'unknown kind', 'missing evidence', 'empty', 'invalid'])('does not reconstruct or release a %s checkpoint', async kind => {
+    await begin();
+    const s = database.snapshot();
+    if (kind === 'not in flight') s.inFlight = false;
+    if (kind === 'plan') s.inFlightKind = 'plan';
+    if (kind === 'unknown kind') delete s.inFlightKind;
+    if (kind === 'missing evidence') delete s.toolObservations;
+    if (kind === 'empty') s.messages = [];
+    if (kind === 'invalid') s.messages = 'not an array';
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toEqual({ status: 'unconfirmed' });
+    expect(database.writes()).toHaveLength(0);
+  });
+
+  it('stores Retry-After before reporting ready; neither cron nor an early begin can skip it', async () => {
+    await begin();
+    const deadline = Date.now() + 30000;
+    expect(await recovery.recoverSettledAssistantTurn(scope, Infinity)).toEqual({ status: 'unconfirmed' });
+    expect((await recovery.recoverSettledAssistantTurn(scope, deadline)).status).toBe('ready');
+    expect(database.snapshot().retryNotBefore).toBe(new Date(deadline).toISOString());
+    await expect(recovery.markAssistantRecoveryInFlight(scope, receipts)).rejects.toMatchObject({ code: 'in_flight' });
+    await expect(recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true })).rejects.toMatchObject({ code: 'in_flight' });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(deadline);
+    try {
+      expect(await recovery.markAssistantRecoveryInFlight(scope, receipts)).toBe('saved');
+      expect(database.snapshot().retryNotBefore).toBeUndefined();
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each(['node', 'multi', 'unknown', 'threw', 'lost private context'])('restricts %s to evidence only; no plan or tool effects on continuation', async kind => {
+    await begin(kind === 'node' ? seedRecoveryNodes(database) : { ...execution, expectedResultsAmount: kind === 'multi' ? 3 : 1 });
+    if (kind === 'unknown' || kind === 'threw') database.snapshot().toolObservations = [
+      { name: 'send', args: '{}', outcome: kind, observedAt: new Date().toISOString() }];
+    const out = await recovery.recoverSettledAssistantTurn(scope, undefined, kind === 'lost private context');
+    expect(out).toMatchObject({ status: 'ready', evidenceOnly: true, messages: receipts, continuation });
+    expect(database.snapshot().settledRecovery).toBe('evidence_only');
+    await expect(recovery.markAssistantRecoveryInFlight(scope, undefined, 'plan')).rejects.toMatchObject({ code: 'inactive' });
+    await recovery.markAssistantRecoveryInFlight(scope, receipts);
+    const effect = jest.fn(async () => 'sent');
+    await expect(recovery.runAssistantRecoveryTool(scope, 'send', {}, effect)).rejects.toMatchObject({ code: 'inactive' });
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each(['catalog only', 'discovery', 'call', 'unknown private effect', 'evicted call', 'prior private batch'])(
+    'preserves original private admission and filters %s without rebuilding private replies', async kind => {
+      const privateValue = randomBytes(24).toString('hex'), account = randomUUID(), claim = randomUUID();
+      const privateExecution = { ...execution, callerSource: 'interactive' as const, catalogUserSession: true as const, connectorIdHint: account };
+      const call = { action: 'call', name: `connector:${account}:APP_LOOKUP`, args: { term: privateValue } };
+      const messages = kind === 'prior private batch' ? [...receipts,
+        { role: 'assistant', tool_calls: [{ id: 'private', function: { name: 'tools', arguments: JSON.stringify(call) } }] },
+        { role: 'tool', tool_call_id: 'private', content: JSON.stringify({ success: true, result_visibility: 'ask_owner', result_connector_id: account,
+          result_claim_id: claim, result: privateValue }) },
+        { role: 'assistant', content: `Derived: ${privateValue}` }] : receipts;
+      await begin(privateExecution, messages);
+      if (kind === 'discovery') await recovery.runAssistantRecoveryTool(scope, 'tools', { action: 'search', connector_id: account, query: privateValue }, async () => ({}));
+      if (kind === 'call' || kind === 'evicted call') await recovery.runAssistantRecoveryTool(scope, 'tools', call, async () => ({ result: privateValue }));
+      if (kind === 'evicted call') for (let i = 0; i < 8; i++) await recovery.runAssistantRecoveryTool(scope, 'inspect', { index: i }, async () => i);
+      if (kind === 'unknown private effect') await recovery.runAssistantRecoveryTool(scope, 'tools', call, async () => ({ result: privateValue }), true);
+      const out = await recovery.recoverSettledAssistantTurn(scope);
+      expect(out).toMatchObject({ status: 'ready', evidenceOnly: !['catalog only', 'discovery'].includes(kind) });
+      expect(database.snapshot().execution).toEqual(privateExecution);
+      expect(database.snapshot().messages).toEqual(kind === 'prior private batch' ? [...receipts,
+        { role: 'assistant', content: expect.stringContaining('Do not replay completed connector calls') }] : receipts);
+      for (const hidden of [privateValue, account, claim]) expect(JSON.stringify(out)).not.toContain(hidden);
+      expect(JSON.stringify(database.writes())).not.toContain(privateValue);
+      await expect(recovery.claimAssistantRecovery(scope)).rejects.toMatchObject({ code: 'in_flight' });
+      await recovery.markAssistantRecoveryInFlight(scope, database.snapshot().messages);
+      await recovery.checkpointAssistantRecovery(scope, { messages: database.snapshot().messages });
+      await expect(recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true })).rejects.toMatchObject({ code: 'in_flight' });
+    },
+  );
+});
+
+describe('unconfirmed native tool receipts', () => {
+  const intent = [{ role: 'user', content: 'Publish this draft' }];
+  const args = { action: 'call', name: 'publish', args: { draft_id: 'draft-1' } };
+  // Native router's catch resolves this envelope after dispatch. Its promise
+  // does not reject, even if publication reached the external provider.
+  const unknown = { success: false, name: 'publish', code: 'TOOL_OUTCOME_UNKNOWN', automatic_retry: false,
+    recovery: { action: 'reconcile' } };
+  async function begin() {
+    await recovery.initializeAssistantRecovery(scope, execution);
+    await recovery.markAssistantRecoveryInFlight(scope, intent);
+  }
+
+  it('retains the raw outcome even when its control fields are beyond the diagnostic byte/member limits', async () => {
+    await begin();
+    const padding = Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`field${i}`, 'x'.repeat(200)]));
+    const reply = { ...padding, ...unknown };
+    const publish = jest.fn(async () => reply);
+    expect(await recovery.runAssistantRecoveryTool(scope, 'tools', args, publish)).toBe(reply);
+    const evidence = database.snapshot().toolObservations[0];
+    expect(evidence).toMatchObject({ outcome: 'returned', reportedUnknownEffect: true });
+    expect(evidence.result).not.toContain(unknown.code);
+    expect(evidence.result).toContain('[truncated]');
+    expect(database.snapshot()).toMatchObject({ uncertainToolEffect: true, restrictedTurnEvidence: true });
+    const decision = await recovery.recoverSettledAssistantTurn(scope);
+    expect(decision).toMatchObject({ status: 'ready', evidenceOnly: true, interruptionContext: expect.stringContaining('"effect":"unconfirmed"') });
+    await recovery.markAssistantRecoveryInFlight(scope, intent);
+    await expect(recovery.runAssistantRecoveryTool(scope, 'tools', args, publish)).rejects.toMatchObject({ code: 'inactive' });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates the restriction after 8 later returns and a subsequent completed checkpoint that omits the tool reply', async () => {
+    await begin();
+    await recovery.runAssistantRecoveryTool(scope, 'tools', args, async () => unknown);
+    for (let i = 0; i < 8; i++) await recovery.runAssistantRecoveryTool(scope, 'inspect', {}, async () => ({ index: i }));
+    expect(database.snapshot().toolObservations.every((o: any) => o.name === 'inspect')).toBe(true);
+    await recovery.checkpointAssistantRecovery(scope, { messages: intent });
+    expect(database.snapshot()).toMatchObject({ uncertainToolEffect: true, restrictedTurnEvidence: true, inFlight: false });
+    expect(database.snapshot().toolObservations).toBeUndefined();
+    await recovery.markAssistantRecoveryInFlight(scope, intent);
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toMatchObject({ status: 'ready', evidenceOnly: true });
+  });
+
+  it.each([
+    JSON.stringify(unknown),
+    '{"success":false,"name":"publish","code":"TOOL_OUTCO…[truncated]',
+    '{"detail":"prefix only…[truncated]',
+    JSON.stringify({ '[truncated]': 'member or traversal limit' }),
+    '[truncated: oversized text omitted]',
+  ])('fails closed on a legacy returned or partial receipt: %s', async result => {
+    await begin();
+    database.snapshot().toolObservations = [{ name: 'tools', args: JSON.stringify(args), outcome: 'returned',
+      result, observedAt: new Date().toISOString() }];
+    // No marker existed before migration. A later checkpoint may drop *all*
+    // observations; it must persist the marker inferred from the old revision.
+    await recovery.checkpointAssistantRecovery(scope, { messages: intent });
+    expect(database.snapshot().uncertainToolEffect).toBe(true);
+    await recovery.markAssistantRecoveryInFlight(scope, intent);
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toMatchObject({ status: 'ready', evidenceOnly: true });
+  });
+
+  it.each(['complete', 'in-flight', 'already leased'])('cannot resume write-capable tools from a %s legacy checkpoint via cron/admission', async phase => {
+    await begin();
+    const snapshot = database.snapshot();
+    const stale = new Date(Date.now() - 30 * 60000).toISOString();
+    Object.assign(snapshot, { inFlight: phase === 'in-flight', inFlightSince: stale, lastActivityAt: stale });
+    if (phase === 'in-flight') {
+      snapshot.toolObservations = [{ name: 'tools', args: JSON.stringify(args), outcome: 'returned',
+        result: JSON.stringify(unknown), observedAt: stale }];
+    } else {
+      delete snapshot.toolObservations;
+      snapshot.messages = [...intent, { role: 'assistant', tool_calls: [{ id: 'pub', function: { name: 'tools', arguments: JSON.stringify(args) } }] },
+        { role: 'tool', tool_call_id: 'pub', content: JSON.stringify(unknown) }];
+    }
+    let token;
+    if (phase === 'already leased') { token = snapshot.lease_token = randomUUID(); snapshot.respawnCount = 1; }
+    else {
+      const claim = await recovery.claimAssistantRecovery(scope, { allowStaleInFlight: true, expectedRevision: snapshot.revision });
+      expect(claim.snapshot).toMatchObject({ uncertainToolEffect: true, settledRecovery: 'evidence_only' });
+      token = claim.resumeToken;
+    }
+    const loaded = await recovery.loadAssistantRecovery(scope, token);
+    expect(loaded).toMatchObject({ uncertainToolEffect: true, settledRecovery: 'evidence_only' });
+    expect(database.snapshot().settledRecovery).toBe('evidence_only');
+    const owner = { ...scope, generation: loaded.respawnCount };
+    await recovery.markAssistantRecoveryInFlight(owner, loaded.messages);
+    const publish = jest.fn(async () => unknown);
+    await expect(recovery.runAssistantRecoveryTool(owner, 'tools', args, publish)).rejects.toMatchObject({ code: 'inactive' });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('does not confuse a large successful read, discovery, preflight rejection or quoted unknown receipt with an uncertain write', async () => {
+    await begin();
+    await recovery.runAssistantRecoveryTool(scope, 'tools', { action: 'call', name: 'read_document' }, async () =>
+      ({ success: true, result: { text: 'a'.repeat(2500), historical: unknown } }));
+    await recovery.runAssistantRecoveryTool(scope, 'tools', args, async () => ({ success: false, executed: false, effectStarted: false,
+      code: 'INVALID_TOOL_ARGUMENTS', automatic_retry: false, recovery: { action: 'fix_arguments' } }));
+    const snapshot = database.snapshot();
+    // Same successful router read from before reportedUnknownEffect existed.
+    const oldRead = { ...snapshot.toolObservations[0] };
+    delete oldRead.reportedUnknownEffect;
+    expect(oldRead.result).toContain('[truncated]');
+    snapshot.toolObservations.push(oldRead);
+    snapshot.toolObservations.push({ name: 'tools', args: '{"action":"search"}', outcome: 'returned',
+      result: '{"tools":[…[truncated]', observedAt: new Date().toISOString() });
+    snapshot.messages.push({ role: 'user', content: JSON.stringify(unknown) }, { role: 'assistant', content: JSON.stringify(unknown) });
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toMatchObject({ status: 'ready', evidenceOnly: false });
+    expect(database.snapshot()).not.toHaveProperty('uncertainToolEffect');
+  });
+
+  it('recognizes an old interruption’s structured unknown receipt even when its original ring is gone', async () => {
+    await begin();
+    database.snapshot().interruptionContext = 'RECENT TOOL OBSERVATIONS (last 8 recorded; newest last):\n' + JSON.stringify({
+      name: 'tools', args: JSON.stringify(args), observedAt: new Date().toISOString(), outcome: 'returned', result: JSON.stringify(unknown),
+    });
+    expect(await recovery.recoverSettledAssistantTurn(scope)).toMatchObject({ status: 'ready', evidenceOnly: true });
+    expect(database.snapshot().uncertainToolEffect).toBe(true);
   });
 });
 

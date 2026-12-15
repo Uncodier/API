@@ -70,7 +70,7 @@ jest.unstable_mockModule('../assistant-streaming-logs', () => ({
   }),
   createThinkingStreamLogCallbacks: () => ({}),
 }));
-jest.unstable_mockModule('../vision-message-images', () => ({ hydrateMessageImages: hydrate }));
+jest.unstable_mockModule('../vision-message-images', () => ({ hydrateMessageImages: hydrate, checkpointTextEvidence: (messages: any[]) => messages }));
 jest.unstable_mockModule('../InstanceContextManager', () => ({ InstanceContextManager: class {} }));
 jest.unstable_mockModule('../instance-context-budget', () => ({ measureInstanceContext: jest.fn() }));
 
@@ -156,6 +156,21 @@ describe('node executor chunk continuation', () => {
     await expect(executeAssistantStep([prompt], null, options)).rejects.toBe(error);
     expect(act).toHaveBeenCalledTimes(1);
     expect(deductCredits).not.toHaveBeenCalled();
+  });
+
+  it('binds shortage proof to this site admission and host boundary, never a later tool/billing failure', async () => {
+    const { InsufficientCreditsError } = await import('@/lib/services/billing/credit-exhaustion-message');
+    const { consumeAdmissionDenial } = await import('../assistant-inference-admission');
+    const executionBoundary = {} as NonNullable<AssistantExecutionOptions['executionBoundary']>;
+    const denied = new InsufficientCreditsError('Denied');
+    requireAssistantInferenceCredits.mockRejectedValueOnce(denied);
+    await expect(executeAssistantStep([prompt], null, {...options, executionBoundary})).rejects.toBe(denied);
+    expect(act).not.toHaveBeenCalled();
+    expect(consumeAdmissionDenial({}, denied)).toBe(false);
+    expect(consumeAdmissionDenial(executionBoundary, denied)).toBe(true);
+    act.mockRejectedValueOnce(denied);
+    await expect(executeAssistantStep([prompt], null, {...options, executionBoundary})).rejects.toBe(denied);
+    expect(consumeAdmissionDenial(executionBoundary, denied)).toBe(false);
   });
 
   it('does not call a model if credit verification is unavailable', async () => {

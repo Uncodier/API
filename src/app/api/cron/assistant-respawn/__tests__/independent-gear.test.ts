@@ -4,7 +4,8 @@ import { projectRow } from '../test-support/project-row';
 
 const from = jest.fn();
 const spawn = jest.fn<(...args: unknown[]) => Promise<boolean>>();
-jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
+const rpc = jest.fn<(...args: unknown[]) => Promise<{data:string; error:null}>>();
+jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from, rpc } }));
 jest.unstable_mockModule('@/lib/services/robot-instance/assistant-respawn', () => ({ spawnSilentContinueWorkflow: spawn }));
 let recover: typeof import('../independent-gear').recoverIndependentGearActions;
 beforeAll(async () => { ({ recoverIndependentGearActions: recover } = await import('../independent-gear')); });
@@ -35,12 +36,13 @@ describe('independent Gear cron candidates', () => {
       { instance_id: 'shared-instance', user_message_log_id: 'newer', status: 'respawned' },
     ]);
     expect(from).toHaveBeenCalledTimes(1);
-    expect(q.select).toHaveBeenCalledWith('id,instance_id,site_id,user_id,revision:details->assistant_recovery->>revision');
+    expect(q.select).toHaveBeenCalledWith('id,instance_id,site_id,user_id,revision:details->assistant_recovery->>revision,settled:details->assistant_recovery->>settledRecovery,pending:details->assistant_recovery->settledTurnPending,in_flight:details->assistant_recovery->inFlight');
     expect(q.limit).toHaveBeenCalledWith(100);
-    expect(q.lt).toHaveBeenCalledWith('details->assistant_recovery->respawnCount', 5);
+    expect(q.or).toHaveBeenCalledWith('details->assistant_recovery->respawnCount.lt.5,details->assistant_recovery->>settledRecovery.eq.evidence_only,details->assistant_recovery->>settledTurnPending.eq.true,and(details->assistant_recovery->>settledRecovery.eq.context,details->assistant_recovery->>inFlightKind.eq.turn)');
     expect(q.lte).toHaveBeenCalledWith('details->assistant_recovery->>lastActivityAt', ago(15));
     expect(q.is).toHaveBeenCalledWith('details->assistant_recovery->>lease_token', null);
-    expect(q.gte).toHaveBeenCalledWith('created_at', ago(24 * 60));
+    expect(q.or).toHaveBeenCalledWith(`created_at.gte.${ago(24 * 60)},details->assistant_recovery->>retryNotBefore.gte.${ago(24 * 60)},details->assistant_recovery->>lastActivityAt.gte.${ago(24 * 60)}`);
+    expect(q.or).toHaveBeenCalledWith(`details->assistant_recovery->>retryNotBefore.is.null,details->assistant_recovery->>retryNotBefore.lte.${ago(15)}`);
     expect(q.order.mock.calls).toEqual([['created_at', { ascending: true }], ['id', { ascending: true }]]);
     for (const pair of [['trusted_user_action', true], ['details->>status', 'running'], ['details->gear_independent_turn', true], ['log_type', 'user_action'],
       ['details->assistant_recovery->execution->>agentType', 'gear'],
@@ -63,8 +65,9 @@ describe('independent Gear cron candidates', () => {
       .reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], row);
     const filters: Array<(row: Row) => boolean> = [];
     const q = query([]);
-    q.lt.mockImplementation((column: unknown, value: unknown) => {
-      filters.push(row => Number(read(row, String(column))) < Number(value)); return q;
+    q.or.mockImplementation((expression: unknown) => {
+      if (String(expression).includes('respawnCount.lt.5')) filters.push(row => Number(read(row, 'details->assistant_recovery->respawnCount')) < 5);
+      return q;
     });
     q.lte.mockImplementation((column: unknown, value: unknown) => {
       filters.push(row => Date.parse(String(read(row, String(column)))) <= Date.parse(String(value))); return q;
@@ -77,6 +80,20 @@ describe('independent Gear cron candidates', () => {
         .map(row => projectRow(q.select.mock.calls[0][0], row)), error: null,
     }));
     expect((await recover(now)).map(row => row.user_message_log_id)).toEqual(['eligible']);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses only the stranded handoff or spent report instead of spawning another workflow', async () => {
+    const states = [{inFlight:false,settledRecovery:'context',settledTurnPending:true},
+      {inFlight:true,settledRecovery:'evidence_only'}, {inFlight:false,settledRecovery:'context'}];
+    const actions = states.map((state,i) => {
+      const row = action(`state-${i}`); Object.assign(row.details.assistant_recovery,state); return row;
+    });
+    rpc.mockResolvedValue({data:'paused_execution_interrupted',error:null}); query(actions);
+    expect((await recover(now)).map(row => row.status)).toEqual(['paused_execution_interrupted','paused_execution_interrupted','respawned']);
+    expect(rpc.mock.calls).toEqual(actions.slice(0,2).map(row => ['pause_stalled_assistant_turn',{
+      p_instance:row.instance_id,p_site:row.site_id,p_user:row.user_id,p_action:row.id,p_revision:row.details.assistant_recovery.revision,
+    }]));
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 

@@ -3,11 +3,14 @@ import { containsRecoveryDataUrl } from './recovery-data-url';
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 import { sanitizeMigrationRepairContext } from '../apps-platform/migration-repair-policy';
 import { connectorObservation, historicalHrObservation, observedToolName } from '@/lib/connectors/connector-observation';
+import { legacyLogHasUnknownToolEffect, observationHasUnknownToolEffect } from './assistant-recovery-tool-effect';
 
 export type RecoveryToolObservation = {
   name: string;
   args: string;
   outcome: 'unknown' | 'returned' | 'threw';
+  /** Classified before privacy projection and truncation, not a business success flag. */
+  reportedUnknownEffect?: boolean;
   result?: string;
   observedAt: string;
 };
@@ -44,7 +47,7 @@ function ownValue(value: unknown, key: string): unknown {
   } catch { return UNAVAILABLE; }
 }
 
-function redactText(value: string): string {
+export function redactRecoveryDiagnosticText(value: string): string {
   // Omit oversized leaves entirely, never redact a raw prefix that could expose
   // part of a credential. All retained text is redacted BEFORE byte truncation.
   if (Buffer.byteLength(value, 'utf8') > MAX_TEXT_BYTES) return '[truncated: oversized text omitted]';
@@ -89,7 +92,7 @@ function summarize(value: unknown, maxBytes = SUMMARY_BYTES): string {
           if (parsed && typeof parsed === 'object') return visit(parsed, depth + 1);
         } catch { /* Ordinary text, or a previously truncated summary. */ }
       }
-      return bounded(redactText(input), maxBytes);
+      return bounded(redactRecoveryDiagnosticText(input), maxBytes);
     }
     if (typeof input !== 'object') return `[${typeof input} omitted]`;
     if (ancestors.has(input)) return '[circular]';
@@ -97,7 +100,7 @@ function summarize(value: unknown, maxBytes = SUMMARY_BYTES): string {
     try {
       if (ArrayBuffer.isView(input) || input instanceof ArrayBuffer) return '[binary data omitted]';
       if (input instanceof Date) return Date.prototype.toISOString.call(input);
-      if (input instanceof URL) return bounded(redactText(URL.prototype.toString.call(input)), maxBytes);
+      if (input instanceof URL) return bounded(redactRecoveryDiagnosticText(URL.prototype.toString.call(input)), maxBytes);
       if (Array.isArray(input)) {
         const length = ownValue(input, 'length');
         if (typeof length !== 'number') return UNAVAILABLE;
@@ -127,7 +130,7 @@ function summarize(value: unknown, maxBytes = SUMMARY_BYTES): string {
         if (!descriptor || CREDENTIAL_KEY.test(key) || BINARY_PAYLOAD_KEY.test(key) ||
             (isError && ['name', 'message', 'cause', 'stack'].includes(key))) continue;
         // Bound/sanitize keys too. A null-prototype output makes __proto__ data.
-        const safeKey = bounded(redactText(key), NAME_BYTES);
+        const safeKey = bounded(redactRecoveryDiagnosticText(key), NAME_BYTES);
         output[safeKey] = 'value' in descriptor ? visit(descriptor.value, depth + 1) : '[accessor omitted]';
       }
       return output;
@@ -208,12 +211,14 @@ export function buildInterruptedRecoveryContext(
     'The last operation may have succeeded even if its result is missing or it threw. Inspect current state to decide whether to repeat any operation; avoid duplicate side effects.',
     'A known "returned" outcome only means the tool returned, not business success. Missing evidence is not proof of failure.',
     'An "unknown" outcome records no confirmed return; it does not establish success or failure.',
+    'An "unconfirmed" effect means the tool returned without confirming what happened. Do not repeat it automatically.',
     'These summaries are not tool replies. Never synthesize tool replies or promise exactly-once execution.',
   ].join('\n');
   const toolLines = observations.slice(-MAX_OBSERVATIONS).map(observation => {
     // Re-sanitize persisted observations rather than trusting their provenance.
     const safe = summarizeRecoveryTool(observation);
     return renderRecord({ name: safe.name, observedAt: safe.observedAt, outcome: safe.outcome,
+      ...(safe.outcome === 'returned' && { effect: observationHasUnknownToolEffect(observation) ? 'unconfirmed' : 'not_reported' }),
       args: safe.args, ...(safe.result === undefined ? {} : { result: safe.result }) }, 2176);
   });
   const legacyLines = latestLegacyLogs(legacyLogs).map(log => {
@@ -222,7 +227,9 @@ export function buildInterruptedRecoveryContext(
       log_type: summarize(ownValue(log, 'log_type'), NAME_BYTES),
     };
     const name = ownValue(log, 'tool_name');
-    const observation = connectorObservation(name, ownValue(log, 'tool_args'), ownValue(log, 'tool_result'))
+    const args = ownValue(log, 'tool_args'), result = ownValue(log, 'tool_result');
+    if (result !== undefined) record.effect = legacyLogHasUnknownToolEffect(result, name, args) ? 'unconfirmed' : 'not_reported';
+    const observation = connectorObservation(name, args, result)
       ?? historicalHrObservation(name, ownValue(log, 'message'));
     if (observation) {
       record.tool_name = typeof name === 'string' ? observedToolName(name) : 'tools';

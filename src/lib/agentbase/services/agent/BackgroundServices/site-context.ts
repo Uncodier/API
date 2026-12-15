@@ -263,7 +263,7 @@ export function createSiteInfoSection(siteInfo: SitePromptInfo | undefined, form
     // Configured names are background, never a full/live catalog or private price data.
     siteSection += compactConfiguredOfferings(siteInfo.settings.products, siteInfo.settings.services);
 
-    siteSection += formatBrandIdentity(siteInfo.settings.branding);
+    siteSection += formatBrandIdentity(siteInfo);
     siteSection += formatSiteLocations(siteInfo.settings);
 
     if (siteInfo.settings.marketing_channels) {

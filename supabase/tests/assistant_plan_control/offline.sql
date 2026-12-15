@@ -51,6 +51,7 @@ CREATE FUNCTION procurement_workflow_instance_is_private(i uuid) RETURNS boolean
 -- Reads only local versioned files; no connector provider, Supabase config or network.
 \ir deps.sql
 \ir ../../migrations/20261212023000_assistant_plan_control.sql
+\ir ../../migrations/20261214010000_assistant_plan_completed_checkpoint.sql
 CREATE FUNCTION fixture.id(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT lpad(to_hex(n),32,'0')::uuid $$;
 CREATE FUNCTION fixture.action(n integer,d jsonb DEFAULT '{}',u integer DEFAULT 1,i integer DEFAULT 20) RETURNS void LANGUAGE sql AS $$
   INSERT INTO public.instance_logs(id,instance_id,site_id,user_id,created_at,details) VALUES(fixture.id(n),fixture.id(i),fixture.id(10),fixture.id(u),
@@ -68,7 +69,9 @@ BEGIN
 END $$;
 CREATE FUNCTION fixture.done(n integer) RETURNS void LANGUAGE sql AS $$
   UPDATE public.instance_logs SET details=jsonb_set(details,'{status}','"completed"') WHERE id=fixture.id(n) $$;
-CREATE FUNCTION fixture.steps() RETURNS jsonb LANGUAGE sql AS $$ SELECT '[{"id":"done","status":"completed","result":{"receipt":17}},
+-- Legacy execute_step stored completion/output without replacing the exhausted checkpoint.
+CREATE FUNCTION fixture.steps() RETURNS jsonb LANGUAGE sql AS $$ SELECT '[{"id":"done","status":"completed","actual_output":"Recorded answer","completed_at":null,
+  "result":{"receipt":17,"assistant_execution":{"version":1,"state":"exhausted","awaitingInput":true,"messages":[{"role":"assistant","content":"Which region?"}]}}},
   {"id":"next","status":"pending"},{"id":"three","status":"pending"},{"id":"four","status":"pending"},{"id":"five","status":"pending"}]'::jsonb $$;
 -- Deliberately broad ordinary table CRUD here: permission must come from the RPC and provenance guards, not the fixture.
 GRANT USAGE ON SCHEMA fixture TO anon,authenticated,service_role;
@@ -84,3 +87,10 @@ INSERT INTO instance_plans(id,site_id,instance_id,user_id,status,steps) VALUES
 \ir lifecycle.sql
 \ir boundaries.sql
 \ir concurrency.sql
+\ir orphan_plans.sql
+\ir ../../migrations/20261214030000_orphan_plan_interruption.sql
+\ir orphan_interruption.sql
+\ir orphan_turn_checkpoint.sql
+
+\ir ../../migrations/20261215013000_orphan_plan_completion_receipt.sql
+\ir orphan_completion_receipt.sql

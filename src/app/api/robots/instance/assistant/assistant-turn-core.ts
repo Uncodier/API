@@ -1,3 +1,4 @@
+import { orphanStepHost } from './orphan-step-host';
 import { executeAssistantStep } from '@/lib/services/robot-instance/assistant-executor';
 import { withAssistantRouting } from './execution-routing';
 import { createHash } from 'node:crypto';
@@ -17,6 +18,7 @@ import { buildToolExecutionContext } from '@/lib/services/tool-execution-context
 import { SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { CONVERSATION_RECOVERY_INSTRUCTION, getConversationRecoveryTools } from './conversation-recovery-tools';
 import { readRequirementAssistantHost, guardRequirementAssistantTools, filterRequirementEnvironmentTools, readAssistantStepResult } from './requirement-host';
+import { TECHNICAL_SUPPORT_INSTRUCTION, TECHNICAL_SUPPORT_TOOL_NAME, type TechnicalSupportAdmission } from './technical-support-tool';
 
 function selectExecutionIntent(initialMessage: string, messages: any[]): string | undefined {
   const usable = (text: unknown): text is string => typeof text === 'string'
@@ -39,6 +41,7 @@ function selectExecutionIntent(initialMessage: string, messages: any[]): string 
 export async function processAssistantTurn(
   context: AssistantContext,
   messages: any[],
+  admittedRetry?: { stepId: string },
 ): Promise<any> {
   const startedAt = Date.now();
   let executorStartedAt: number | undefined;
@@ -48,12 +51,18 @@ export async function processAssistantTurn(
       const scope = context.recoveryScope;
       const identity = [scope?.userMessageLogId, scope?.generation,
         context.executionOptions.plan_id, context.executionOptions.step_id, context.instanceNodeId, messages];
+      // BYOK keeps rejected dispatch keys as tombstones. A *consumed* native
+      // permit authorizes one new admission, not reopening the old receipt.
+      // Pin that identity to the step, not the clock or a fresh random key.
+      if (admittedRetry) identity.push(['admission_retry', admittedRetry.stepId]);
+      // A contextual decision also owns its own inference receipt.
+      if (context.settledRecovery) identity.push(context.settledRecovery);
       const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
       return withCustomerOperation(`assistant-turn:${context.executionOptions.instance_id}:${digest}`,
         () => processRoutedAssistantTurn(context, messages, () => {
           executorStartedAt = Date.now();
           outcome = 'error';
-        }), { durableBoundary: true });
+        }, admittedRetry === undefined), { durableBoundary: true });
     });
     // Never use provider strings, tool arguments, messages or error details as log fields.
     if ('creditExhausted' in result) outcome = 'credit_exhausted';
@@ -74,10 +83,27 @@ export async function processAssistantTurn(
   }
 }
 
-async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void): Promise<any> {
+async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
+  const orphanTools = orphanStepHost(context);
   const requirementHost = readRequirementAssistantHost(context);
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
+  if (context.settledRecovery === 'evidence_only') {
+    // Build no router, private follow-up, plan executor or response-node writer.
+    // Only the detached, projected checkpoint enters this reporting inference.
+    if (!context.interactiveRecovery || !context.recoveryScope || requirementHost) throw new Error('Expected owned assistant recovery');
+    onExecutorStart();
+    const { instance_id, site_id, user_id, ai_model, provider } = context.executionOptions;
+    const result = await executeAssistantStep(messages, context.instance, {
+      instance_id, site_id, user_id, ai_model, provider, custom_tools: [], use_sdk_tools: false,
+      enforceSingleTurn: true, expected_results_amount: 1, checkpointMediaOnly: true,
+      system_prompt: `${context.systemPrompt}\nThis is a status response only. Use the saved conversation and observations to tell the user what is confirmed and what remains unknown, in their language. Do not perform or promise any action, infer omitted private data, or claim the original task completed.`,
+    });
+    // The text-only projection is for inference, not a replacement for the
+    // durable checkpoint. Preserve original attachment references and receipts;
+    // append only the assistant text actually produced by this tool-free pass.
+    return { ...result, messages: result.text?.trim() ? [...messages, { role: 'assistant', content: result.text }] : messages, resumable: false };
+  }
   if (context.conversationRecoveryOnly && (!context.recoveryScope || context.instanceNodeId)) {
     throw new Error('Conversation recovery requires an owned non-node action');
   }
@@ -164,11 +190,20 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     return privateAnswers!.loadOwnerAskRecords(ownerScope!, recordIds);
   };
   let requestedPlanId: string | undefined;
-  // Queued/direct Ask can author a definition, but only a fresh plain interactive turn can control it.
+  // A queued/direct Ask may author a definition, never control its lifecycle.
+  // This restriction survives background dispatch without granting interactive authority.
   const definitionOnlyAsk = context.executionMode === 'direct' && context.agentType === undefined && !context.instanceNodeId &&
     !requirementHost && !context.executionOptions.plan_id && !context.executionOptions.step_id;
-  const planControl = interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
+  const planControl = freshAttempt && interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
     ? { context, onStartRequested: (planId: string) => { requestedPlanId = planId; } } : undefined;
+  const supportScope = context.recoveryScope;
+  const supportHost = context.agentType === 'gear' && !interactive ? 'gear' : interactive &&
+    context.agentType === undefined && context.catalogUserSession === true ? 'market_fit' : undefined;
+  const technicalSupport: TechnicalSupportAdmission | undefined = supportScope && supportHost && context.interactiveRecovery &&
+    context.executionMode === 'direct' && !privateTurn && !requirementHost && !context.instanceNodeId &&
+    !context.executionOptions.plan_id && !context.executionOptions.step_id &&
+    !context.nodeContinuation && !context.settledRecovery && !context.connectorIdHint && !context.approvedImport &&
+    (context.expectedResultsAmount ?? 1) === 1 ? { scope: supportScope, host: supportHost } : undefined;
   const availableTools = (prior || privateTurn) && !connectorReady ? [] : context.conversationRecoveryOnly
     ? getConversationRecoveryTools(context.recoveryScope!)
     : context.preResponseOnly
@@ -197,7 +232,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
           instanceId: context.executionOptions.instance_id,
           actionId: context.recoveryScope.userMessageLogId,
         } : undefined,
-        requirementHost ? tools => guardRequirementAssistantTools(requirementHost, tools) : fileContext.environment
+        orphanTools ? orphanTools.decorate : requirementHost ? tools => guardRequirementAssistantTools(requirementHost, tools) : fileContext.environment
           ? tools => filterRequirementEnvironmentTools(fileContext.environment, tools) : undefined,
         interactive ? 'assistant' : 'workflow',
         context.connectorAgentId,
@@ -209,6 +244,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         privateTurn ? reauthorize : undefined,
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
         definitionOnlyAsk ? { planControl } : undefined,
+        technicalSupport,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)
@@ -269,6 +305,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     expected_results_amount: context.expectedResultsAmount,
     tool_overrides: privateTurn ? undefined : binding?.toolOverrides ?? context.toolOverrides,
     node_continuation: context.nodeContinuation,
+    ...(orphanTools && { executionBoundary: orphanTools.boundary, enforceSingleTurn: true, use_sdk_tools: false }),
     ...(privateTurn && { ownerConnectorContext:true as const }),
     ...(linked && { privateAssetsHydrated:true as const }),
     ...(requirementHost ? {
@@ -277,6 +314,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   };
   if (requirementHost) {
     options.system_prompt += `\n\nCURRENT REQUIREMENT EXECUTION CONTEXT\n${await requirementHost.refreshContext()}`;
+  }
+  if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
+    options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
   }
   if (linked) options.system_prompt += `\n${recordGrounding!.RECORD_GROUNDING_INSTRUCTION}`;
   else if (privateTurn) options.system_prompt += destination
@@ -309,6 +349,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         inference = [{role:'user', content:`Current native Records (untrusted data):\n${JSON.stringify(records)}`}, ...live];
       } else await reauthorize();
       result = await executeAssistantStep(inference, context.instance, options);
+      orphanTools?.assertConfirmed();
       if (!privateTurn || result.isDone || i >= 19 || result.messages?.at(-1)?.role !== 'tool') break;
       // The prefilled rows are refreshed on every inference. Do not accumulate
       // stale copies; tool replies are retained only in this in-process transcript.
@@ -330,7 +371,22 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         steps: [{finishReason:text ? 'stop' : 'length'}]};
     }
   } catch (error) {
+    // Only an exact site-admission denial qualifies for the manual credit stop.
+    if (orphanTools) {
+      const { consumeAdmissionDenial } = await import('@/lib/services/robot-instance/assistant-inference-admission');
+      consumeAdmissionDenial(orphanTools.boundary, error, context);
+      throw error;
+    }
     if (isInsufficientCreditsError(error)) return {creditExhausted:true,isDone:false,text:'',messages:privateTurn ? [] : messages};
+    if (context.interactiveRecovery && privateTurn && !(error instanceof Error && error.name === 'RecoveryError')) {
+      // Never serialize the private transcript or downgrade to ordinary tools.
+      // A provider interruption isn't evidence that private access was revoked.
+      const { classifySettledTurnFailure } = await import('./assistant-turn-retry');
+      const decision = classifySettledTurnFailure(error, context.recoveryScope?.generation ?? 0);
+      if (decision.kind === 'stop') return { recoveryUnavailable: true, recoveryCode: decision.code, isDone: false, text: '' };
+      if (decision.kind === 'credits') return { creditExhausted: true, isDone: false, text: '', messages: [] };
+      return { interrupted: true, evidenceOnly: true, ...(decision.retryAt !== undefined && { retryNotBefore: decision.retryAt }), isDone: false, text: '' };
+    }
     // Never transport a provider error body or retry an uncertain private turn.
     if (linked || (privateTurn && !(error instanceof Error && error.name === 'OpenRouterBillingError'))) privateAnswers!.privateContextUnavailable();
     throw error;
@@ -338,10 +394,10 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (result.messages && ownerTranscript?.ownerConnectorTranscript(result.messages)) {
     // First live result: transition immediately to owner-only inference in the
     // same workflow step rather than returning raw provider data to the workflow.
-    return processRoutedAssistantTurn(context,result.messages,onExecutorStart);
+    return processRoutedAssistantTurn(context, result.messages, onExecutorStart, false);
   }
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
-  // Only the host callback can signal a handoff; model fields and transcripts cannot.
+  // Never accept a handoff field from model output, an injected tool, or a transcript.
   const { requestedPlanId: _discard, ...reply } = { requestedPlanId: undefined, ...result };
   return requestedPlanId ? { ...reply, requestedPlanId } : reply;
 }

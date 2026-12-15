@@ -16,7 +16,9 @@ Scrapybara / assistant VMs. MCP tool: `instance` (`create` | `read` | `update`).
 | site_id | Required for create / read |
 | instance_id | Optional; defaults to the current session |
 
-Call `update` if the name is still generic (“Assistant Session”). Related HTTP: `GET/POST /api/instances`, `/api/instances/{id}/logs`, `/api/instances/{id}/plans`. Workflows: `startRobot`, `stopRobot`, `promptRobot`.
+Use `update` with `name` for an explicit rename. A generic title alone does not require a tool call. Related HTTP: `GET/POST /api/instances`, `/api/instances/{id}/logs`, `/api/instances/{id}/plans`. Workflows: `startRobot`, `stopRobot`, `promptRobot`.
+
+For a new signed-in direct Ask conversation, the API can replace the initial “Assistant Session” title after the response, using a local topic label or a timestamp rather than quoting the message. This is best effort: if the row has changed, the update is skipped. Existing conversations and explicit renames are not retitled.
 
 <ApiTester
   method="POST"

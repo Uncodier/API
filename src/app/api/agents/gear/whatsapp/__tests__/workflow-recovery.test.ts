@@ -14,10 +14,10 @@ const lobby = jest.fn<AsyncMock>();
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
   supabaseAdmin: { from: (table: string) => database.from(table) },
 }));
-jest.unstable_mockModule('@/app/api/robots/instance/assistant/assistant-turn', () => ({ processAssistantTurn: model }));
+jest.unstable_mockModule('@/app/api/robots/instance/assistant/interactive-assistant-turn', () => ({ processInteractiveAssistantTurn: model }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/steps', () => ({ prepareAssistantContext: prepare, bindDirectPromptAgentStep: jest.fn() }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/plan-steps', () => ({
-  getContinuedPlanStep: async () => { throw new Error('A channel turn cannot start a standalone plan'); },
+  getContinuedPlanStep: () => { throw new Error('Gear cannot adopt a standalone plan'); },
   getAssistantPlanOwnershipStep: jest.fn(),
   getActiveInstancePlan: async () => null,
   executePlanStep: jest.fn(), acquirePlanExecutionLockStep: jest.fn(), releasePlanExecutionLockStep: jest.fn(),
@@ -123,10 +123,11 @@ describe('Gear WhatsApp assistant recovery binding', () => {
     expect(send).toHaveBeenCalledWith(input.userPhone, 'Estado consultado', input.siteId, undefined, undefined);
   });
 
-  it('preserves a failed execution without sending a generic error reply', async () => {
-    const error = new Error('Provider unavailable');
-    model.mockRejectedValueOnce(error);
-    expect(await run(input)).toMatchObject({ success: false, execution_status: 'failed' });
+  it('keeps a lost step result distinct from a deliverable channel reply', async () => {
+    model.mockRejectedValueOnce(new Error('Step result unavailable'));
+    expect(await run(input)).toMatchObject({ success: false, execution_status: 'paused' });
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(model.mock.calls[1][0].settledRecovery).toBe('evidence_only');
     expect(send).not.toHaveBeenCalled();
     expect(sendError).not.toHaveBeenCalled();
   });

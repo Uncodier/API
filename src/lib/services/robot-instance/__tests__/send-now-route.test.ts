@@ -1,13 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { start } from 'workflow/api';
-import { assistantUserDatabase } from '@/app/api/robots/instance/pending-work/send-now/user-database';
+import { assistantUserDatabase } from '@/lib/security/assistant-instance-access';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { insertUserActionLog } from '@/app/api/robots/instance/assistant/user-message-log';
 import { POST } from '@/app/api/robots/instance/pending-work/send-now/route';
 
 jest.mock('workflow/api', () => ({ start: jest.fn() }));
-jest.mock('@/app/api/robots/instance/pending-work/send-now/user-database', () => ({ assistantUserDatabase: jest.fn() }));
+jest.mock('@/lib/security/assistant-instance-access', () => ({ assistantUserDatabase: jest.fn() }));
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn() } }));
 jest.mock('@/lib/security/tool-request-principal', () => ({ canToolPrincipalAccessSite: async () => true }));
 jest.mock('@/app/api/robots/instance/assistant/workflow', () => ({ runAssistantWorkflow: async () => {} }));

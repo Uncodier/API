@@ -17,7 +17,7 @@ const userId = randomUUID(), planId = randomUUID();
 const source = { siteId, instanceId, userId, actionId: randomUUID() };
 const names = ['start_plan', 'pause_plan', 'cancel_plan'];
 const context = (): AssistantContext => ({
-  planControlSession: true, callerSource: 'interactive', executionMode: 'direct',
+  planControlSession: true, callerSource: 'interactive', interactiveRecovery: true, executionMode: 'direct',
   instance: { id: instanceId, site_id: siteId, user_id: userId }, customTools: [],
   hasLinkedRequirement: false, expectedResultsAmount: 1, systemPrompt: '', initialMessage: 'Resume my project plan.', imageAssets: [],
   recoveryScope: { instanceId, siteId, userId, generation: 0, userMessageLogId: source.actionId },
@@ -31,6 +31,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
   const screens = jest.requireActual<typeof import('@/app/api/agents/tools/router/screen-access')>('@/app/api/agents/tools/router/screen-access');
   const router = loadRuntimeModule<typeof import('@/app/api/agents/tools/router/assistantProtocol')>(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       './screen-access': { ...screens, loadToolScreenAccess: async () => permissions,
         // Direct wrappers use the same current role, without initializing the database.
         guardToolScreen: (tool: { name: string; execute: (...args: any[]) => any }) => ({ ...tool, execute: (...args: any[]) => {
@@ -40,6 +41,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
       './tool-categories': jest.requireActual('@/app/api/agents/tools/router/tool-categories'),
       './tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
+      '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),
       '@/lib/tools/argument-contract': jest.requireActual('@/lib/tools/argument-contract'),
       '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
@@ -48,6 +50,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
   const factory = instanceCatalog({
     '@/app/api/agents/tools/router/assistantProtocol': router,
     './plan-control-tools': { planControlTools, PLAN_CONTROL_INSTRUCTION },
+    './orphan-plan-readiness': jest.requireActual('../orphan-plan-readiness'),
     '@/lib/services/tool-execution-context': jest.requireActual('@/lib/services/tool-execution-context'),
     '@/app/api/agents/tools/instance_plan/assistantProtocol': { instancePlanTool: () => ({ name: 'instance_plan',
       description: 'List plans', parameters: {}, execute: jest.fn() }) },
@@ -69,6 +72,7 @@ test('real Ask discovers the strict native tools, executes one exact start, and 
     const listed = await router.execute({ action: 'list', category: 'infra' });
     expect(listed.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(names));
     expect(custom_tools.find((t: any) => t.name === 'instance_plan').description).toContain('start_plan');
+    expect(custom_tools.find((t: any) => t.name === 'instance_plan').parameters.properties.ready_for_execution.type).toBe('boolean');
     for (const name of names) {
       const info = await router.execute({ action: 'describe', name });
       expect(info.success).toBe(true);
@@ -130,7 +134,7 @@ test('raw, MCP, schema-only, decorated and workflow catalogs cannot inject reser
   expect(control).not.toHaveBeenCalled();
 });
 
-test('even a copied session flag cannot enter the connector-only, delegated or resumed generation', async () => {
+test('even a copied session flag cannot enter the connector-only, delegated, resumed or pre-effect retry branch', async () => {
   const h = turn(), { factory } = catalog();
   Object.assign(h.context, context(), { instanceNodeId: undefined, toolOverrides: undefined });
   h.getTools.mockImplementation((...args) => factory.getInstanceAssistantTools(...args as Parameters<typeof factory.getInstanceAssistantTools>));
@@ -143,6 +147,7 @@ test('even a copied session flag cannot enter the connector-only, delegated or r
   };
   h.executor.mockImplementation(async (_messages, _instance, opts) => { await checkAbsent(opts.custom_tools); return { messages: [] }; });
   await h.run({ ...h.context, recoveryScope: { ...h.context.recoveryScope, generation: 1 } }, []);
+  await h.run(h.context, [], { stepId: 'retry' });
   const permit = { planControl: { context: context(), onStartRequested: jest.fn() } };
   const args: Parameters<typeof factory.getInstanceAssistantTools> = [siteId, userId, instanceId, [], undefined, undefined,
     undefined, undefined, undefined, undefined, source, undefined, 'assistant', undefined, undefined, undefined, undefined, true, undefined, undefined, permit];
@@ -159,8 +164,8 @@ test('even a copied session flag cannot enter the connector-only, delegated or r
 
 test('does not build session tools without every owner identity or across synthetic, recovery, or custom contexts', () => {
   const patches: Partial<AssistantContext>[] = [
-    { planControlSession: undefined }, { callerSource: 'background' }, { executionMode: 'harness' },
-    { expectedResultsAmount: 2 }, { conversationRecoveryOnly: true },
+    { planControlSession: undefined }, { callerSource: 'background' }, { executionMode: 'harness' }, { interactiveRecovery: undefined },
+    { expectedResultsAmount: 2 }, { settledRecovery: 'context' }, { settledRecovery: 'evidence_only' }, { conversationRecoveryOnly: true },
     { preResponseOnly: true }, { nodeContinuation: { responseNodeIds: [] } }, { instanceNodeId: randomUUID() },
     { connectorIdHint: randomUUID() }, { agentType: 'gear' }, { agentType: 'delegated' }, { userPhone: 'channel' },
     { toolOverrides: { start_plan: { plan_id: planId } } }, { customTools: [{ name: 'pause_plan' }] },
@@ -205,6 +210,8 @@ test.each(['direct','harness'] as const)('background %s catalogs enforce ordinar
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore: update },
       '@/lib/database/supabase-client': {}, '@/lib/services/requirement-execution-visibility': {},
       './requirement-plan-lock': { assertRequirementPlanUpdateAllowed: () => {} },
+      './plan-list-projection': jest.requireActual('@/app/api/agents/tools/instance_plan/plan-list-projection'),
+      './orphan-enrollment': jest.requireActual('@/app/api/agents/tools/instance_plan/orphan-enrollment'),
     });
   const { factory } = catalog({ '@/app/api/agents/tools/instance_plan/assistantProtocol': native });
   Object.assign(h.context, context(), { callerSource: 'background', planControlSession: undefined, instanceNodeId: undefined,

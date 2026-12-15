@@ -1,43 +1,10 @@
-import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { z } from 'zod';
 
-const DeleteRecordSchema = z.object({
-  record_id: z.string().uuid(),
-  site_id: z.string().uuid(),
-});
-
-export async function deleteRecordCore(params: any) {
-  const validated = DeleteRecordSchema.parse(params);
-
-  // We need to fetch the record first to have the row data for the webhook payload
-  const { data: record, error: fetchError } = await supabaseAdmin
-    .from('records')
-    .select('*')
-    .eq('id', validated.record_id)
-    .eq('site_id', validated.site_id)
-    .single();
-    
-  if (fetchError || !record) {
-    throw new Error(`Failed to fetch record for deletion: ${fetchError?.message || 'Not found'}`);
-  }
-
-  const { error } = await supabaseAdmin
-    .from('records')
-    .delete()
-    .eq('id', validated.record_id)
-    .eq('site_id', validated.site_id);
-
-  if (error) {
-    throw new Error(`Failed to delete record: ${error.message}`);
-  }
-
-  // Trigger db_event for workflows
-  try {
-    const { fireWorkflowDispatch } = await import('@/lib/services/workflow-robot/dispatch');
-    fireWorkflowDispatch({ table: 'records', op: 'delete', row: record, site_id: record.site_id });
-  } catch (dispatchErr) {
-    console.error('[DeleteRecord] Failed to dispatch workflow event:', dispatchErr);
-  }
-
-  return { success: true };
+// The durable tool host has no user JWT. It may propose a target but cannot
+// authorize deletion, dispatch a delete event, or report a successful effect.
+export async function deleteRecordCore(params: unknown) {
+  const { record_id, site_id } = z.object({ record_id: z.string().uuid(), site_id: z.string().uuid(), actor_id: z.string().uuid() }).parse(params);
+  return { success: false as const, executed: false, code: 'RECORD_TRASH_CONFIRMATION_REQUIRED', record_id,
+    confirmation: `Confirm trash ${record_id.toLowerCase()} in ${site_id.toLowerCase()}`,
+    message: 'Nothing was moved. Show the exact confirmation to the user; only a new signed-in Ask message can perform this action.' };
 }

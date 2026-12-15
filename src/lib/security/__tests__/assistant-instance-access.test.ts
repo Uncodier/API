@@ -12,7 +12,7 @@ const old=[process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE
 const selection={select:jest.fn(),eq:jest.fn(),abortSignal:jest.fn(),maybeSingle:jest.fn()};
 const from=jest.fn();
 beforeEach(()=>{
-  jest.resetAllMocks(); process.env.NEXT_PUBLIC_SUPABASE_URL='https://db.example.test';process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY=randomUUID();
+  jest.resetAllMocks(); process.env.NEXT_PUBLIC_SUPABASE_URL='https://db.example.test';process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY='sb_publishable_'+randomUUID().replaceAll('-','');
   jest.mocked(createClient).mockReturnValue({from} as unknown as ReturnType<typeof createClient>);
   from.mockReturnValue(selection); selection.select.mockReturnValue(selection); selection.eq.mockReturnValue(selection); selection.abortSignal.mockReturnValue(selection);
 });
@@ -36,4 +36,15 @@ it('does not exchange a site API key for a different member’s access or fall b
   expect(await assistantInstanceAccess(new Request(request,{headers:{authorization:`Bearer ${[randomUUID(),randomUUID(),randomUUID()].join('.')}`}}),key,row)).toBe(403);
   jest.mocked(canReadProcurementWorkflowInstanceAsActor).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   expect(await assistantInstanceAccess(request,key,row)).toBe(404); expect(await assistantInstanceAccess(request,key,row)).toBe(200);
+});
+
+
+it('uses the same verified caller RLS client to gate the persisted node type; no generic Canvas fallback',async()=>{
+  const id=randomUUID();
+  for(const [kind,status] of [['generate-canvas',409],['generate-video',200],['',404]] as const){
+    selection.maybeSingle.mockResolvedValueOnce({data:row,error:null}).mockResolvedValueOnce({data:{type:kind},error:null});
+    expect(await assistantInstanceAccess(request,principal,row,id)).toBe(status);
+    expect(from).toHaveBeenLastCalledWith('instance_nodes');expect(selection.select).toHaveBeenLastCalledWith('type');
+    expect(selection.eq.mock.calls).toEqual(expect.arrayContaining([['site_id',row.site_id],['id',id],['instance_id',row.id]]));
+  }
 });

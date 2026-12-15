@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 type AsyncMock = (...args: unknown[]) => Promise<unknown>;
@@ -16,7 +17,7 @@ let GET: typeof import('../route').GET;
 beforeAll(async () => { ({ GET } = await import('../route')); });
 
 const action = { id: 'user-log', site_id: 'site', user_id: 'user',
-  status: 'running', version: 1 };
+  status: 'running', version: 1, revision: 'observed' };
 function query(result: unknown, list = false) {
   const q: Record<string, jest.Mock> = {};
   for (const method of ['select', 'eq', 'in', 'gte', 'order', 'lt', 'lte', 'is', 'or']) q[method] = jest.fn(() => q);
@@ -34,15 +35,20 @@ function setup(customAction: unknown = action, metadata: unknown = null) {
     .mockReturnValueOnce(query({ data: metadata ? { metadata } : null, error: null }));
   return latest;
 }
-const request = () => new Request('https://example.test/cron', { headers: { authorization: 'Bearer test-secret' } });
+const originalSecret = process.env.CRON_SECRET;
+const request = () => new Request('https://example.test/cron', { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
 beforeEach(() => {
-  jest.resetAllMocks(); process.env.CRON_SECRET = 'test-secret';
+  jest.resetAllMocks(); process.env.CRON_SECRET = randomBytes(32).toString('hex');
   evaluate.mockReturnValue('respawn'); count.mockResolvedValue(0); spawn.mockResolvedValue(true);
   jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network request'));
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
-afterEach(() => { jest.restoreAllMocks(); });
+afterEach(() => {
+  jest.restoreAllMocks();
+  if (originalSecret === undefined) delete process.env.CRON_SECRET;
+  else process.env.CRON_SECRET = originalSecret;
+});
 
 describe('bound assistant recovery cron', () => {
   it('requires a configured secret before database access', async () => {
@@ -55,7 +61,7 @@ describe('bound assistant recovery cron', () => {
     const response = await GET(request());
     expect(latest.eq).toHaveBeenCalledWith('trusted_user_action', true);
     expect(latest.eq).toHaveBeenCalledWith('log_type', 'user_action');
-    expect(spawn).toHaveBeenCalledWith({ instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'user-log' }, { allowStaleInFlight: true });
+    expect(spawn).toHaveBeenCalledWith({ instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'user-log' }, { allowStaleInFlight: true, expectedRevision: 'observed' });
     expect(await response.json()).toMatchObject({ results: [{ status: 'respawned' }] });
   });
   it.each(['stopped', 'cancelled', 'completed', 'failed', 'paused'])('does not resume a %s action', async (status) => {

@@ -3,7 +3,7 @@ import { attachAssistantStepResult } from '../requirement-host';
 import { jest } from '@jest/globals';
 import { z } from 'zod';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
-import { assignedPlanSkill, buildStepExecutionPrompt, type StepExecutionPromptParams } from '../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages, type StepExecutionPromptParams } from '../step-execution-prompt';
 import { MOTION_DESIGN_INSTRUCTION } from '../motion-design-instruction';
 
 const base: StepExecutionPromptParams = {
@@ -128,6 +128,7 @@ describe('executePlanStep prompt wiring (all I/O mocked, no environment)', () =>
     for (const name of ['select', 'eq']) query[name] = () => query;
     const runtime = loadRuntimeModule<typeof import('../plan-steps')>(
       'src/app/api/robots/instance/assistant/plan-steps.ts', {
+      './plan-lock-renewal': {},
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
         '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
@@ -136,7 +137,7 @@ describe('executePlanStep prompt wiring (all I/O mocked, no environment)', () =>
         '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },
         '@/lib/services/skills-service': { SkillsService: { getSkillBySlugForSite } },
         './skill-selection': { requiredSkillsPrompt },
-        './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
+        './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt, stepMessages },
         './step-result': { createAssistantStepResult },
         './requirement-host': { attachAssistantStepResult },
         '@/lib/services/sandbox-service': { SandboxService: { WORK_DIR: '/workspace/local' } },

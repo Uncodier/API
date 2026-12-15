@@ -1,11 +1,19 @@
+import * as manualReport from '../../manual-step-report';
+import * as orphanRecovery from '../../orphan-step-recovery';
+import * as orphanScope from '@/app/api/cron/orphan-plans/scope';
+import { saveDeniedOrphanTurn, unconfirmedOrphanBilling } from '../../orphan-credit-stop';
+import * as orphanHost from '../../orphan-step-host';
 import { jest } from '@jest/globals';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
+import { userMessageWithHostScreen } from '../../host-screen';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import type { AssistantContext } from '../../types';
-import { buildStepExecutionPrompt, assignedPlanSkill } from '../../step-execution-prompt';
+import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from '../../step-execution-prompt';
 import { createAssistantStepResult } from '../../step-result';
 import { attachAssistantStepResult } from '../../requirement-host';
+import { interruptedPauseMessage } from '../../interrupted-pause-policy';
+import { privateAskInstruction } from '../../private-ask-instruction';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -44,15 +52,25 @@ export function harness() {
     const requirementId = input.planRequirementId || input.contextRequirementId;
     return requirementId ? { state: 'managed', requirementId, runnable: true } : { state: 'standalone' };
   });
-  const planSteps = loadRuntimeModule<typeof import('../../plan-steps')>(
+  const checkClaim = jest.fn<AsyncMock>().mockResolvedValue({ data: true });
+  const lockRenewal = loadRuntimeModule<typeof import('../../plan-lock-renewal')>('src/app/api/robots/instance/assistant/plan-lock-renewal.ts', {
+    '@/lib/utils/redis-client': { getRedisClient: () => redis },
+  });
+  const guard = loadRuntimeModule<typeof import('../../orphan-step-guard')>('src/app/api/robots/instance/assistant/orphan-step-guard.ts', {
+    '@/lib/database/supabase-client': { supabaseAdmin: { rpc: checkClaim } },
+    './plan-lock-renewal': lockRenewal,
+  });
+  const planSteps: typeof import('../../plan-steps') = loadRuntimeModule<typeof import('../../plan-steps')>(
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
-      '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
+      './manual-step-report': manualReport, './orphan-step-recovery': orphanRecovery, '@/app/api/cron/orphan-plans/scope': orphanScope,
+      './orphan-credit-stop': { saveDeniedOrphanTurn, unconfirmedOrphanBilling }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
       './plan-control-store': { confirmedPlanControlStart },
+      '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
       '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
       './assistant-turn': { processAssistantTurn },
-      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt },
+      './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt, stepMessages },
       './step-result': { createAssistantStepResult },
       './requirement-host': { attachAssistantStepResult },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
@@ -69,6 +87,7 @@ export function harness() {
   const completeUserMessageStep = jest.fn<AsyncMock>();
   const pauseUserMessageStep = jest.fn<AsyncMock>();
   const markAssistantFailedStep = jest.fn<AsyncMock>();
+  const pauseInterruptedAssistantStep = jest.fn<AsyncMock>().mockResolvedValue('paused');
   const pauseAssistantForCreditsStep = jest.fn<AsyncMock>().mockResolvedValue({ message: 'Tus créditos se han agotado.', nextResetAt: '2026-11-01T00:00:00.000Z' });
   const persistUserMessageStep = jest.fn<AsyncMock>().mockResolvedValue({ id: 'user-log' });
   const prepareAssistantContext = jest.fn<AsyncMock>().mockResolvedValue(context);
@@ -77,11 +96,13 @@ export function harness() {
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
+      './private-ask-instruction': { privateAskInstruction },
+      './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
-      '@/lib/services/robot-instance/assistant-failure-policy': { ASSISTANT_FAILURE_MESSAGE: 'Assistant unavailable; check task status before retrying.' },
+      './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },
       '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
-      './assistant-turn': { processAssistantTurn },
+      './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn },
       './steps': { prepareAssistantContext, bindDirectPromptAgentStep: async () => true },
       './plan-steps': planSteps,
       './persist-and-fail-steps': {
@@ -114,7 +135,7 @@ export function harness() {
   const run = (options?: Parameters<typeof workflow.runAssistantWorkflow>[13], message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
   return { context, persisted, result, doTurn, effects: () => effects, run,
-    resolveAssistantPlanOwnership, confirmedPlanControlStart,
+    checkClaim, resolveAssistantPlanOwnership, confirmedPlanControlStart,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
-    completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
+    completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
 }

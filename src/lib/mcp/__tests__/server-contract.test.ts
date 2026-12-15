@@ -58,6 +58,16 @@ describe('shared server through the real MCP SDK', () => {
     expect(catalog).toHaveBeenCalledWith(siteId, userId, instanceId, []);
   });
 
+  it('advertises only semantic screen keys on the existing direct catalog', async () => {
+    definitions.push({ ...definitions[0], name: 'generate_audio' });
+    const { tools } = await (await connect()).listTools();
+    expect(tools.map(({ name, _meta }) => [name, _meta])).toEqual([
+      ['echo', { 'makinari.com/relevantScreens': [] }],
+      ['generate_audio', { 'makinari.com/relevantScreens': ['contentCreator'] }],
+    ]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('executes parsed Zod arguments including defaults and transforms once', async () => {
     const client = await connect();
     const result = await client.callTool({ name: 'echo', arguments: { action: 'read', count: 2, nested: { enabled: true }, label: ' trimmed ' } });

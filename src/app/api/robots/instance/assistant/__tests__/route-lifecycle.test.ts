@@ -3,7 +3,11 @@ import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { start } from 'workflow/api';
+import { confirmRecordTrash } from '../confirm-record-trash';
+jest.mock('../confirm-record-trash', () => ({ ...jest.requireActual('../confirm-record-trash'), confirmRecordTrash: jest.fn() }));
 import { firstAskInstanceId } from '../ask-submission';
+import { scheduleNewAskTitle } from '../new-ask-title';
+jest.mock('../new-ask-title', () => ({ ...jest.requireActual('../new-ask-title'), scheduleNewAskTitle: jest.fn() }));
 import { resetRequirementOnUserAction } from '@/lib/services/requirement-cron-reset';
 import { runAssistantWorkflow } from '../workflow';
 import { insertUserActionLog, markRemoteInstanceError } from '../user-message-log';
@@ -59,7 +63,7 @@ beforeEach(() => {
     const query: any = {};
     for (const name of ['select', 'eq', 'insert']) query[name] = jest.fn(() => query);
     const data = table === 'sites' ? { id: SITE, user_id: USER }
-      : { id: INSTANCE, site_id: SITE, user_id: USER, status: 'error' };
+      : { id: INSTANCE, site_id: SITE, user_id: USER, status: 'error', updated_at: '2026-01-01T00:00:00Z' };
     query.maybeSingle = query.single = jest.fn(async () => ({ data: query.insert.mock.calls.length ? { ...data, id: query.insert.mock.calls[0][0].id ?? INSTANCE } : data, error: null }));
     return query;
   });
@@ -123,6 +127,20 @@ it.each([{internal:true,userId:USER}, {internal:false,userId:USER},
   expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).not.toHaveProperty('plan_control_session');
 });
 
+it('only a fresh, owner-scoped Ask can confirm a record trash; background and selected accounts cannot', async () => {
+  const body = {...payload, message:`Confirm trash ${LOG} in ${SITE}`};
+  expect((await POST(request(body))).status).toBe(403);
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
+  expect((await POST(request({...body, connector_id_hint:LOG}))).status).toBe(403);
+  expect((await POST(request({...body, message:`Confirm trash ${LOG} in ${LOG}`}))).status).toBe(403);
+  expect((await POST(request({...body, execution_mode:'harness'}))).status).toBe(403);
+  expect(confirmRecordTrash).not.toHaveBeenCalled();expect(start).not.toHaveBeenCalled();
+  jest.mocked(confirmRecordTrash).mockResolvedValueOnce(new Response('{}') as never);
+  expect((await POST(request(body))).status).toBe(200);
+  expect(confirmRecordTrash).toHaveBeenCalledWith(expect.anything(),{actor:USER,siteId:SITE,instanceId:INSTANCE,recordId:LOG,actionId:expect.any(String)});
+  expect(start).not.toHaveBeenCalled();
+});
+
 it('rejects unknown execution modes before admitting an action', async () => {
   const response = await POST(request({ ...payload, execution_mode: 'unrestricted' }));
   expect(response.status).toBe(400);
@@ -147,6 +165,24 @@ it('uses the same lifecycle for a newly created session', async () => {
   expect(body).toContain('event: completed');
   expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
   expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({ userMessageLogId: (insertUserActionLog as jest.Mock).mock.lastCall![0].actionId ?? LOG });
+});
+
+it('schedules the optional title only for a newly created, admitted, signed-in direct Ask', async () => {
+  const first = { ...payload, instance_id: undefined, user_id: LOG };
+  await (await POST(request(first))).text(); // internal caller
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({ internal: false, userId: USER, siteId: SITE, userSession: true });
+  for (const body of [payload, { ...first, execution_mode: 'harness' }, { ...first, message: `Read /records/${LOG}` }]) {
+    expect(await (await POST(request(body))).text()).toContain('event: accepted');
+  }
+  jest.mocked(start).mockRejectedValueOnce(new Error('start unconfirmed'));
+  expect((await POST(request(first))).status).toBe(503);
+  expect(scheduleNewAskTitle).not.toHaveBeenCalled();
+
+  const req = request(first);
+  expect(await (await POST(req)).text()).toContain('event: completed');
+  expect(scheduleNewAskTitle).toHaveBeenCalledTimes(1);
+  expect(scheduleNewAskTitle).toHaveBeenCalledWith(req, { instanceId: firstAskInstanceId(SITE, USER, false, first.request_id),
+    siteId: SITE, userId: USER, createdRevision: '2026-01-01T00:00:00Z' }, first.message);
 });
 
 it.each([INSTANCE, undefined])('admits bulk leads only from a verified user session (%s)', async instance_id => {
@@ -229,10 +265,13 @@ it.each([
   expect(await response.text()).toContain('event: completed');
 });
 
-it('delivers workflow failure to the client independently of durable log visibility', async () => {
+it('keeps a failed run neutral without an authenticated user, even with a supplied body user_id', async () => {
   (start as jest.Mock).mockResolvedValue({ runId: 'run', status: Promise.resolve('failed') });
   const response = await POST(request(payload));
-  expect(await response.text()).toContain('ASSISTANT_WORKFLOW_FAILED');
+  const sse = await response.text();
+  expect(sse).toContain('event: unconfirmed');
+  expect(sse).not.toMatch(/ASSISTANT_WORKFLOW_FAILED|event: (error|completed)/);
+  expect(supabaseAdmin.from).not.toHaveBeenCalledWith('instance_logs');
 });
 
 it('reports an unconfirmed start without marking the persisted turn failed', async () => {
@@ -442,4 +481,15 @@ it.each([403,404,503])('denies an unhinted existing instance before trusted logg
   (assistantInstanceAccess as jest.Mock).mockResolvedValue(status);
   expect(await POST(request(payload))).toHaveProperty('status', status);
   expect(start).not.toHaveBeenCalled(); expect(insertUserActionLog).not.toHaveBeenCalled();
+});
+
+// A caller may deliberately omit all screen fields; only the persisted type counts.
+it.each([409,404,503] as const)('rejects a denied user-scoped node (%s) before even normalizing a prompt or checking credits', async status => {
+  (resolveToolRequestPrincipal as jest.Mock).mockResolvedValue({internal:false,userSession:true,userId:USER,siteId:null});
+  (assistantInstanceAccess as jest.Mock).mockResolvedValue(status);
+  const result=await POST(request({...payload,instance_node_id:LOG,context:JSON.stringify({nodeType:'prompt'})}));
+  expect(result.status).toBe(status);expect((await result.json()).execution_started).toBe(false);
+  expect(assistantInstanceAccess).toHaveBeenCalledWith(expect.anything(),expect.anything(),expect.objectContaining({id:INSTANCE,site_id:SITE}),LOG);
+  expect(CreditService.requireAssistantInferenceCredits).not.toHaveBeenCalled();expect(normalizePublishToolOverrides).not.toHaveBeenCalled();
+  expect(insertUserActionLog).not.toHaveBeenCalled();expect(start).not.toHaveBeenCalled();
 });

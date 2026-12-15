@@ -72,6 +72,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/orphan-plans",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/pending-work",
       "schedule": "* * * * *"
     },

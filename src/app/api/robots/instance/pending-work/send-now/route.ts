@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { assistantUserDatabase } from './user-database';
+import { assistantUserDatabase } from '@/lib/security/assistant-instance-access';
 import { PendingSendError, sendPendingWorkNow } from '@/lib/services/robot-instance/pending-send-now';
 
 export const maxDuration = 60;

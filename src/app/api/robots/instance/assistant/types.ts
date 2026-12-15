@@ -40,6 +40,7 @@ export interface AssistantContext {
     cycle_baseline_at?: string;
   };
   initialMessage: string;
+  hostScreen?: import('./host-screen').HostScreen;
   imageAssets: AssistantImageAsset[];
   hasLinkedRequirement: boolean;
   instanceNodeId?: string;
@@ -52,6 +53,9 @@ export interface AssistantContext {
   selectedSkills?: AssistantSkillSelection;
   approvedImport?: { url: string; sha256: string; userId: string };
   recoveryScope?: AssistantRecoveryScope;
+  /** Set by the owning assistant workflow, never by request JSON or the model. */
+  interactiveRecovery?: true;
+  settledRecovery?: 'context' | 'evidence_only';
   /** Derived only from the claimed snapshot, not request/model arguments. */
   conversationRecoveryOnly?: boolean;
   nodeContinuation?: { responseNodeIds: string[] };

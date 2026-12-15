@@ -14,12 +14,13 @@ const UpdateRecordSchema = z.object({
   status: z.string().optional(),
 });
 
-export async function updateRecordCore(params: any) {
+export async function updateRecordCore(params: any, beforeEffect?: (operation: unknown) => Promise<void>) {
   const validated = UpdateRecordSchema.parse(params);
   const { record_id, site_id, ...updates } = validated;
+  if (beforeEffect) await beforeEffect(validated); // Before embedding dispatch as well as the mutation.
 
   // We need to generate a new embedding if fields affecting it are updated
-  if (updates.title || updates.description || updates.summary || updates.data) {
+  if ([updates.title, updates.description, updates.summary, updates.data].some(value => value !== undefined)) {
     try {
       // Fetch existing record to combine old and new values for a complete embedding
       const { data: existingRecord } = await supabaseAdmin
@@ -27,6 +28,7 @@ export async function updateRecordCore(params: any) {
         .select('title, description, summary, data')
         .eq('id', record_id)
         .eq('site_id', site_id)
+        .is('deleted_at', null)
         .single();
 
       if (existingRecord) {
@@ -59,6 +61,7 @@ export async function updateRecordCore(params: any) {
     .update(updates)
     .eq('id', record_id)
     .eq('site_id', site_id)
+    .is('deleted_at', null)
     .select()
     .single();
 

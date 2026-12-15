@@ -23,8 +23,8 @@ export function planControlTools(context: AssistantContext, commandSource: Requi
   onStartRequested: (planId: string) => void): RoutedTool[] {
   const { instance, executionOptions: options, recoveryScope: scope } = context;
   if (context.planControlSession !== true || context.callerSource !== 'interactive' || context.executionMode !== 'direct' ||
-      scope?.generation !== 0 || context.expectedResultsAmount !== 1 ||
-      context.conversationRecoveryOnly || context.preResponseOnly || context.nodeContinuation !== undefined ||
+      context.interactiveRecovery !== true || scope?.generation !== 0 || context.expectedResultsAmount !== 1 ||
+      context.settledRecovery !== undefined || context.conversationRecoveryOnly || context.preResponseOnly || context.nodeContinuation !== undefined ||
       context.instanceNodeId !== undefined || context.connectorIdHint !== undefined || context.agentType !== undefined ||
       context.userPhone !== undefined || context.toolExecutionTracker || context.approvedImport || context.uiMediaOutputType ||
       context.hasLinkedRequirement !== false || instance?.requirement_id || instance?.is_archived === true ||

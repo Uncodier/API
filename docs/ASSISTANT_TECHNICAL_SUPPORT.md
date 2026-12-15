@@ -1,0 +1,13 @@
+# Technical support from the assistant
+
+Users can say “Abre un ticket de soporte técnico: la exportación de ventas devuelve un error” in the signed-in Market-Fit assistant or through registered Gear WhatsApp and email. The shared direct assistant offers `request_technical_support` only on these hosts. Other channels do not inherit it by exposing a catalog: they need their own verified ingress and explicit integration. This is not exposed through a public API, MCP, the Gear registration lobby, Canvas, node runs, cron, or the requirement harness. The deterministic harness support circuit is unchanged.
+
+The assistant sends a short summary and technical description with any known affected feature, impact, observed error and reproduction steps. SQL verifies the actor, project and exact in-flight action, determines the channel from the trusted admission, and adds internal project, actor, instance, action and agent references (agent when present) and timestamps. These references let authorized support find the relevant diagnostics without copying conversations, raw logs, provider payloads, contact addresses, or files into the ticket. Free text is bounded and recognizable secrets and URLs are redacted; never ask users to provide secrets or copy private record contents. The user sees a ticket ID and notification status, not the internal payload.
+
+## Rollout and operations
+
+1. Apply the `20261213010000_assistant_technical_support.sql` migration on the API database before deploying the API.
+2. Set `ASSISTANT_SUPPORT_EMAIL` to a monitored platform support inbox (fallback: `UNCODIE_SUPPORT_EMAIL`, then `SUPPORT_EMAIL`) and configure the existing transactional email provider. Use a support inbox, not Gear's inbound address.
+3. Test an explicitly authorized incident in signed-in Market-Fit, registered Gear WhatsApp and registered Gear email. Verify each user receives a folio in the originating conversation and the monitored inbox receives the corresponding notification.
+
+`assistant_technical_support_requests` is service-role-only. The original report is immutable through the tool and one ticket is stored per action. Provider acceptance is not inbox delivery or a human response. An unconfigured email leaves a stored ticket; an ambiguous send is not automatically dispatched again. Support operators should monitor the table for `unconfigured`, unusually old `sending`, and `unconfirmed` states and reconcile them before any manual resend. Avoid reporting or forwarding raw request data outside the authorized support team.

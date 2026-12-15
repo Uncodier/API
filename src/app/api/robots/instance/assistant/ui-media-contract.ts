@@ -295,6 +295,10 @@ export async function resolveUiMediaContract(params: {
     throw new Error('UI node does not belong to the requested site and instance');
   }
 
+  // A legacy/general workflow cannot inherit a Canvas node and substitute
+  // media, publishing, cloud file or unrestricted assistant tools.
+  if (node.type === 'generate-canvas') throw new Error('This node requires a delegated screen-bound turn.');
+
   const entries = await fetchNodeContexts(params.instanceNodeId, {
     instanceId: params.instanceId,
     siteId: params.siteId,

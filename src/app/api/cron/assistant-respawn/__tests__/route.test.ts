@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import * as policy from '@/lib/services/robot-instance/assistant-respawn-policy';
+import { canonicalRecoveryJson } from '@/lib/services/robot-instance/assistant-recovery-schema';
 
 const from = jest.fn<(table: string) => ReturnType<typeof query>>();
-const rpc = jest.fn<(...args: unknown[]) => Promise<{data: string | null; error: unknown}>>();
+const rpc = jest.fn<(...args: unknown[]) => Promise<{data: unknown; error: unknown}>>();
 const countRecentRespawns = jest.fn<typeof import('@/lib/services/robot-instance/assistant-respawn').countRecentRespawns>();
 const spawnSilentContinueWorkflow = jest.fn<typeof import('@/lib/services/robot-instance/assistant-respawn').spawnSilentContinueWorkflow>();
 // Exercise the real policy and ownership predicate, but never import DB/workflow implementations.
@@ -68,7 +69,7 @@ function activeAction({
   return {
     id: 'trusted-user-log', site_id: 'trusted-site', user_id: 'trusted-user',
     created_at: ago(2 * 60 * MINUTE),
-    status, version: 1, in_flight: inFlight, activity: lastActivityAt,
+    status, version: 1, revision: 'observed', in_flight: inFlight, activity: lastActivityAt,
   };
 }
 
@@ -151,6 +152,11 @@ describe('assistant respawn cron route (offline)', () => {
     [{ catalog: true, caller: 'interactive' }, 'paused_session_required'],
     [{ connector: 'connection', caller: 'interactive' }, 'paused_session_required'],
     [{ tries: 5 }, 'paused_recovery_limit'],
+    [{ in_flight: false, kind: null, pending: true, settled: 'context' }, 'paused_execution_interrupted'],
+    [{ in_flight: false, kind: null, settled: 'context', caller: 'interactive', catalog: true }, 'paused_execution_interrupted'],
+    [{ in_flight: false, kind: null, settled: 'evidence_only' }, 'paused_execution_interrupted'],
+    [{ settled: 'context' }, 'paused_execution_interrupted'],
+    [{ settled: 'evidence_only' }, 'paused_execution_interrupted'],
   ] as const)('settles a stale non-replayable action %j without starting another workflow', async (fields, result) => {
     candidates(); checkpoint({ ...activeAction(), kind: 'turn', revision: 'observed', ...fields });
     enqueue('instance_plans', ok(null), true);
@@ -160,6 +166,101 @@ describe('assistant respawn cron route (offline)', () => {
     expect(rpc).toHaveBeenCalledWith('pause_stalled_assistant_turn', { p_action: 'trusted-user-log', p_instance: INSTANCE_ID,
       p_site: 'trusted-site', p_user: 'trusted-user', p_revision: 'observed' });
     expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['native permit', { in_flight: true, caller: 'interactive', catalog: true }, ago(-60 * MINUTE)],
+    ['contextual timer', { in_flight: false, pending: true, settled: 'context' }, ago(-60 * MINUTE)],
+    ['recently due contextual timer', { in_flight: false, pending: true, settled: 'evidence_only' }, ago(14 * MINUTE)],
+  ] as const)('leaves a %s with its existing workflow', async (_kind, fields, deadline) => {
+    candidates(); checkpoint({ ...activeAction(), kind: 'turn', ...fields, deadline }, [{ ...toolLog(), log_type: 'user_action' }]);
+    await expectResult(await GET(request()), 'healthy_or_fresh');
+    expect(rpc).not.toHaveBeenCalled(); expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  it.each([14, 16])('retains the post-wake grace when a private turn dies %i minutes after consuming its long-delay permit', async minutes => {
+    // The action and the only log are older than both scan windows. The consumed
+    // permit has no deadline: lastActivityAt is the remaining discovery signal.
+    const old = ago(25 * 60 * MINUTE);
+    const scan = candidates({ recent: ok([]), stranded: ok([{ instance_id: INSTANCE_ID }]) });
+    checkpoint({ ...activeAction({ lastActivityAt: ago(minutes * MINUTE) }), created_at: old,
+      kind: 'turn', caller: 'interactive', catalog: true, deadline: null }, [{ ...toolLog(), created_at: old, log_type: 'user_action' }]);
+    if (minutes >= 15) {
+      enqueue('instance_plans', ok(null), true);
+      rpc.mockResolvedValue({ data: 'paused_session_required', error: null });
+    }
+    await expectResult(await GET(request()), minutes < 15 ? 'healthy_or_fresh' : 'paused_session_required');
+    expect(scan.stranded.or).toHaveBeenCalledWith(expect.stringContaining(`details->assistant_recovery->>lastActivityAt.gte.${ago(24 * 60 * MINUTE)}`));
+    expect(rpc).toHaveBeenCalledTimes(minutes < 15 ? 0 : 1);
+    expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  it('does not use a new workflow as a fallback if the stale pause cannot be confirmed', async () => {
+    candidates(); checkpoint({ ...activeAction({ inFlight:false }), pending: true, settled: 'context' });
+    enqueue('instance_plans', ok(null), true); rpc.mockResolvedValue({data:null, error: {}});
+    await expectResult(await GET(request()), 'recovery_check_failed');
+    expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  it.each([{node_id:'bound-node', in_flight:true, kind:'plan'}, {kind:'plan'}])('leaves a non-conversational settled turn %j with its owner', async fields => {
+    candidates(); enqueue('instance_logs', ok({ ...activeAction(), settled:'evidence_only', ...fields }), true);
+    await expectResult(await GET(request()), 'skipped_unsafe_checkpoint');
+    expect(rpc).not.toHaveBeenCalled(); expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  const nodeId = randomUUID();
+  const graph = { target: { id: nodeId, type: 'publish', parent: null, prompt: { text: 'Publish' }, settings: {} }, linked: [] };
+  const nodeFingerprint = createHash('sha256').update(canonicalRecoveryJson(graph)).digest('hex');
+  const graphVersion = createHash('sha256').update('node row versions').digest('hex');
+  const nodeAction = { ...activeAction(), node_id: nodeId, tries: 2, fingerprint: nodeFingerprint, kind: 'turn' };
+  it.each([
+    ['initial step crash before a response identity', { tries: 0 }],
+    ['evidence handoff before begin', { in_flight: false, kind: null, settled: 'evidence_only', pending: true }],
+    ['in-flight evidence report', { settled: 'evidence_only' }],
+    ['stranded after evidence checkpoint', { in_flight: false, kind: null, settled: 'evidence_only' }],
+  ] as const)('pauses the original scoped node action only: %s', async (_name, state) => {
+    candidates({ recent: ok([]), stranded: ok([{ instance_id: INSTANCE_ID }]) });
+    const action = { ...nodeAction, ...state };
+    checkpoint(action); enqueue('instance_plans', ok(null), true);
+    countRecentRespawns.mockResolvedValue(5); // The cap is irrelevant to a pause.
+    rpc.mockResolvedValueOnce({ data: {graph, version:graphVersion}, error: null }).mockResolvedValueOnce({ data: 'paused_execution_interrupted', error: null });
+    await expectResult(await GET(request()), 'paused_execution_interrupted');
+    expect(rpc.mock.calls).toEqual([
+      ['inspect_stalled_assistant_node', { p_action: action.id, p_instance: INSTANCE_ID, p_user: action.user_id,
+        p_site: action.site_id, p_revision: action.revision, p_node: nodeId, p_generation: action.tries }],
+      ['pause_stalled_assistant_turn', { p_instance: INSTANCE_ID, p_site: action.site_id, p_action: action.id,
+        p_user: action.user_id, p_revision: action.revision, p_node: nodeId, p_generation: action.tries,
+        p_fingerprint: nodeFingerprint, p_graph_version: graphVersion }],
+    ]);
+    expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  it.each(['missing generation','bad fingerprint','missing graph','edited inputs','changed during read','missing migration'])
+  ('never falls back to an unfenced pause or a new node writer: %s', async failure => {
+    candidates(); checkpoint({ ...nodeAction, ...(failure === 'bad fingerprint' && { fingerprint: 'invalid' }),
+      ...(failure === 'missing generation' && { tries: null }) }); enqueue('instance_plans', ok(null), true);
+    rpc.mockResolvedValueOnce({ data: failure === 'missing graph' ? null : { version: graphVersion,
+      graph: failure === 'edited inputs' ? { ...graph, target: { ...graph.target, prompt: 'changed' } } : graph }, error: null })
+      .mockResolvedValueOnce(failure === 'missing migration' ? { data: null, error: {} } : { data: 'skipped_changed_checkpoint', error: null });
+    const invalid = failure === 'bad fingerprint' || failure === 'missing generation';
+    await expectResult(await GET(request()), invalid ? 'skipped_unsafe_checkpoint'
+      : failure === 'missing migration' ? 'recovery_check_failed' : 'skipped_changed_checkpoint');
+    expect(rpc).toHaveBeenCalledTimes(invalid ? 0 : failure === 'missing graph' || failure === 'edited inputs' ? 1 : 2);
+    expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+  });
+  it.each([{ activity: ago(14 * MINUTE) }, { deadline: ago(-60 * MINUTE) }, { deadline: ago(14 * MINUTE) }])(
+    'leaves fresh or scheduled node handoffs alone: %j', async activity => {
+      candidates(); checkpoint({ ...nodeAction, ...activity, in_flight: false, kind: null, pending: true, settled: 'evidence_only' });
+      await expectResult(await GET(request()), 'healthy_or_fresh');
+      expect(rpc).not.toHaveBeenCalled();
+      expect(spawnSilentContinueWorkflow).not.toHaveBeenCalled();
+    });
+  it('retains existing bound recovery for an ordinary completed node checkpoint', async () => {
+    candidates(); checkpoint({ ...nodeAction, in_flight: false, kind: null }); enqueue('instance_plans', ok(null), true);
+    await expectResult(await GET(request()), 'respawned');
+    expect(spawnSilentContinueWorkflow).toHaveBeenCalledWith(expect.objectContaining({ userMessageLogId: nodeAction.id }),
+      { allowStaleInFlight: true, expectedRevision: nodeAction.revision });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+  it('retains ordinary recovery for a stale public completed contextual checkpoint', async () => {
+    candidates(); checkpoint({ ...activeAction({inFlight:false}), settled:'context' });
+    enqueue('instance_plans', ok(null), true);
+    await expectResult(await GET(request()), 'respawned');
+    expect(rpc).not.toHaveBeenCalled(); expect(spawnSilentContinueWorkflow).toHaveBeenCalledTimes(1);
   });
   it.each([undefined, '', ' \t '])('requires a configured nonblank secret: %j', async (configured) => {
     if (configured === undefined) delete process.env.CRON_SECRET;
@@ -220,9 +321,14 @@ describe('assistant respawn cron route (offline)', () => {
     expect(queries.stranded.select).toHaveBeenCalledWith('instance_id');
     expect(queries.stranded.eq.mock.calls).toEqual([
       ['log_type', 'user_action'], ['trusted_user_action', true],
-      ['details->>status', 'running'], ['details->assistant_recovery->>inFlight', 'true'],
+      ['details->>status', 'running'],
     ]);
-    expect(queries.stranded.gte).toHaveBeenCalledWith('created_at', ago(24 * 60 * MINUTE));
+    expect(queries.stranded.or.mock.calls).toEqual([
+      [`details->assistant_recovery->>retryNotBefore.is.null,details->assistant_recovery->>retryNotBefore.lte.${ago(15 * MINUTE)}`],
+      ['details->assistant_recovery->>inFlight.eq.true,details->assistant_recovery->>settledRecovery.in.(context,evidence_only)'],
+      [`created_at.gte.${ago(24 * 60 * MINUTE)},details->assistant_recovery->>retryNotBefore.gte.${ago(24 * 60 * MINUTE)},details->assistant_recovery->>lastActivityAt.gte.${ago(24 * 60 * MINUTE)}`],
+    ]);
+    expect(queries.stranded.is).toHaveBeenCalledWith('details->assistant_recovery->>lease_token', null);
     expect(queries.stranded.order).toHaveBeenCalledWith('created_at', { ascending: false });
     expect(queries.stranded.limit).toHaveBeenCalledWith(200);
     expect(stranded.logs.eq).toHaveBeenCalledWith('instance_id', 'stranded-instance');
@@ -234,7 +340,7 @@ describe('assistant respawn cron route (offline)', () => {
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledTimes(2);
     expect(spawnSilentContinueWorkflow).toHaveBeenNthCalledWith(2, {
       instanceId: 'stranded-instance', siteId: 'trusted-site', userId: 'trusted-user', userMessageLogId: 'trusted-user-log',
-    }, { allowStaleInFlight: true });
+    }, { allowStaleInFlight: true, expectedRevision: 'observed' });
     expect(from).toHaveBeenCalledTimes(9);
   });
 
@@ -249,6 +355,9 @@ describe('assistant respawn cron route (offline)', () => {
       'version:details->assistant_recovery->version', 'in_flight:details->assistant_recovery->inFlight',
       'activity:details->assistant_recovery->>lastActivityAt', 'kind:details->assistant_recovery->>inFlightKind',
       'revision:details->assistant_recovery->>revision', 'tries:details->assistant_recovery->respawnCount',
+      'fingerprint:details->assistant_recovery->>nodeFingerprint',
+      'settled:details->assistant_recovery->>settledRecovery', 'pending:details->assistant_recovery->settledTurnPending',
+      'deadline:details->assistant_recovery->>retryNotBefore',
       'catalog:details->assistant_recovery->execution->catalogUserSession', 'connector:details->assistant_recovery->execution->>connectorIdHint',
       'caller:details->assistant_recovery->execution->>callerSource',
       'conversation_only:details->assistant_recovery->conversationOnly', 'node_id:details->assistant_recovery->execution->>instanceNodeId',
@@ -308,7 +417,7 @@ describe('assistant respawn cron route (offline)', () => {
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledTimes(1);
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledWith({
       instanceId: INSTANCE_ID, siteId: action.site_id, userId: action.user_id, userMessageLogId: action.id,
-    }, { allowStaleInFlight: true });
+    }, { allowStaleInFlight: true, expectedRevision: 'observed' });
   });
 
   it.each([
@@ -379,7 +488,7 @@ describe('assistant respawn cron route (offline)', () => {
     await expectResult(await GET(request()), 'respawned');
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledWith({
       instanceId: INSTANCE_ID, siteId: 'trusted-site', userId: 'trusted-user', userMessageLogId: 'trusted-user-log',
-    }, { allowStaleInFlight: true, conversationOnly: true });
+    }, { allowStaleInFlight: true, expectedRevision: 'observed', conversationOnly: true });
   });
 
   it('retains conversation-only recovery after the first resumed turn saved its checkpoint', async () => {
@@ -389,7 +498,7 @@ describe('assistant respawn cron route (offline)', () => {
     enqueue('instance_plans', ok({ metadata: { requirement_id: 'requirement-1' } }), true);
     await expectResult(await GET(request()), 'respawned');
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledWith(expect.any(Object), {
-      allowStaleInFlight: true, conversationOnly: true,
+      allowStaleInFlight: true, expectedRevision: 'observed', conversationOnly: true,
     });
   });
 
@@ -454,7 +563,7 @@ describe('assistant respawn cron route (offline)', () => {
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledTimes(1);
     expect(spawnSilentContinueWorkflow).toHaveBeenCalledWith({
       instanceId: INSTANCE_ID, siteId: 'trusted-site', userId: 'trusted-user', userMessageLogId: 'trusted-user-log',
-    }, { allowStaleInFlight: true });
+    }, { allowStaleInFlight: true, expectedRevision: 'observed' });
     expect(countRecentRespawns).toHaveBeenCalledTimes(1);
     expect(from).toHaveBeenCalledTimes(6);
   });

@@ -7,6 +7,7 @@ import { start } from 'workflow/api';
 import { runAssistantWorkflow } from './workflow';
 import { AskSubmissionError, claimAskSubmission, firstAskInstanceId } from './ask-submission';
 import { assistantResponseStream } from './response-stream';
+import { NEW_ASK_NAME, scheduleNewAskTitle } from './new-ask-title';
 import { normalizePublishToolOverrides } from './publish-tool-overrides';
 import { approvedCommunityImport, assistantSkillSelectionSchema, resolveAssistantSkillSelection } from './skill-selection';
 import { canAccessSite } from '@/lib/security/site-access';
@@ -14,8 +15,9 @@ import { isSiteSkillManager } from '@/lib/services/site-skill-access';
 import { isNodeSpecificContext, NODE_CONTEXT_REQUIRES_NODE, NODE_CONTEXT_REQUIRES_NODE_MESSAGE } from './node-context-boundary';
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { assistantInstanceAccess } from '@/lib/security/assistant-instance-access';
-import { resolveAssistantRequestMode } from './execution-mode';
 import { isPlainPlanControlContext } from './plan-control-admission';
+import { confirmRecordTrash, parseRecordTrashConfirmation } from './confirm-record-trash';
+import { resolveAssistantRequestMode } from './execution-mode';
 
 // ------------------------------------------------------------------------------------
 // POST /api/robots/instance/assistant
@@ -43,19 +45,24 @@ const AssistantSchema = z.object({
   ...assistantSkillSelectionSchema.shape,
 });
 
+const screenNodeDenied=()=>NextResponse.json({success:false,execution_started:false,error:{
+  code:'SCREEN_HOST_REQUIRED',message:'A Canvas node requires the screen-bound assistant.'}},{status:409});
+
 export async function POST(request: NextRequest) {
   let claimedTurn: { instance_id: string; user_log_id: string } | undefined;
   try {
     const principal = await resolveToolRequestPrincipal(request);
     if (!principal) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     const rawBody = await request.json();
+    if (rawBody && typeof rawBody === 'object' && ['screen_context','collection_context','screen_read_only','screen_intent','screen_status','node_run_updated_at'].some(key => Object.hasOwn(rawBody,key))) {
+      return NextResponse.json({ success:false, execution_started:false, error:{code:'SCREEN_HOST_REQUIRED',message:'Use the screen-bound assistant endpoint.'} }, {status:400});
+    }
     // Do not log request payload: it can contain private context and prompts.
     
     let parsedBody;
     try {
       parsedBody = AssistantSchema.parse(rawBody);
     } catch (zodError: any) {
-      console.error('Validation Error:', zodError.errors || zodError.message);
       return NextResponse.json({ success: false, error: 'Invalid request data', details: zodError.errors }, { status: 400 });
     }
 
@@ -67,6 +74,8 @@ export async function POST(request: NextRequest) {
     if (parsedBody.connector_id_hint && (principal.internal || !principal.userId || !parsedBody.instance_id || parsedBody.instance_node_id)) {
       return NextResponse.json({ error: 'Connector selection requires an interactive instance conversation.' }, { status: 400 });
     }
+    if (parsedBody.instance_node_id && !parsedBody.instance_id) return NextResponse.json({success:false,execution_started:false,
+      error:{code:'NODE_INSTANCE_REQUIRED',message:'A node requires its persisted instance.'}}, {status:400});
     const hasNodeContext = isNodeSpecificContext(parsedBody.context);
     if (hasNodeContext && !parsedBody.instance_node_id) {
       return NextResponse.json({
@@ -81,17 +90,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Site access denied' }, { status: 403 });
     }
     
-    const executionRouting = site_id_for_validation ? await admitAssistantRouting(site_id_for_validation) : undefined;
-    if (site_id_for_validation && executionRouting) {
-      const hasCredits = await validateAssistantInferenceAdmission(site_id_for_validation, executionRouting);
-      if (!hasCredits) {
-        return NextResponse.json(
-          { success: false, error: 'Insufficient credits for assistant execution', code: 'INSUFFICIENT_CREDITS' },
-          { status: 402 }
-        );
-      }
-    }
-
     const {
       instance_id: providedInstanceId,
       instance_node_id: providedNodeId,
@@ -104,13 +102,6 @@ export async function POST(request: NextRequest) {
       system_prompt,
     } = parsedBody;
     const executionMode = resolveAssistantRequestMode(parsedBody.execution_mode, system_prompt);
-    // Legacy node callers may send only shared output preferences in context.
-    // Node execution is selected by the request-level node ID, not those fields.
-    const normalizedToolOverrides = providedNodeId ? normalizePublishToolOverrides(
-      parsedBody.context,
-      parsedBody.tool_overrides,
-    ) : parsedBody.tool_overrides;
-
     if (providedInstanceId && providedSiteId) {
       const { data: scope } = await supabaseAdmin.from('remote_instances')
         .select('site_id').eq('id', providedInstanceId).maybeSingle();
@@ -127,6 +118,13 @@ export async function POST(request: NextRequest) {
         code: 'ASSISTANT_REQUEST_ID_REQUIRED', message: 'A request ID is required for an interactive Ask submission.',
       } }, { status: 400 });
     }
+    const trashCommand = parseRecordTrashConfirmation(message);
+    if (trashCommand && (!catalogUserSession || !providedInstanceId || !verifiedUserId ||
+        trashCommand.siteId !== selectionSiteId || parsedBody.connector_id_hint || customTools.length || use_sdk_tools ||
+        parsedBody.tool_overrides || (system_prompt && system_prompt !== 'answer'))) {
+      return NextResponse.json({success:false,execution_started:false,error:{code:'RECORD_TRASH_SESSION_REQUIRED',
+        message:'Confirm from your signed-in Ask conversation in the same workspace.'}}, {status:403});
+    }
     let recordIds: string[] = [];
     if (catalogUserSession) {
       try { recordIds = linkedAskRecordIds(message); }
@@ -139,6 +137,37 @@ export async function POST(request: NextRequest) {
     }
     const leadBulkUserSession = principal.userSession === true && !principal.internal && !providedNodeId && expectedResults === 1;
     const leadBulkAdmission = leadBulkUserSession ? { lead_bulk_user_session: true } : {};
+    // Keep ordinary first-send credit and skill validation before allocating a
+    // conversation. A node caller must additionally pass the existing parent
+    // authorization (and for user sessions, the node RLS/type preflight).
+    let checkedParent: {site_id:string;user_id:string;status:string;is_archived:boolean}|undefined;
+    if (providedNodeId && providedInstanceId) {
+      const {data:parent,error}=await supabaseAdmin.from('remote_instances').select('site_id, user_id, status, is_archived').eq('id',providedInstanceId).single();
+      if(error || !parent || parent.site_id!==site_id_for_validation) return NextResponse.json({success:false,execution_started:false,error:'Instance unavailable'},{status:error?503:404});
+      const status=await assistantInstanceAccess(request,principal,{...parent,id:providedInstanceId},providedNodeId);
+      if(status===409) return screenNodeDenied();
+      if(status!==200) return NextResponse.json({success:false,execution_started:false,error:'Node unavailable'},{status});
+      if(parent.is_archived) throw new Error('instance_archived');
+      checkedParent=parent;
+    }
+    const executionRouting = site_id_for_validation ? await admitAssistantRouting(site_id_for_validation) : undefined;
+    if (site_id_for_validation && executionRouting) {
+      const hasCredits = await validateAssistantInferenceAdmission(site_id_for_validation, executionRouting);
+      if (!hasCredits) {
+        return NextResponse.json(
+          { success: false, error: 'Insufficient credits for assistant execution', code: 'INSUFFICIENT_CREDITS' },
+          { status: 402 }
+        );
+      }
+    }
+
+    // Legacy node callers may send only shared output preferences in context.
+    // Node execution is selected by the request-level node ID, not those fields.
+    const normalizedToolOverrides = providedNodeId ? normalizePublishToolOverrides(
+      parsedBody.context,
+      parsedBody.tool_overrides,
+    ) : parsedBody.tool_overrides;
+
     const requestedImport = approvedCommunityImport(message);
     const trustedImportUserId = verifiedUserId && z.string().uuid().safeParse(verifiedUserId).success
       ? verifiedUserId : null;
@@ -162,9 +191,9 @@ export async function POST(request: NextRequest) {
     let userId: string | undefined;
     let instanceStatus: string | undefined;
     let created = false;
+    let createdRevision: string | undefined;
     let observeFirstSend = false;
     const connectorIdHint = parsedBody.connector_id_hint;
-    let planControlSession = false;
 
     if (!instanceId) {
       const { data: site, error } = await supabaseAdmin.from('sites').select('id,user_id').eq('id', siteId).single();
@@ -174,12 +203,13 @@ export async function POST(request: NextRequest) {
       if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
       const reservedId = parsedBody.request_id && firstAskInstanceId(siteId, userId, principal.internal, parsedBody.request_id);
       const inserted = await supabaseAdmin.from('remote_instances').insert({
-        ...(reservedId ? { id: reservedId } : {}), name: 'Assistant Session', instance_type: 'ubuntu',
+        ...(reservedId ? { id: reservedId } : {}), name: NEW_ASK_NAME, instance_type: 'ubuntu',
         status: 'uninstantiated', site_id: siteId, user_id: userId, created_by: userId, timeout_hours: 1,
-      }).select('id').single();
+      }).select('id,updated_at').single();
       if (!inserted.error && inserted.data?.id && (!reservedId || inserted.data.id === reservedId)) {
         instanceId = inserted.data.id;
         created = true;
+        createdRevision = inserted.data.updated_at;
       } else if (reservedId && inserted.error?.code === '23505') {
         // A concurrent creation must pass existing-row authorization as well.
         instanceId = reservedId;
@@ -190,25 +220,27 @@ export async function POST(request: NextRequest) {
     }
     if (!instanceId) throw new AskSubmissionError('ASSISTANT_ADMISSION_UNCONFIRMED');
 
+    let planControlSession = false;
     if (!created) {
-      const { data: instance, error } = await supabaseAdmin.from('remote_instances')
+      const { data: instance, error } = checkedParent ? {data:checkedParent,error:null} : await supabaseAdmin.from('remote_instances')
         .select('site_id, user_id, status, is_archived').eq('id', instanceId).single();
       if (error || !instance || !site_id_for_validation || instance.site_id !== site_id_for_validation ||
           (!providedInstanceId && instance.user_id !== userId)) {
         return NextResponse.json({ error: 'Instance not found' }, { status: 404 });
       }
-      const rowAccess = await assistantInstanceAccess(request, principal, { ...instance, id: instanceId });
+      const rowAccess = checkedParent ? 200 : await assistantInstanceAccess(request, principal, { ...instance, id: instanceId });
       if (rowAccess !== 200) return NextResponse.json({ error: rowAccess === 503 ? 'Instance verification unavailable' : 'Instance unavailable' }, { status: rowAccess });
       if (instance.is_archived === true) throw new Error('instance_archived');
       siteId = instance.site_id;
       userId = principal.internal ? providedUserId || instance.user_id : principal.userId!;
       instanceStatus = instance.status || 'running';
-      // Admit a capability, never a target or execution inferred from the message.
+      // Admit the capability, not a command. Only an actual native tool call
+      // made during this human turn may request a specific plan transition.
       planControlSession = Boolean(providedInstanceId && catalogUserSession && verifiedUserId && instance.user_id === verifiedUserId &&
         (!system_prompt || system_prompt === 'answer') && !connectorIdHint && !customTools.length && !use_sdk_tools &&
-        !normalizedToolOverrides && !recordIds.length && !approvedImport && selectedSkills.skill_mode === 'auto' &&
+        !normalizedToolOverrides && !recordIds.length && !trashCommand && !approvedImport && selectedSkills.skill_mode === 'auto' &&
         !selectedSkills.skills.length && isPlainPlanControlContext(parsedBody.context));
-      if (recordIds.length && instance.user_id !== principal.userId) {
+      if ((recordIds.length || trashCommand) && instance.user_id !== principal.userId) {
         return NextResponse.json({ success: false, execution_started: false, error: {
           code: 'ASK_RECORDS_REQUIRE_OWNER', message: 'Use your own Ask conversation to reference private Records.',
         } }, { status: 403 });
@@ -238,6 +270,9 @@ export async function POST(request: NextRequest) {
         code: 'ASSISTANT_REQUEST_RECORDED' }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
     }
     claimedTurn = turn;
+    if (trashCommand && verifiedUserId) return await confirmRecordTrash(request, {
+      actor: verifiedUserId, siteId, instanceId, actionId:userAction.id, recordId:trashCommand.recordId,
+    });
     // Persisting a conversational turn must not implicitly resume plans or advance
     // requirement execution, even for its owner. Changes and explicit retries go
     // through the requirements command queue, which arbitrates execution claims.
@@ -256,15 +291,20 @@ export async function POST(request: NextRequest) {
       expectedResults,
       parsedBody.context,
       normalizedToolOverrides,
-      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting,
-        ...(planControlSession && { planControlSession: true }),
+      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);
 
-    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal });
+    if (createdRevision && catalogUserSession && verifiedUserId && !recordIds.length && !approvedImport) {
+      scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
+    }
+    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
+      actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } });
 
   } catch (err: any) {
+    if (err instanceof Error && err.message==='screen_node_required') return screenNodeDenied();
+    if (err instanceof Error && err.message==='generic_node_unavailable') return NextResponse.json({success:false,execution_started:false,error:'Node unavailable'},{status:404});
     if (claimedTurn) {
       // The workflow SDK has no idempotency key. A rejected start may have
       // committed: do not retry, mark the owner failed, or invite another send.

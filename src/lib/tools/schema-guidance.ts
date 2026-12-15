@@ -1,0 +1,2 @@
+/** Model-facing guidance only. Discovery never substitutes for authorization or argument validation. */
+export const TOOL_SCHEMA_GUIDANCE = 'If you know the exact tool name, skip search. Call it using the complete parameters schema already returned for that tool in this scope; if the schema is missing or partial, or availability is describe_required, use describe first. When searching, wait for the results before deciding whether describe is needed. Never guess parameters or call manual_only tools.';

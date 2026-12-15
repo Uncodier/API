@@ -357,6 +357,8 @@ export async function createInstancePlanCore(params: any, options: PlanAuthoring
     progress_percentage: 0,
     steps: planSteps,
     metadata: {
+      ...(options.definitionOnly && options.enrolledAction && !effectiveRequirementId && !validatedData.is_template
+        ? { orphan_plan_action_id: options.enrolledAction } : {}),
       ...(validatedData.is_template ? { workflow_template: true } : {}),
       ...(effectiveRequirementId
         ? { requirement_id: effectiveRequirementId }

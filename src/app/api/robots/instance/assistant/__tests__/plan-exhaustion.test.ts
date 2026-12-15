@@ -140,13 +140,16 @@ describe('interactive plan exhaustion and safe resumption', () => {
     expect(h.completeUserMessageStep).toHaveBeenCalledWith('route-user-log', 0);
   });
 
-  it('fails operationally with sanitized text when writing its error log fails', async () => {
+  it('does not announce a pause or a failure if its status cannot be confirmed', async () => {
     const h = harness();
     const original = new Error('Context failed');
     h.prepareAssistantContext.mockRejectedValue(original);
-    h.markAssistantFailedStep.mockRejectedValue(new Error('Error log unavailable'));
-    await expect(h.run()).rejects.toThrow('Assistant failure could not be persisted; operational reconciliation required');
-    expect(h.markAssistantFailedStep).toHaveBeenCalled();
+    h.pauseInterruptedAssistantStep.mockResolvedValue('unconfirmed');
+    const result = await h.run();
+    expect(result).toMatchObject({ success:false, execution_status:'unconfirmed' });
+    expect(JSON.stringify(result)).not.toContain(original.message);
+    expect(h.pauseInterruptedAssistantStep).toHaveBeenCalledTimes(1);
+    expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
   });
 
   it('returns exhaustion after ten unfinished turns without completing the step', async () => {
@@ -253,11 +256,10 @@ describe('interactive plan exhaustion and safe resumption', () => {
       return write(request, options);
     });
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, 'Finished'));
-    expect(await h.run()).toMatchObject({ success: false, execution_status: 'failed' });
-    expect(h.markAssistantFailedStep).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.any(String),
-      expect.stringContaining('Failed to persist plan step completion: completion unavailable'), expect.any(String), 0);
+    expect(await h.run()).toMatchObject({ success: false, execution_status: 'paused', reason:'execution_interrupted' });
+    expect(h.pauseInterruptedAssistantStep).toHaveBeenCalledWith(expect.objectContaining({ userMessageLogId:'user-log' }), 'execution_interrupted');
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
-    expect(h.markAssistantFailedStep).toHaveBeenCalledTimes(1);
+    expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
     expect(h.redis.eval).toHaveBeenCalledTimes(1);
     expect(h.persisted.steps[0]).toMatchObject({ status: 'in_progress', result: { assistant_execution: { state: 'running' } } });
     expect(h.persisted.steps[1].status).toBe('pending');

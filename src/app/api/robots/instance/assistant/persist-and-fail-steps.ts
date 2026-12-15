@@ -40,9 +40,9 @@ export async function markAssistantFailedStep(
   });
 }
 
-export async function completeUserMessageStep(logId: string, expectedGeneration?: number): Promise<void> {
+export async function completeUserMessageStep(logId: string, expectedGeneration?: number, waitingPlanId?: string): Promise<void> {
   'use step';
-  const saved = await setUserMessageStatus(logId, 'completed', expectedGeneration);
+  const saved = await setUserMessageStatus(logId, 'completed', expectedGeneration, waitingPlanId);
   if (expectedGeneration !== undefined && !saved) throw new RecoveryError('inactive');
 }
 

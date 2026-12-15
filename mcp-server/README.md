@@ -12,6 +12,25 @@ MCP (Model Context Protocol) server that exposes the same agent tools used by th
 - **stdio** (this folder): run `npm run mcp`; Cursor or other clients spawn the process and talk over stdin/stdout.
 - **HTTP**: deploy your API and expose `POST /api/mcp`; clients connect to your URL with an API key.
 
+## Discover tools by workspace screen
+
+In local `tools/list` results, each direct tool's `_meta["makinari.com/relevantScreens"]`
+contains workspace navigation keys. `[]` means no recommended screen. The remote
+proxy passes the remote server's catalog through without adding local hints.
+
+For tools behind the ordinary native `tools` router, `list`, `search` and `describe`
+return `relevantScreens` on permitted native tools. For example, to narrow native
+results to tools useful on Campaigns, call:
+
+```json
+{"method":"tools/call","jsonrpc":"2.0","id":2,"params":{"name":"tools","arguments":{"action":"list","screen":"campaigns"}}}
+```
+
+The optional `screen` is an exact key for `list` and `search`, not a URL. Omit it
+for normal discovery. It does not filter connected-account results or change
+private screen-host catalogs. Relevance does not grant permission, select a host,
+or provide the current page, selected record, or prompt to a tool.
+
 ## Environment variables
 
 | Variable | Required | Default | Description |

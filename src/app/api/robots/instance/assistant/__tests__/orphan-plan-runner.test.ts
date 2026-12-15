@@ -1,0 +1,435 @@
+import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
+import { checkSiteInferenceAdmission } from '@/lib/services/robot-instance/assistant-inference-admission';
+import { turn } from './assistant-turn-fixture';
+import { randomUUID } from 'node:crypto';
+import { harness, clone } from './helpers/plan-exhaustion-runtime';
+import { orphanToolPolicy, orphanStepHost } from '../orphan-step-host';
+
+jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
+
+function fixture() {
+  const h = harness();
+  const claim = { plan_id: randomUUID(), instance_id: randomUUID(), site_id: randomUUID(), user_id: randomUUID(), claim_id: randomUUID() };
+  const token = randomUUID();
+  Object.assign(h.context.executionOptions, { instance_id: claim.instance_id, user_id: claim.user_id, site_id: claim.site_id });
+  Object.assign(h.context.instance, { user_id: claim.user_id });
+  Object.assign(h.persisted, { id: claim.plan_id, metadata: { orphan_plan_action_id: randomUUID() } });
+  delete h.persisted.steps[0].result; // Only pristine steps can be enrolled.
+  let revision = 0;
+  h.updateInstancePlanCore.mockImplementation(async (patch, options) => {
+    expect(options).toEqual({ trustedRunner: true, expectedUpdatedAt: h.persisted.updated_at, orphanActorId: claim.user_id });
+    for (const step of patch.steps) Object.assign(h.persisted.steps.find((s: any) => s.id === step.id), clone(step));
+    if (patch.status) h.persisted.status = patch.status;
+    h.persisted.updated_at = `revision-${++revision}`;
+    return { success: true, data: { updated_at: h.persisted.updated_at } };
+  });
+  const run = (last: false | 'step' | 'workflow' = false) => h.planSteps.executePlanStep(h.context, { id: claim.plan_id }, { id: 'step-1' }, undefined, token, claim, last);
+  return { h, claim, run, token };
+}
+
+const call = (id = randomUUID()) => ({id, name:'record', args:{}});
+const modelInput = { system:'', messages:[], tools:[], maxOutputTokens:1 };
+function nativeRecord(policy: ReturnType<typeof orphanToolPolicy>, action: string, execute: () => Promise<any>) {
+  const id = randomUUID();
+  const [record] = policy.decorate([{name:'record',description:'',parameters:{},execute:async () => {
+    if (action !== 'list') await policy.decorate.beforeEffect('record', {action});
+    return execute();
+  }}]);
+  return policy.boundary.executeTool(call(id), () => record.execute({action})).then(reply => ({
+    role:'tool', name:'record', tool_call_id:id, content:JSON.stringify(reply),
+  }));
+}
+
+it('consumes and CAS-saves exactly one guarded turn per invocation, then resumes only its own saved history', async () => {
+  const { h, run, claim, token } = fixture();
+  const receipt = {role: 'tool', content: 'Confirmed observation'};
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    expect(ctx).toMatchObject({ callerSource: 'background', executionMode: 'harness', customTools: [{name:'plan_result'}] });
+    expect(ctx.recoveryScope).toBeUndefined(); expect(ctx.planControlSession).toBeUndefined();
+    expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({ state:'exhausted', turns:0, messages });
+    await orphanStepHost(ctx)!.boundary.beforeModel(modelInput);
+    return h.result([...messages, receipt]);
+  }).mockImplementationOnce(async (ctx, messages) => {
+    expect(messages.at(-1)).toEqual(receipt);
+    await ctx.customTools[0].execute({ status: 'completed', summary: 'Observation delivered' });
+    return h.result(messages);
+  });
+  expect((await run()).executionStatus).toBe('checkpointed');
+  expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({ state:'exhausted', orphan_plan_claim_id: claim.claim_id, turns:1 });
+  expect((await run()).executionStatus).toBe('completed');
+  expect(h.persisted.steps[0].actual_output).toBe('Observation delivered');
+  expect(h.query.eq).toHaveBeenCalledWith('user_id', claim.user_id);
+  expect(h.confirmedPlanControlStart).not.toHaveBeenCalled();
+  expect(h.checkClaim.mock.calls).toEqual(h.checkClaim.mock.calls.map(() => ['orphan_plan_claim_active', { p_plan_id: claim.plan_id, p_claim_id: claim.claim_id }]));
+  expect(h.checkClaim.mock.calls.length).toBeGreaterThanOrEqual(8);
+  expect(h.redis.eval.mock.calls.every(([script, , key, t]) => script.includes('EXPIRE') && key === `workflow_lock:plan:${claim.plan_id}` && t === token)).toBe(true);
+});
+
+it.each(['claim', 'redis', 'actor', 'foreign-checkpoint', 'awaiting-input', 'legacy'])('rejects %s before effects', async kind => {
+  const { h, run } = fixture();
+  if (kind === 'claim') h.checkClaim.mockResolvedValue({data: false});
+  if (kind === 'redis') h.redis.eval.mockResolvedValue(0);
+  if (kind === 'actor') h.context.executionOptions.user_id = randomUUID();
+  if (kind.includes('checkpoint') || kind === 'awaiting-input') h.persisted.steps[0].result = { assistant_execution: {
+    state: 'exhausted', orphan_plan_claim_id: randomUUID(), awaitingInput: kind === 'awaiting-input' } };
+  const execution = kind === 'legacy' ? h.planSteps.executePlanStep(h.context, h.persisted, h.persisted.steps[0]) : run();
+  await expect(execution).rejects.toThrow();
+  expect(h.processAssistantTurn).not.toHaveBeenCalled(); expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
+});
+
+it.each(['claim', 'redis', 'cas'])('never overwrites or replays an unconfirmed effect after losing %s', async kind => {
+  const { h, run } = fixture();
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const reply = await nativeRecord(orphanStepHost(ctx)!, 'create', async () => ({success:true, data:{id:randomUUID()}}));
+    if (kind === 'claim') h.checkClaim.mockResolvedValue({data:false});
+    if (kind === 'redis') h.redis.eval.mockResolvedValue(0);
+    if (kind === 'cas') h.updateInstancePlanCore.mockRejectedValueOnce(new Error('CAS rejected'));
+    return h.result([...messages, reply]);
+  });
+  await expect(run()).rejects.toThrow();
+  expect(h.persisted.steps[0].result.assistant_execution.state).toBe('running');
+  await expect(run()).rejects.toThrow();
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+});
+
+it.each(['needs_input', 'exhausted', 'failed'])('saves %s truthfully without starting the next step', async status => {
+  const { h, run } = fixture();
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    if (status !== 'exhausted') await ctx.customTools[0].execute(status === 'failed' ? { status, summary:'Could not proceed' } : { status, question:'Which inventory?' });
+    return h.result(messages, true, 'Plain text is not completion');
+  });
+  expect((await run('step')).executionStatus).toBe(status === 'failed' ? 'exhausted' : status);
+  expect(h.persisted.status).toBe('paused');
+  expect(h.persisted.steps[1].status).toBe('pending');
+});
+
+it.each([false,true])('saves only pre-effect history on site admission denial (resuming=%s)', async resuming => {
+  const { h, run, claim } = fixture();
+  if (resuming) {
+    h.processAssistantTurn.mockImplementationOnce(h.doTurn);
+    expect((await run()).executionStatus).toBe('checkpointed');
+  }
+  const history = h.persisted.steps[0].result?.assistant_execution?.messages;
+  const t = turn();
+  t.executor.mockImplementation(async (messages, _instance, options) => {
+    messages.push({ role:'assistant', content:'Never persist an in-flight mutation' });
+    await checkSiteInferenceAdmission(options.executionBoundary, async () => {throw new InsufficientCreditsError('Site admission denied');});
+  });
+  h.processAssistantTurn.mockImplementationOnce(t.run);
+  expect(await run()).toMatchObject({ executionStatus:'exhausted', creditExhausted:true, turns:0 });
+  const cp = h.persisted.steps[0].result.assistant_execution;
+  expect(cp).toMatchObject({ version:1, state:'exhausted', manualResumeOnly:true, orphan_plan_claim_id:claim.claim_id,
+    resultContractVersion:2, turns:resuming ? 1 : 0 });
+  expect(cp.messages.length).toBeGreaterThan(0);
+  if (resuming) expect(cp.messages).toEqual(history);
+  expect(JSON.stringify(cp.messages)).not.toContain('in-flight mutation');
+  await expect(run()).rejects.toThrow('cannot be resumed');
+  expect(t.executor).toHaveBeenCalledTimes(1);
+  // The DB's explicit start binding has already restored plan.status. Its
+  // runner must consume the saved history, not the original pending prompt.
+  const action = randomUUID();
+  const ctx = { ...h.context, recoveryScope: { userMessageLogId: action } } as typeof h.context;
+  h.updateInstancePlanCore.mockResolvedValue({ success:true });
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    expect(messages).toEqual(cp.messages);
+    await ctx.customTools[0].execute({status:'completed',summary:'Completed after funding'});
+    return h.result(messages);
+  });
+  expect((await h.planSteps.executePlanStep(ctx, {id:claim.plan_id}, {id:'step-1'}, action, randomUUID())).executionStatus).toBe('completed');
+  expect(h.confirmedPlanControlStart).toHaveBeenCalledTimes(1);
+});
+
+it.each(['tool-denial','lookalike','result','unverified','settlement'])('does not report unproven credit denial or discard safe read history on %s', async kind => {
+  const { h, run, claim } = fixture();
+  h.processAssistantTurn.mockImplementationOnce(h.doTurn);
+  await run();
+  const prior = clone(h.persisted.steps[0].result.assistant_execution);
+  const error = kind === 'tool-denial' ? new InsufficientCreditsError('Record operation denied') :
+    Object.assign(new Error('Not admission proof'), {name:kind === 'settlement' ? 'OpenRouterBillingError' : kind === 'unverified' ? 'Error' : 'InsufficientCreditsError'});
+  const t = turn();
+  t.executor.mockImplementationOnce(async (messages, _instance, options) => {
+    messages.push({role:'assistant',content:'In-flight data, not an acknowledged observation'});
+    if (kind === 'result') return {creditExhausted:true};
+    if (kind === 'unverified' || kind === 'lookalike') await checkSiteInferenceAdmission(options.executionBoundary, async () => {throw error;});
+    throw error;
+  });
+  h.processAssistantTurn.mockImplementationOnce(t.run);
+  const failed = run();
+  if (kind === 'unverified') await expect(failed).rejects.toBe(error);
+  else await expect(failed).resolves.toMatchObject({executionStatus:'reconciliation_required'});
+  expect(h.persisted.steps[0].result.assistant_execution).toEqual(kind === 'unverified' ? prior : {
+    ...prior, state:'running', billingUnconfirmed:true,
+  });
+  if (kind !== 'unverified') {
+    await expect(run()).rejects.toThrow('uncertain');
+    const action = randomUUID();
+    const manual = {...h.context, recoveryScope:{userMessageLogId: action}} as typeof h.context;
+    await expect(h.planSteps.executePlanStep(manual, {id:claim.plan_id}, {id:'step-1'}, action, randomUUID())).rejects.toThrow('uncertain');
+  }
+  expect(t.executor).toHaveBeenCalledTimes(1);
+});
+
+it.each([false,true])('returns a terminal stop after billing-marker CAS failure (committed=%s)', async committed => {
+  const {h,run,claim} = fixture();
+  h.processAssistantTurn.mockImplementationOnce(async () => {
+    const commit = h.updateInstancePlanCore.getMockImplementation()!;
+    h.updateInstancePlanCore.mockImplementationOnce(async (patch, options) => {
+      expect(options.expectedUpdatedAt).toBe(h.persisted.updated_at);
+      expect(patch.steps[0].result.assistant_execution).toMatchObject({state:'running', billingUnconfirmed:true, orphan_plan_claim_id:claim.claim_id});
+      if (committed) await commit(patch, options);
+      throw new Error('Billing marker unacknowledged');
+    });
+    return {creditExhausted:true};
+  });
+  await expect(run()).resolves.toMatchObject({executionStatus:'reconciliation_required'});
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(2);
+  expect(h.persisted.steps[0].result.assistant_execution.state).toBe(committed ? 'running' : 'exhausted');
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+});
+
+it('fails closed on a credit checkpoint CAS error and does not replay', async () => {
+  const {h,run} = fixture(); const t = turn();
+  t.executor.mockImplementationOnce(async (_m,_i,opts) => {
+    h.updateInstancePlanCore.mockRejectedValueOnce(new Error('Checkpoint acknowledgement lost'));
+    await checkSiteInferenceAdmission(opts.executionBoundary, async () => {throw new InsufficientCreditsError('Not admitted');});
+  });
+  h.processAssistantTurn.mockImplementationOnce(t.run);
+  await expect(run()).resolves.toMatchObject({executionStatus:'reconciliation_required'});
+  expect(h.persisted.steps[0].result.assistant_execution.state).toBe('exhausted');
+  expect(t.executor).toHaveBeenCalledTimes(1);
+});
+
+it('narrows trusted tool definitions before routing; denies destructive actions and freezes after an unconfirmed write', async () => {
+  const names = ['plan_result','webSearch','skill_lookup','instance_history','record','record_category',
+    'start_plan','tools','hr_admin','use_composio_tools','leads_bulk_operations','instance_plan','record_delete'];
+  const check = jest.fn(async () => {});
+  const execute = jest.fn(async (_args: any) => ({success: true, data:{id:randomUUID()}}));
+  const gate = jest.fn(async () => {});
+  const policy = orphanToolPolicy(check, gate);
+  const tools = policy.decorate(names.map(name => ({ name, description:'', parameters:{}, execute:async (args: any) => {
+    if (name === 'record' && args.action !== 'list') await policy.decorate.beforeEffect('record', args);
+    return execute(args);
+  } })));
+  expect(tools.map(t => t.name)).toEqual(names.slice(0,6));
+  const record = tools.find(t => t.name === 'record')!;
+  expect(record.parameters.properties.action.enum).toEqual(['list','create','update']);
+  for (const action of ['delete', 'bulk_create', 'bulk_update', 'bulk_delete']) {
+    await expect(record.execute({ action, items:[{title:'A'}, {title:'B'}] })).rejects.toThrow('Action unavailable');
+  }
+  await expect(tools.at(-1)!.execute({action:'create'})).rejects.toThrow();
+  expect(execute).not.toHaveBeenCalled();
+  expect(gate).not.toHaveBeenCalled();
+  await policy.boundary.executeTool(call(), () => record.execute({action:'create'}));
+  execute.mockRejectedValueOnce(new Error('Unconfirmed response'));
+  await expect(policy.boundary.executeTool(call(), () => record.execute({action:'update'}))).rejects.toThrow();
+  await expect(record.execute({action:'update'})).rejects.toThrow('reconciliation');
+  expect(() => policy.assertConfirmed()).toThrow();
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
+
+it('does not dispatch the second Records write after a pause between items', async () => {
+  let active = true;
+  const check = async () => { if (!active) throw new Error('Claim revoked'); };
+  const write = jest.fn(async () => { active = false; return {success:true, data:{id:randomUUID()}}; });
+  const policy = orphanToolPolicy(check, async () => {});
+  const [records] = policy.decorate([{name:'record', description:'', parameters:{}, execute:async args => { await policy.decorate.beforeEffect('record', args); return write(); }}]);
+  await policy.boundary.executeTool(call(), () => records.execute({action:'create', title:'First'}));
+  await expect(records.execute({action:'create', title:'Second'})).rejects.toThrow('Claim revoked');
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it.each(['create','update'])('moves only a %s through the acknowledged gate, then saves its actual observation', async action => {
+  const { h, run, claim } = fixture();
+  const read = {role:'tool',content:'Earlier observed value'};
+  h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => h.result([...messages, read]));
+  await run();
+  const prior = clone(h.persisted.steps[0].result.assistant_execution);
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const policy = orphanStepHost(ctx)!;
+    expect(h.persisted.steps[0].result.assistant_execution).toEqual(prior);
+    const reply = await nativeRecord(policy, action, async () => {
+      expect(h.persisted.steps[0].result.assistant_execution).toEqual({...prior, state:'running'});
+      return {success:true, data:{id:randomUUID()}};
+    });
+    expect(h.persisted.steps[0].result.assistant_execution.state).toBe('running');
+    return h.result([...messages,reply]);
+  });
+  await expect(run()).resolves.toMatchObject({executionStatus:'checkpointed'});
+  expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({state:'exhausted', turns:2, orphan_plan_claim_id:claim.claim_id});
+  expect(h.persisted.steps[0].result.assistant_execution.messages.at(-1).name).toBe('record');
+});
+
+it.each(['read-failure','gate-rejected','gate-ack-lost'])('does not dispatch a write and preserves authoritative state on %s', async kind => {
+  const {h,run} = fixture(); const write = jest.fn();
+  h.processAssistantTurn.mockImplementationOnce(async (ctx,messages) => {
+    const policy = orphanStepHost(ctx)!;
+    const cp = h.persisted.steps[0].result.assistant_execution;
+    expect(cp).toMatchObject({state:'exhausted', messages, turns:0});
+    if (kind === 'read-failure') return nativeRecord(policy, 'list', async () => { throw new Error('Read failed'); });
+    const commit = h.updateInstancePlanCore.getMockImplementation()!;
+    h.updateInstancePlanCore.mockImplementationOnce(async (...args) => {
+      if (kind === 'gate-ack-lost') await commit(...args);
+      return {success:true}; // Missing acknowledgement, possibly after commit
+    });
+    return nativeRecord(policy, 'create', write);
+  });
+  await expect(run()).rejects.toThrow();
+  expect(write).not.toHaveBeenCalled();
+  const state = h.persisted.steps[0].result.assistant_execution.state;
+  expect(state).toBe(kind === 'gate-ack-lost' ? 'running' : 'exhausted');
+  if (state === 'running') await expect(run()).rejects.toThrow('uncertain');
+});
+
+it.each(['missing-history','lost-reply','late-credit-denial','late-credit-result'])('never releases a potential write on %s', async kind => {
+  const {h,run} = fixture(); const t = turn();
+  const effect = jest.fn(async () => ({success:true, data:{id:randomUUID()}}));
+  t.getTools.mockImplementationOnce(async (...args) => args[11]([{name:'record', description:'',parameters:{},execute:async (input: any) => { await args[11].beforeEffect('record', input); return effect(); }}]));
+  t.executor.mockImplementationOnce(async (messages, _instance, opts) => {
+    await opts.executionBoundary.executeTool(call(), () => opts.custom_tools[0].execute({action:'update'}));
+    if (kind === 'late-credit-result') return {creditExhausted:true};
+    if (kind === 'late-credit-denial') await checkSiteInferenceAdmission(opts.executionBoundary, async () => {throw new InsufficientCreditsError('Not admitted');});
+    return h.result(kind === 'missing-history' ? [] : messages);
+  });
+  h.processAssistantTurn.mockImplementationOnce(t.run);
+  if (kind === 'late-credit-result') await expect(run()).resolves.toMatchObject({executionStatus:'reconciliation_required'});
+  else await expect(run()).rejects.toThrow();
+  expect(effect).toHaveBeenCalledTimes(1);
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(2); // Start + write gate only.
+  expect(h.persisted.steps[0].result.assistant_execution.billingUnconfirmed).toBeUndefined();
+  expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({state:'running',turns:0});
+  await expect(run()).rejects.toThrow('uncertain');
+});
+
+it('does not let a delayed read attempt dispatch after a newer attempt advanced the revision', async () => {
+  const {h,run} = fixture(); const write = jest.fn();
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  h.processAssistantTurn.mockImplementationOnce(async ctx => {
+    entered(); await resume;
+    return nativeRecord(orphanStepHost(ctx)!, 'create', write);
+  }).mockImplementationOnce(async (_ctx, messages) => h.result([...messages, {role:'assistant',content:'Read complete'}]));
+  const stale = run(); await waiting;
+  try { await expect(run()).resolves.toMatchObject({executionStatus:'checkpointed'}); }
+  finally { release(); }
+  await expect(stale).rejects.toThrow(); // The fixture rejects a stale expectedUpdatedAt just like the DB CAS.
+  expect(write).not.toHaveBeenCalled();
+  expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({state:'exhausted',turns:1});
+});
+
+function failedReport(ctx: any, messages: any[], summary: string, h: ReturnType<typeof harness>) {
+  const args = {status:'failed', summary}, id = randomUUID();
+  return ctx.customTools.find((t: any) => t.name === 'plan_result').execute(args).then((reply: any) => ({
+    ...h.result([...messages, {role:'assistant', tool_calls:[{id,type:'function',function:{name:'plan_result',arguments:JSON.stringify(args)}}]},
+      {role:'tool',name:'plan_result',tool_call_id:id,content:JSON.stringify(reply)}]),
+    steps:[{toolCalls:[{toolName:'plan_result',toolCallId:id,args}], toolResults:[{toolName:'plan_result',toolCallId:id,result:reply,isError:false}]}],
+  }));
+}
+
+it('continues the failed step with its actual receipt and bounded report, then hands the result to the next step', async () => {
+  const {h,run,claim,token} = fixture(), id = randomUUID(), secret = randomUUID();
+  const write = jest.fn(async () => ({success:true,data:{id}}));
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const receipt = await nativeRecord(orphanStepHost(ctx)!, 'create', write);
+    return failedReport(ctx,[...messages, receipt],`Need review\nBearer ${secret}\u0000 ${'a'.repeat(4500)}`,h);
+  });
+  const partial = await run();
+  expect(partial.executionStatus).toBe('checkpointed');
+  expect(JSON.stringify(partial)).not.toContain(secret);
+  const saved = h.persisted.steps[0];
+  expect(saved).toMatchObject({status:'in_progress',retry_count:1,completed_at:null});
+  const prior = clone(saved.result.assistant_execution.messages);
+  expect(JSON.stringify(saved)).not.toContain(secret);
+  expect(saved.actual_output).toHaveLength(2000);
+  expect(prior.at(-1)).toMatchObject({role:'user'});
+  expect(prior.at(-1).content).toContain(id);
+  expect(prior.at(-1).content).toContain('Continue the SAME step');
+  expect(prior.at(-2).name).toBe('plan_result');
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    expect(messages).toEqual(prior); expect(ctx.systemPrompt).not.toContain('Need review');
+    const reused = await nativeRecord(orphanStepHost(ctx)!, 'create', write);
+    expect(JSON.parse(reused.content).orphan_effect_receipt.reused).toBe(true);
+    await ctx.customTools[0].execute({status:'completed',summary:'Verified inventory'});
+    return h.result([...messages,reused]);
+  });
+  expect((await run()).executionStatus).toBe('completed'); expect(write).toHaveBeenCalledTimes(1);
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const evidence = messages.at(-1);
+    expect(evidence).toMatchObject({role:'user'});
+    for (const value of ['Prior completed steps', 'Verified inventory', id]) expect(evidence.content).toContain(value);
+    expect(ctx.systemPrompt).not.toContain(id); await ctx.customTools[0].execute({status:'completed',summary:'Review delivered'});
+    return h.result(messages);
+  });
+  expect((await h.planSteps.executePlanStep(h.context, {id:claim.plan_id}, {id:'step-2'}, undefined, token, claim)).executionStatus).toBe('completed');
+});
+
+it('charges the durable model recovery budget across invocations and pauses instead of failing or advancing', async () => {
+  const {h,run} = fixture();
+  h.processAssistantTurn.mockImplementation((ctx, messages) => failedReport(ctx,messages,'Source unavailable',h));
+  for (const status of ['checkpointed','checkpointed','exhausted']) expect((await run()).executionStatus).toBe(status);
+  expect(h.persisted.status).toBe('paused');
+  expect(h.persisted.steps[0]).toMatchObject({status:'in_progress', retry_count:3, actual_output:'Source unavailable',
+    error_message:expect.stringContaining('budget exhausted'), result:{assistant_execution:{recoveryBudgetExhausted:true,turns:3}}});
+  expect(h.persisted.steps[1].status).toBe('pending');
+});
+
+it.each([['turn_interrupted','interrupted'],['execution_boundary','execution boundary'],['provider_unavailable','provider'],
+  ['checkpoint_unavailable','checkpoint']] as const)('grounds %s feedback in the last acknowledged history', async (failure, expected) => {
+  const {h,run,claim,token} = fixture();
+  h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => h.result([...messages,{role:'assistant',content:'Scoped output for retry'}]));
+  await run();
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const {content} = messages.at(-1);
+    for (const text of [expected, 'Scoped output for retry', 'Attempt: 2', 'RECOVERY PLAN']) expect(content).toContain(text);
+    expect(ctx.systemPrompt).not.toContain('Scoped output for retry'); return h.result(messages);
+  });
+  expect((await h.planSteps.executePlanStep(h.context,{id:claim.plan_id},{id:'step-1'},undefined,token,claim,false,{failure,retryCount:1})).executionStatus).toBe('checkpointed');
+});
+
+it.each(['safe','omitted-receipt','extra-call','wrong-id'])('limits explicit manual model retry to proven report-only turns: %s', async kind => {
+  const h = harness(), action = randomUUID(); delete h.persisted.steps[0].result;
+  h.context.recoveryScope = {userMessageLogId:action} as any;
+  const write = h.updateInstancePlanCore.getMockImplementation()!;
+  let revision = 0;
+  h.updateInstancePlanCore.mockImplementation(async (...args) => {
+    expect(args[1].expectedUpdatedAt).toEqual(h.persisted.updated_at);
+    await write(...args); h.persisted.updated_at = `rev-${++revision}`;
+    return {success:true,data:{updated_at:h.persisted.updated_at}};
+  });
+  h.processAssistantTurn.mockImplementation(async (ctx, messages) => {
+    const result = await failedReport(ctx, messages,'More review required',h);
+    if (kind === 'omitted-receipt') result.messages.pop();
+    if (kind === 'extra-call') result.steps[0].toolCalls.push({toolName:'send',toolCallId:randomUUID()});
+    if (kind === 'wrong-id') result.messages.at(-1).tool_call_id = randomUUID();
+    return result;
+  });
+  const run = () => h.planSteps.executePlanStep(h.context,h.persisted,{id:'step-1'},action,randomUUID());
+  expect((await run()).executionStatus).toBe(kind === 'safe' ? 'checkpointed' : 'failed');
+  if (kind === 'safe') {
+    expect((await run()).executionStatus).toBe('checkpointed');
+    expect((await run()).executionStatus).toBe('exhausted');
+    expect(h.persisted.steps[0].result.assistant_execution.recoveryBudgetExhausted).toBe(true);
+  }
+});
+
+it('never uses a failed report to release a write whose receipt was dropped', async () => {
+  const {h,run} = fixture(); const write = jest.fn(async () => ({success:true, data:{id:randomUUID()}}));
+  h.processAssistantTurn.mockImplementationOnce(async (ctx,messages) => {
+    await nativeRecord(orphanStepHost(ctx)!, 'create', write);
+    return failedReport(ctx, messages, 'The record probably exists', h);
+  });
+  await expect(run()).rejects.toThrow();
+  expect(h.persisted.steps[0].result.assistant_execution.state).toBe('running');
+  expect(h.persisted.steps[0].retry_count).toBeUndefined();
+  await expect(run()).rejects.toThrow('uncertain');
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it('does not send an unrecognized host diagnostic to inference', async () => {
+  const {h,claim,token} = fixture();
+  await expect(h.planSteps.executePlanStep(h.context,{id:claim.plan_id},{id:'step-1'},undefined,token,claim,false,
+    {failure:randomUUID(),retryCount:1} as any)).rejects.toThrow('Invalid orphan retry context');
+  expect(h.processAssistantTurn).not.toHaveBeenCalled(); expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
+});
