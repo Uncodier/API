@@ -115,6 +115,9 @@ const isPlanControlName = (name: unknown) => name === 'start_plan' || name === '
 /**
  * Helper to get all assistant tools including custom ones
  */
+type BeforeEffect = (name: 'webSearch' | 'record', operation: unknown) => Promise<void>;
+type HostDecorator = ((tools: RoutedTool[]) => RoutedTool[]) & { beforeEffect?: BeforeEffect };
+
 export const getAssistantToolDefinitions = (
   siteId: string,
   userId: string | undefined,
@@ -129,6 +132,7 @@ export const getAssistantToolDefinitions = (
   commandSource?: RequirementCommandSource,
   connectorContext?: ConnectorContextResolver,
   definitionOnly = false,
+  beforeEffect?: BeforeEffect,
 ) => {
   const allowedMediaTool = uiMediaOutputType === 'image'
     ? 'generate_image'
@@ -138,7 +142,7 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
+  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
     !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
@@ -161,7 +165,7 @@ export const getAssistantToolDefinitions = (
     ...mediaTools,
     instanceTool(siteId, instanceId, userId),
     updateSiteSettingsTool(siteId),
-    webSearchTool(siteId),
+    beforeEffect ? webSearchTool(siteId, op => beforeEffect('webSearch', op)) : webSearchTool(siteId),
     memoriesTool(siteId, userId ?? '', instanceId),
     tasksTool(siteId, userId),
     requirementsTool(siteId, userId, instanceId, commandSource),
@@ -204,7 +208,7 @@ export const getAssistantToolDefinitions = (
     recordCategoryTool(siteId),
     // Raw definitions are exported too. Keep the service-backed handler guarded
     // even if a consumer invokes it without the instance's discovery router.
-    guardToolScreen(recordTool(siteId, userId), { siteId, userId }),
+    guardToolScreen(beforeEffect ? recordTool(siteId, userId, op => beforeEffect('record', op)) : recordTool(siteId, userId), { siteId, userId }),
     workflowsTool(siteId, userId),
     copywritingTool(siteId, userId),
     sendWhatsAppTool(siteId),
@@ -307,11 +311,11 @@ export const getAssistantTools = (
   approvedImport?: { url: string; sha256: string; userId: string },
   executionContext?: ToolExecutionContext,
   commandSource?: RequirementCommandSource,
-  decorateHostTools?: (tools: RoutedTool[]) => RoutedTool[],
+  decorateHostTools?: HostDecorator,
   connectorContext?: ConnectorContextResolver,
 ) => {
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, customTools,
-    agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext);
+    agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext, false, decorateHostTools?.beforeEffect);
   return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools);
 };
 
@@ -340,7 +344,7 @@ export async function getInstanceAssistantTools(
   approvedImport?: { url: string; sha256: string; userId: string },
   executionContext?: ToolExecutionContext,
   commandSource?: RequirementCommandSource,
-  decorateHostTools?: (tools: RoutedTool[]) => RoutedTool[],
+  decorateHostTools?: HostDecorator,
   connectorHost: 'assistant' | 'workflow' = 'workflow',
   connectorAgentId?: string,
   connectorIdHint?: string,
@@ -374,7 +378,7 @@ export async function getInstanceAssistantTools(
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
     agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext,
-    directAsk !== undefined);
+    directAsk !== undefined, decorateHostTools?.beforeEffect);
   const planControl = directAsk?.planControl;
   const bound = planControl && connectorHost === 'assistant' && !decorateHostTools && connectorIdHint === undefined &&
     agentType === undefined && userPhone === undefined && requirementId === undefined && uiMediaOutputType === undefined &&

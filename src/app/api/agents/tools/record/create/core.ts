@@ -13,8 +13,9 @@ const CreateRecordSchema = z.object({
   status: z.string().optional().default('draft'),
 });
 
-export async function createRecordCore(params: any) {
+export async function createRecordCore(params: any, beforeEffect?: (operation: unknown) => Promise<void>) {
   const validated = { ...CreateRecordSchema.parse(params), created_by_user_id: z.string().uuid().parse(params.actor_id) };
+  if (beforeEffect) await beforeEffect(validated); // Before embedding dispatch as well as the mutation.
 
   try {
     const textToEmbed = [

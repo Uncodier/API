@@ -19,7 +19,7 @@ export interface WebSearchToolParams {
  * Creates a web search tool for OpenAI/assistant compatibility
  * @returns Tool definition compatible with OpenAI function calling
  */
-export function webSearchTool(site_id?: string) {
+export function webSearchTool(site_id?: string, beforeCharge?: (operation: unknown) => Promise<void>) {
   return {
     name: 'webSearch',
     description: 'Search the public web using Bing-indexed sources. Returns results: [{title,url,snippet}]. If you will write a research doc, paste the url fields next to every name.',
@@ -36,6 +36,7 @@ export function webSearchTool(site_id?: string) {
     execute: async (args: WebSearchToolParams) => {
       try {
         args = z.object({ query: z.string().trim().min(1).max(8000) }).parse(args);
+        if (beforeCharge && !site_id) throw new Error('Missing paid search scope');
         console.log(`[WebSearchTool] 🌐 Executing web search for: ${args.query}`);
         if (site_id) {
           getWebSearchConfig(); // Admission failure must not charge internal credits.
@@ -44,6 +45,7 @@ export function webSearchTool(site_id?: string) {
           if (!hasCredits) {
             throw new Error('Insufficient credits for web search');
           }
+          if (beforeCharge) await beforeCharge({ site_id, query: args.query });
           const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant', { query: args.query, provider: 'azure_bing' });
           if (!deduction.success) throw new Error(deduction.error || 'Credit deduction failed');
         }
@@ -70,7 +72,7 @@ export function webSearchTool(site_id?: string) {
           message: `Successfully performed web search for "${args.query}".`,
         };
       } catch (error: any) {
-        console.error(`[WebSearchTool] ❌ Error during web search:`, error);
+        if (!beforeCharge) console.error(`[WebSearchTool] ❌ Error during web search:`, error);
         throw error;
       }
     },

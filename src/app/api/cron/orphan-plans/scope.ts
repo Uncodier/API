@@ -8,3 +8,12 @@ export function readClaim(value: any, target: string): OrphanClaim {
   const { plan_id, site_id, instance_id, user_id, claim_id } = value;
   return { plan_id, site_id, instance_id, user_id, claim_id };
 }
+
+/** Host-owned diagnostic feedback, never permission to rerun a turn. */
+export interface OrphanTurnFeedback {
+  retryCount: number;
+  failure: 'turn_interrupted' | 'execution_boundary' | 'provider_unavailable' | 'checkpoint_unavailable';
+}
+export class OrphanCheckpointError extends Error {
+  constructor() { super('Orphan checkpoint unavailable'); this.name = 'OrphanCheckpointError'; }
+}

@@ -4,7 +4,8 @@ import { prepareAssistantContext } from '@/app/api/robots/instance/assistant/ass
 import { assertOrphanActive } from '@/app/api/robots/instance/assistant/orphan-step-guard';
 import { executePlanStep } from '@/app/api/robots/instance/assistant/plan-steps';
 import type { AssistantContext } from '@/app/api/robots/instance/assistant/types';
-import { isPlanUuid, readClaim, type OrphanClaim } from './scope';
+import { orphanTurnFailure } from './turn-failure';
+import { isPlanUuid, readClaim, type OrphanClaim, type OrphanTurnFeedback } from './scope';
 
 export async function claimOrphan(planId: string) {
   'use step';
@@ -34,10 +35,14 @@ export async function prepareOrphan(claim: OrphanClaim, token: string) {
 prepareOrphan.maxRetries = 0;
 
 /** Keep messages in the acknowledged DB checkpoint, not in workflow control data. */
-export async function orphanTurn(context: AssistantContext, claim: OrphanClaim, token: string, stepId: string, lastTurn: false | 'step' | 'workflow') {
+export async function orphanTurn(context: AssistantContext, claim: OrphanClaim, token: string, stepId: string, lastTurn: false | 'step' | 'workflow', feedback?: OrphanTurnFeedback) {
   'use step';
-  const result = await executePlanStep(context, { id: claim.plan_id }, { id: stepId }, undefined, token, claim, lastTurn);
-  return result.executionStatus === 'exhausted' && result.creditExhausted ? 'insufficient_credits' : result.executionStatus;
+  try {
+    const result = await executePlanStep(context, { id: claim.plan_id }, { id: stepId }, undefined, token, claim, lastTurn, feedback);
+    return result.executionStatus === 'exhausted' && result.creditExhausted ? 'insufficient_credits' : result.executionStatus;
+  } catch (error) {
+    return orphanTurnFailure(error);
+  }
 }
 orphanTurn.maxRetries = 0;
 

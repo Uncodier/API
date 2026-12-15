@@ -88,7 +88,10 @@ function slimPlan(plan: unknown): unknown {
 
   if (src.status === 'paused' && typeof src.completion_reason === 'string' &&
       ['interrupted', 'insufficient_credits', 'reconciliation_required'].includes(src.completion_reason)) {
-    slim.pause_reason = src.completion_reason;
+    // Machine reason codes stay in storage; Ask should explain what is actually known.
+    slim.pause_reason = src.completion_reason === 'reconciliation_required'
+      ? 'The last operation could not be confirmed. This is not a cancellation or proof that any record changed.'
+      : src.completion_reason;
   }
 
   if (typeof src.description === 'string') {

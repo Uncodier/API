@@ -75,7 +75,7 @@ beforeAll(() => {
   for (const state of ['completed','busy','failed','expired']) seedUnbound(`explicit-${state}`,state);
   seedUnbound('ambiguous-origin','failed','message.sent');
   db.migrate('20261121001000_zavu_inbound_claim_binding.sql');
-  db.migrate('20261126220000_read_zavu_inbound_binding.sql');
+  db.migrate('20261215001200_read_zavu_inbound_binding.sql');
   process.env.ZAVUDEV_WEBHOOK_SECRET = project;
 }, 60000);
 beforeEach(() => {

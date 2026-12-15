@@ -1,4 +1,4 @@
-import { orphanStepGuard, orphanToolPolicy } from './orphan-step-host';
+import { orphanStepHost } from './orphan-step-host';
 import { executeAssistantStep } from '@/lib/services/robot-instance/assistant-executor';
 import { withAssistantRouting } from './execution-routing';
 import { createHash } from 'node:crypto';
@@ -84,8 +84,7 @@ export async function processAssistantTurn(
 }
 
 async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
-  const orphanCheck = orphanStepGuard(context);
-  const orphanTools = orphanCheck && orphanToolPolicy(orphanCheck);
+  const orphanTools = orphanStepHost(context);
   const requirementHost = readRequirementAssistantHost(context);
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
@@ -372,7 +371,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         steps: [{finishReason:text ? 'stop' : 'length'}]};
     }
   } catch (error) {
-    // Only a denial proven at the site admission call can release a consumed orphan checkpoint.
+    // Only an exact site-admission denial qualifies for the manual credit stop.
     if (orphanTools) {
       const { consumeAdmissionDenial } = await import('@/lib/services/robot-instance/assistant-inference-admission');
       consumeAdmissionDenial(orphanTools.boundary, error, context);

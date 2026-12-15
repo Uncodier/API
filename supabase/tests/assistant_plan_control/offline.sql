@@ -90,3 +90,7 @@ INSERT INTO instance_plans(id,site_id,instance_id,user_id,status,steps) VALUES
 \ir orphan_plans.sql
 \ir ../../migrations/20261214030000_orphan_plan_interruption.sql
 \ir orphan_interruption.sql
+\ir orphan_turn_checkpoint.sql
+
+\ir ../../migrations/20261215013000_orphan_plan_completion_receipt.sql
+\ir orphan_completion_receipt.sql

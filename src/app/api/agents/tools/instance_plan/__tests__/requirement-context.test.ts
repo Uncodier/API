@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { updateInstancePlanCore } from '../update/core';
 import { createInstancePlanCore } from '../create/core';
 import { orphanEnrollmentAction } from '../orphan-enrollment';
+import { slimListResponse } from '../plan-list-projection';
 import { instancePlanTool } from '../assistantProtocol';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { requirementStepExecutionBlock } from '@/lib/services/requirement-execution-visibility';
@@ -52,6 +53,12 @@ describe('instance plan requirement context', () => {
       expect.objectContaining({ site_id: 'site-1', instance_id: 'instance-1' }),
       { userId: 'user-1', internal: false },
     );
+  });
+
+  it('explains an unknown outcome without showing the internal stop code or claiming a write', () => {
+    const view = slimListResponse({ data: { plans: [{ status:'paused', completion_reason:'reconciliation_required' }] } });
+    expect(view).toMatchObject({ data: { plans: [{ status:'paused', pause_reason:expect.stringContaining('could not be confirmed') }] } });
+    expect(JSON.stringify(view)).not.toContain('reconciliation_required');
   });
 
   it('lets direct Ask identify paused plans by their scoped UUID and paginate without accepting a scope override', async () => {

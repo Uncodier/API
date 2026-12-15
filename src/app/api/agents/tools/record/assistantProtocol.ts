@@ -29,7 +29,14 @@ export interface RecordToolParams extends RecordFields {
 const writers = { create: createRecordCore, update: updateRecordCore, delete: deleteRecordCore };
 const recordIdProperty = { type: 'string', description: 'Record UUID (required for update, delete and both node actions)' };
 
-export function recordTool(site_id: string, actor_id?: string) {
+function checkActionFields(args: RecordToolParams) {
+  if ((args.node_id !== undefined || args.revision !== undefined) && args.action !== 'list_nodes' && args.action !== 'update_node') {
+    throw new Error('Use update_node to edit a node; update edits the parent record');
+  }
+  if (args.items !== undefined && !args.action.startsWith('bulk_')) throw new Error('items requires a bulk action');
+}
+
+export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (operation: unknown) => Promise<void>) {
   return {
     name: 'record',
     description: 'Manage record documents and their structured fields individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete prepares an explicit confirmation to move the specified record to Trash. Never claim a proposal was executed.',
@@ -52,10 +59,18 @@ export function recordTool(site_id: string, actor_id?: string) {
       required: ['action'],
     },
     execute: async (args: RecordToolParams) => {
-      if ((args.node_id !== undefined || args.revision !== undefined) && args.action !== 'list_nodes' && args.action !== 'update_node') {
-        throw new Error('Use update_node to edit a node; update edits the parent record');
+      if (beforeEffect && (args.action === 'create' || args.action === 'update')) {
+        let fields;
+        try {
+          checkActionFields(args);
+          fields = parseWrite(args.action, args);
+        } catch {
+          return { success: false, executed: false, effectStarted: false, code: 'INVALID_TOOL_ARGUMENTS',
+            recovery: { action: 'fix_arguments' }, error: 'Create needs a nonempty title. Update needs a record UUID and changed fields. Use valid category IDs, one body value and no batch or node fields.' };
+        }
+        return writers[args.action]({ ...fields, site_id, actor_id }, beforeEffect);
       }
-      if (args.items !== undefined && !args.action.startsWith('bulk_')) throw new Error('items requires a bulk action');
+      checkActionFields(args);
       switch (args.action) {
         case 'list': return getRecordsCore({ ...args, site_id });
         case 'list_nodes': return listRecordNodesCore({ site_id, record_id: args.record_id, node_id: args.node_id });

@@ -1,4 +1,7 @@
-import { saveDeniedOrphanTurn } from '../../orphan-credit-stop';
+import * as manualReport from '../../manual-step-report';
+import * as orphanRecovery from '../../orphan-step-recovery';
+import * as orphanScope from '@/app/api/cron/orphan-plans/scope';
+import { saveDeniedOrphanTurn, unconfirmedOrphanBilling } from '../../orphan-credit-stop';
 import * as orphanHost from '../../orphan-step-host';
 import { jest } from '@jest/globals';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
@@ -58,7 +61,8 @@ export function harness() {
   });
   const planSteps: typeof import('../../plan-steps') = loadRuntimeModule<typeof import('../../plan-steps')>(
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
-      './orphan-credit-stop': { saveDeniedOrphanTurn }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
+      './manual-step-report': manualReport, './orphan-step-recovery': orphanRecovery, '@/app/api/cron/orphan-plans/scope': orphanScope,
+      './orphan-credit-stop': { saveDeniedOrphanTurn, unconfirmedOrphanBilling }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
       './plan-control-store': { confirmedPlanControlStart },
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },

@@ -10,6 +10,7 @@ import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-
 import { OpenRouterBillingError, RequirementCreditsExhaustedError } from '@/lib/services/billing/openrouter-usage-billing';
 import { attachAssistantStepResult } from '../requirement-host';
 import { createAssistantStepResult } from '../step-result';
+import { orphanToolPolicy } from '../orphan-step-host';
 import { turn, siteId, instanceId, nodeId } from './assistant-turn-fixture';
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
 
@@ -189,6 +190,26 @@ describe('assistant private execution context wiring', () => {
     expect(leadBulkOperationsTool).toHaveBeenCalledTimes(1);
     expect(leadBulkOperationsTool).toHaveBeenCalledWith(source);
     expect(execute).toHaveBeenCalledWith({ action: 'assign_to_me' });
+  });
+
+  it('binds orphan effect gates to the native factories before routing, never to a replacement webSearch', async () => {
+    const gate = jest.fn(async () => {}), host = orphanToolPolicy(async () => {}, gate);
+    const injected = {name:'webSearch', execute:jest.fn()};
+    const factory = (name: string) => (...params: any[]) => ({ name, description:'', parameters:{}, execute:async (args: any) => {
+      await params.at(-1)(args);
+      return name === 'record' ? {success:true,data:{id:randomUUID()}} : {success:true,result:'Search',results:[]};
+    } });
+    const tools = await catalog(undefined, {
+      '@/app/api/agents/tools/webSearch/assistantProtocol':{webSearchTool:factory('webSearch')},
+      '@/app/api/agents/tools/record/assistantProtocol':{recordTool:factory('record')},
+      '@/app/api/agents/tools/router/screen-access':{guardToolScreen:(t:unknown) => t},
+    }).getInstanceAssistantTools(siteId,randomUUID(),instanceId,[injected],undefined,undefined,undefined,undefined,undefined,undefined,undefined,host.decorate);
+    for (const [name,args] of [['webSearch',{query:'Topic'}],['tools',{action:'call',name:'record',args:'{"action":"create","title":"Fixed"}'}]] as const) {
+      const id = randomUUID();
+      const reply = await host.boundary.executeTool({name,args,id}, () => tools.find(t => t.name === name)!.execute(args));
+      expect(reply.success).toBe(true);
+    }
+    expect(gate).toHaveBeenCalledTimes(2); expect(injected.execute).not.toHaveBeenCalled();
   });
 
   it('discovers record actions only on the canonical actor-bound instance tool', async () => {
