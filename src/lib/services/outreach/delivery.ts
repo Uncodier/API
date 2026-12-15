@@ -53,11 +53,12 @@ export const outreachRepository: OutreachRepository = {
     const messages: any[] = [];
     // Explicit pagination avoids Supabase's implicit 1000-row truncation. Very
     // large histories fail closed instead of undercounting previous sends.
+    const readPage = (afterId: string | null) => supabaseAdmin.rpc('outreach_history_page', {
+      p_site_id: siteId, p_lead_id: leadId, p_after_id: afterId,
+    }).order('id');
     let afterId: string | null = null;
     while (messages.length < 20000) {
-      const { data, error } = await supabaseAdmin.rpc('outreach_history_page', {
-        p_site_id: siteId, p_lead_id: leadId, p_after_id: afterId,
-      }).order('id');
+      const { data, error } = await readPage(afterId);
       if (error) throw error;
       if (!Array.isArray(data)) throw new Error('Outreach history unavailable');
       messages.push(...data);
