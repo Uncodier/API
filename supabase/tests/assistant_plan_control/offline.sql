@@ -5,7 +5,7 @@
 --   createdb -h "$d/socket" -U postgres offline_plan_control
 --   psql -X -v ON_ERROR_STOP=1 -h "$d/socket" -U postgres -d offline_plan_control -f supabase/tests/assistant_plan_control/offline.sql
 --   pg_ctl -D "$d/data" -m fast -w stop
--- Requires sibling market-fit for its existing cancelled-plan trigger. New socket-local database only; no project or keys.
+-- Requires siblings market-fit and makinari-db-scheme for the cancelled-plan trigger and wrapped UI RPC. No project or keys.
 \set ON_ERROR_STOP on
 DO $$ BEGIN
   IF inet_server_addr() IS NOT NULL OR current_setting('listen_addresses')<>'' OR current_database()<>'offline_plan_control'
@@ -94,3 +94,6 @@ INSERT INTO instance_plans(id,site_id,instance_id,user_id,status,steps) VALUES
 
 \ir ../../migrations/20261215013000_orphan_plan_completion_receipt.sql
 \ir orphan_completion_receipt.sql
+\ir wrapped_cancel_deps.sql
+\ir ../../migrations/20261215210000_cancel_retired_orphan_plan.sql
+\ir cancel_retired_orphan.sql

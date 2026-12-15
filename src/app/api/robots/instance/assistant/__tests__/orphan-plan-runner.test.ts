@@ -249,7 +249,7 @@ it.each(['create','update'])('moves only a %s through the acknowledged gate, the
     const policy = orphanStepHost(ctx)!;
     expect(h.persisted.steps[0].result.assistant_execution).toEqual(prior);
     const reply = await nativeRecord(policy, action, async () => {
-      expect(h.persisted.steps[0].result.assistant_execution).toEqual({...prior, state:'running'});
+      expect(h.persisted.steps[0].result.assistant_execution).toEqual({...prior, state:'running', effectGateId:expect.any(String)});
       return {success:true, data:{id:randomUUID()}};
     });
     expect(h.persisted.steps[0].result.assistant_execution.state).toBe('running');
@@ -260,7 +260,7 @@ it.each(['create','update'])('moves only a %s through the acknowledged gate, the
   expect(h.persisted.steps[0].result.assistant_execution.messages.at(-1).name).toBe('record');
 });
 
-it.each(['read-failure','gate-rejected','gate-ack-lost'])('does not dispatch a write and preserves authoritative state on %s', async kind => {
+it.each(['read-failure','gate-rejected','gate-read-unavailable'])('does not dispatch a write and preserves authoritative state on %s', async kind => {
   const {h,run} = fixture(); const write = jest.fn();
   h.processAssistantTurn.mockImplementationOnce(async (ctx,messages) => {
     const policy = orphanStepHost(ctx)!;
@@ -269,16 +269,55 @@ it.each(['read-failure','gate-rejected','gate-ack-lost'])('does not dispatch a w
     if (kind === 'read-failure') return nativeRecord(policy, 'list', async () => { throw new Error('Read failed'); });
     const commit = h.updateInstancePlanCore.getMockImplementation()!;
     h.updateInstancePlanCore.mockImplementationOnce(async (...args) => {
-      if (kind === 'gate-ack-lost') await commit(...args);
+      if (kind === 'gate-read-unavailable') {
+        await commit(...args);
+        h.single.mockResolvedValueOnce({error:{message:'Read unavailable'}});
+      }
       return {success:true}; // Missing acknowledgement, possibly after commit
     });
     return nativeRecord(policy, 'create', write);
   });
-  await expect(run()).rejects.toThrow();
+  if (kind === 'read-failure') await expect(run()).rejects.toThrow();
+  else await expect(run()).resolves.toMatchObject({executionStatus:'reconciliation_required'});
   expect(write).not.toHaveBeenCalled();
   const state = h.persisted.steps[0].result.assistant_execution.state;
-  expect(state).toBe(kind === 'gate-ack-lost' ? 'running' : 'exhausted');
+  expect(state).toBe(kind === 'gate-read-unavailable' ? 'running' : 'exhausted');
   if (state === 'running') await expect(run()).rejects.toThrow('uncertain');
+});
+
+it.each(['exact', 'different gate', 'changed history', 'duplicate step', 'same revision', 'lost claim', 'lost lock'])
+('reads back a lost pre-dispatch CAS reply, never repeating the model decision: %s', async kind => {
+  const { h, claim, run } = fixture();
+  const write = jest.fn(async () => ({success:true, data:{id:randomUUID()}}));
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const commit = h.updateInstancePlanCore.getMockImplementation()!;
+    h.updateInstancePlanCore.mockImplementationOnce(async (patch, options) => {
+      await commit(patch, options);
+      h.single.mockImplementationOnce(async () => {
+        const data = clone(h.persisted), step = data.steps[0];
+        const cp = step.result.assistant_execution;
+        if (kind === 'different gate') cp.effectGateId = randomUUID();
+        if (kind === 'changed history') cp.messages.push({role:'assistant',content:'Different'});
+        if (kind === 'duplicate step') data.steps.push(step);
+        if (kind === 'same revision') data.updated_at = options.expectedUpdatedAt;
+        if (kind === 'lost claim') h.checkClaim.mockResolvedValue({data:false});
+        if (kind === 'lost lock') h.redis.eval.mockResolvedValue(0);
+        return {data};
+      });
+      throw new Error('Gate reply lost after commit');
+    });
+    const reply = await nativeRecord(orphanStepHost(ctx)!, 'create', write);
+    return h.result([...messages, reply]);
+  });
+  const exact = kind === 'exact';
+  expect((await run()).executionStatus).toBe(exact ? 'checkpointed' : 'reconciliation_required');
+  expect(h.single).toHaveBeenCalledTimes(1);
+  expect(h.query.eq.mock.calls.slice(-5)).toEqual([['id',claim.plan_id], ['site_id',claim.site_id], ['instance_id',claim.instance_id],
+    ['user_id',claim.user_id], ['status','in_progress']]);
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(exact ? 3 : 2); // start, gate, optional normal checkpoint
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledTimes(exact ? 1 : 0);
+  expect(h.persisted.steps[0].result.assistant_execution.state).toBe(exact ? 'exhausted' : 'running');
 });
 
 it.each(['missing-history','lost-reply','late-credit-denial','late-credit-result'])('never releases a potential write on %s', async kind => {
@@ -314,7 +353,7 @@ it('does not let a delayed read attempt dispatch after a newer attempt advanced 
   const stale = run(); await waiting;
   try { await expect(run()).resolves.toMatchObject({executionStatus:'checkpointed'}); }
   finally { release(); }
-  await expect(stale).rejects.toThrow(); // The fixture rejects a stale expectedUpdatedAt just like the DB CAS.
+  await expect(stale).resolves.toMatchObject({executionStatus:'reconciliation_required'}); // Stale CAS; no second model call.
   expect(write).not.toHaveBeenCalled();
   expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({state:'exhausted',turns:1});
 });

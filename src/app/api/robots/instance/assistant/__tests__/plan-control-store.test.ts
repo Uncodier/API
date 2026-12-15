@@ -22,6 +22,7 @@ it.each([['start','start_requested'],['pause','paused'],['pause','already_paused
 it.each(['busy','denied','not_runnable','conflict'])('reports %s truthfully without publishing the resource', async outcome => {
   transport.mockResolvedValue({ data: { outcome, plan_id: randomUUID() }, error:null });
   expect(await controlAssistantPlan(source, planId,'pause')).toEqual({ success:false, outcome, message:expect.any(String) });
+  expect(rpc).toHaveBeenCalledTimes(1);
 });
 
 it.each([null, { outcome:'cancelled',plan_id:planId }, { outcome:'start_requested',plan_id:randomUUID() },
@@ -33,15 +34,24 @@ it.each([null, { outcome:'cancelled',plan_id:planId }, { outcome:'start_requeste
 
 it('reads the protected receipt independently; never replays writes on an uncertain or lost response', async () => {
   transport.mockRejectedValueOnce(new Error('private database detail'));
+  transport.mockResolvedValueOnce({ data:null, error:null });
   const result = await controlAssistantPlan(source, planId, 'start');
   expect(result).toMatchObject({ success:false, automatic_retry:false });
   expect(JSON.stringify(result)).not.toContain('private database detail');
-  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(rpc.mock.calls.map(([name]) => name)).toEqual(['control_assistant_instance_plan','read_assistant_plan_control']);
   transport.mockResolvedValueOnce({data:{outcome:'start_requested',plan_id:planId},error:null});
   expect(await confirmedPlanControlStart(source,planId)).toBe(true);
   expect(rpc).toHaveBeenLastCalledWith('read_assistant_plan_control', { p_site_id:source.siteId, p_instance_id:source.instanceId,
     p_action_id:source.actionId, p_user_id:source.userId });
 });
+
+it.each([['cancel','cancelled'],['pause','paused'],['start','start_requested']] as const)(
+  'recovers a committed %s from this action after a lost reply without issuing another command', async (command,outcome) => {
+    transport.mockResolvedValueOnce({data:null,error:{code:'timeout'}})
+      .mockResolvedValueOnce({data:{plan_id:planId,outcome},error:null});
+    expect(await controlAssistantPlan(source,planId,command)).toMatchObject({success:true,plan_id:planId,outcome});
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['control_assistant_instance_plan','read_assistant_plan_control']);
+  });
 
 it('rejects malformed scope and target before opening a privileged connection', async () => {
   expect(await controlAssistantPlan({...source,userId:''}, planId, 'start')).toMatchObject({success:false, outcome:'denied'});

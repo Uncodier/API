@@ -6,7 +6,8 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { getWebSearchConfig, searchWeb } from '@/lib/services/search/web-search';
 import { EmbeddingsService } from '@/lib/services/embeddings-service';
-import { orphanToolPolicy, startOrphanTurn } from '../orphan-step-host';
+import { orphanStepHost, orphanToolPolicy, startOrphanTurn } from '../orphan-step-host';
+import { harness, clone } from './helpers/plan-exhaustion-runtime';
 
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn(), rpc: jest.fn() } }));
 jest.mock('@/lib/services/embeddings-service', () => ({ EmbeddingsService: { generateEmbeddings: jest.fn() } }));
@@ -100,6 +101,40 @@ it.each(['debit-response-lost','search-response-lost','gate-ack-lost'])('leaves 
   await expect(startOrphanTurn(claim,{id:row,status:'in_progress',result:{assistant_execution:cp}},cp.messages,
     new Date().toISOString(), async () => { throw new Error('Unexpected reset'); })).rejects.toThrow('Invalid orphan continuation');
   expect(credit.deductCredits).toHaveBeenCalledTimes(loss === 'gate-ack-lost' ? 0 : 1);
+});
+
+it.each(['settled','debit-response-lost'])('recovers the gate acknowledgement in the original paid search only: %s', async outcome => {
+  const h = harness();
+  const claim = {site_id:site,user_id:actor,instance_id:randomUUID(),plan_id:randomUUID(),claim_id:randomUUID()};
+  Object.assign(h.context.executionOptions, {site_id:site, user_id:actor, instance_id:claim.instance_id});
+  h.context.instance.user_id = actor;
+  Object.assign(h.persisted, {id:claim.plan_id, metadata:{orphan_plan_action_id:randomUUID()}});
+  delete h.persisted.steps[0].result;
+  let revision = 0;
+  h.updateInstancePlanCore.mockImplementation(async (patch, options) => {
+    expect(options.expectedUpdatedAt).toBe(h.persisted.updated_at);
+    Object.assign(h.persisted.steps[0], clone(patch.steps[0]));
+    h.persisted.updated_at = `revision-${++revision}`;
+    if (h.persisted.steps[0].result?.assistant_execution?.state === 'running') throw new Error('Gate reply lost');
+    return {success:true, data:{updated_at:h.persisted.updated_at}};
+  });
+  if (outcome === 'debit-response-lost') credit.deductCredits.mockRejectedValueOnce(new Error('Debit unconfirmed'));
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
+    const host = orphanStepHost(ctx)!, id = randomUUID(), args = {query:'Topic'};
+    const [web] = host.decorate([webSearchTool(site, input => host.decorate.beforeEffect('webSearch', input))]);
+    const result = await host.boundary.executeTool({id, name:'webSearch', args}, () => web.execute(args));
+    return h.result([...messages,{role:'tool',name:'webSearch',tool_call_id:id,content:JSON.stringify(result)}]);
+  });
+  const run = () => h.planSteps.executePlanStep(h.context, {id:claim.plan_id}, {id:'step-1'}, undefined, 'lock', claim);
+  if (outcome === 'settled') expect((await run()).executionStatus).toBe('checkpointed');
+  else {
+    await expect(run()).rejects.toThrow('Debit unconfirmed');
+    await expect(run()).rejects.toThrow('uncertain effects');
+  }
+  expect(h.single).toHaveBeenCalledTimes(1);
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+  expect(credit.deductCredits).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledTimes(outcome === 'settled' ? 1 : 0);
 });
 
 it('does not gate pre-charge admission; a successful debit needs the exact native result in new history', async () => {
