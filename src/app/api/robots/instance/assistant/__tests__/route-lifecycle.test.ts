@@ -6,6 +6,8 @@ import { start } from 'workflow/api';
 import { confirmRecordTrash } from '../confirm-record-trash';
 jest.mock('../confirm-record-trash', () => ({ ...jest.requireActual('../confirm-record-trash'), confirmRecordTrash: jest.fn() }));
 import { firstAskInstanceId } from '../ask-submission';
+import { scheduleNewAskTitle } from '../new-ask-title';
+jest.mock('../new-ask-title', () => ({ ...jest.requireActual('../new-ask-title'), scheduleNewAskTitle: jest.fn() }));
 import { resetRequirementOnUserAction } from '@/lib/services/requirement-cron-reset';
 import { runAssistantWorkflow } from '../workflow';
 import { insertUserActionLog, markRemoteInstanceError } from '../user-message-log';
@@ -61,7 +63,7 @@ beforeEach(() => {
     const query: any = {};
     for (const name of ['select', 'eq', 'insert']) query[name] = jest.fn(() => query);
     const data = table === 'sites' ? { id: SITE, user_id: USER }
-      : { id: INSTANCE, site_id: SITE, user_id: USER, status: 'error' };
+      : { id: INSTANCE, site_id: SITE, user_id: USER, status: 'error', updated_at: '2026-01-01T00:00:00Z' };
     query.maybeSingle = query.single = jest.fn(async () => ({ data: query.insert.mock.calls.length ? { ...data, id: query.insert.mock.calls[0][0].id ?? INSTANCE } : data, error: null }));
     return query;
   });
@@ -163,6 +165,24 @@ it('uses the same lifecycle for a newly created session', async () => {
   expect(body).toContain('event: completed');
   expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
   expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({ userMessageLogId: (insertUserActionLog as jest.Mock).mock.lastCall![0].actionId ?? LOG });
+});
+
+it('schedules the optional title only for a newly created, admitted, signed-in direct Ask', async () => {
+  const first = { ...payload, instance_id: undefined, user_id: LOG };
+  await (await POST(request(first))).text(); // internal caller
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({ internal: false, userId: USER, siteId: SITE, userSession: true });
+  for (const body of [payload, { ...first, execution_mode: 'harness' }, { ...first, message: `Read /records/${LOG}` }]) {
+    expect(await (await POST(request(body))).text()).toContain('event: accepted');
+  }
+  jest.mocked(start).mockRejectedValueOnce(new Error('start unconfirmed'));
+  expect((await POST(request(first))).status).toBe(503);
+  expect(scheduleNewAskTitle).not.toHaveBeenCalled();
+
+  const req = request(first);
+  expect(await (await POST(req)).text()).toContain('event: completed');
+  expect(scheduleNewAskTitle).toHaveBeenCalledTimes(1);
+  expect(scheduleNewAskTitle).toHaveBeenCalledWith(req, { instanceId: firstAskInstanceId(SITE, USER, false, first.request_id),
+    siteId: SITE, userId: USER, createdRevision: '2026-01-01T00:00:00Z' }, first.message);
 });
 
 it.each([INSTANCE, undefined])('admits bulk leads only from a verified user session (%s)', async instance_id => {

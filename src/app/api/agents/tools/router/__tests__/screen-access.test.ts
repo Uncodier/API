@@ -206,15 +206,24 @@ it('narrows native discovery by relevance only after permission filtering', asyn
 });
 
 it('keeps private host discovery independent of the optional ordinary screen filter', async () => {
-  const router = toolsRouterTool([tool('read_canvas'), tool('sales')], { ...scope, screenHost: {
-    screen: 'canvases', authorize: async () => new Set(['read_canvas']),
+  const canvas = tool('read_canvas');
+  const allowed = new Set([canvas.name]);
+  const router = toolsRouterTool([canvas, tool('sales')], { ...scope, screenHost: {
+    screen: 'canvases', authorize: async () => allowed,
   } });
   expect(router.parameters.properties).not.toHaveProperty('screen');
   for (const action of ['list', 'search'] as const) {
     const result = await router.execute({ action, query: 'canvas', screen: 'campaigns' });
     expect(result).toMatchObject({ count: 1, tools: [{ name: 'read_canvas' }] });
     expect(result.tools[0]).not.toHaveProperty('relevantScreens');
+    expect(result.tools[0]).not.toHaveProperty('parameters');
+    expect(result.hint).toContain('action="describe"');
   }
+  expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'describe', name: canvas.name })).toMatchObject({ parameters: canvas.parameters });
+  allowed.clear();
+  expect(await router.execute({ action: 'call', name: canvas.name, args: {} })).toMatchObject({ code: 'TOOL_SCREEN_ACCESS_DENIED' });
+  expect(canvas.execute).not.toHaveBeenCalled();
 });
 
 it('filters semantic search too', async () => {

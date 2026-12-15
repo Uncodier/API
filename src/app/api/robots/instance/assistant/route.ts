@@ -7,6 +7,7 @@ import { start } from 'workflow/api';
 import { runAssistantWorkflow } from './workflow';
 import { AskSubmissionError, claimAskSubmission, firstAskInstanceId } from './ask-submission';
 import { assistantResponseStream } from './response-stream';
+import { NEW_ASK_NAME, scheduleNewAskTitle } from './new-ask-title';
 import { normalizePublishToolOverrides } from './publish-tool-overrides';
 import { approvedCommunityImport, assistantSkillSelectionSchema, resolveAssistantSkillSelection } from './skill-selection';
 import { canAccessSite } from '@/lib/security/site-access';
@@ -190,6 +191,7 @@ export async function POST(request: NextRequest) {
     let userId: string | undefined;
     let instanceStatus: string | undefined;
     let created = false;
+    let createdRevision: string | undefined;
     let observeFirstSend = false;
     const connectorIdHint = parsedBody.connector_id_hint;
 
@@ -201,12 +203,13 @@ export async function POST(request: NextRequest) {
       if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
       const reservedId = parsedBody.request_id && firstAskInstanceId(siteId, userId, principal.internal, parsedBody.request_id);
       const inserted = await supabaseAdmin.from('remote_instances').insert({
-        ...(reservedId ? { id: reservedId } : {}), name: 'Assistant Session', instance_type: 'ubuntu',
+        ...(reservedId ? { id: reservedId } : {}), name: NEW_ASK_NAME, instance_type: 'ubuntu',
         status: 'uninstantiated', site_id: siteId, user_id: userId, created_by: userId, timeout_hours: 1,
-      }).select('id').single();
+      }).select('id,updated_at').single();
       if (!inserted.error && inserted.data?.id && (!reservedId || inserted.data.id === reservedId)) {
         instanceId = inserted.data.id;
         created = true;
+        createdRevision = inserted.data.updated_at;
       } else if (reservedId && inserted.error?.code === '23505') {
         // A concurrent creation must pass existing-row authorization as well.
         instanceId = reservedId;
@@ -293,6 +296,9 @@ export async function POST(request: NextRequest) {
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);
 
+    if (createdRevision && catalogUserSession && verifiedUserId && !recordIds.length && !approvedImport) {
+      scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
+    }
     return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
       actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } });
 

@@ -41,6 +41,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
       './tool-categories': jest.requireActual('@/app/api/agents/tools/router/tool-categories'),
       './tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
+      '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),
       '@/lib/tools/argument-contract': jest.requireActual('@/lib/tools/argument-contract'),
       '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),

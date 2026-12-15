@@ -12,7 +12,7 @@ import {
   toolsRouterTool,
 } from '../assistantProtocol';
 
-describe('tools router webSearch forwarding', () => {
+describe('native schema discovery', () => {
   it('can checkpoint mixed audio search results and describe a Zod tool without exporting its parser', async () => {
     const execute = jest.fn(async () => ({ success: true }));
     const router = toolsRouterTool([
@@ -22,6 +22,8 @@ describe('tools router webSearch forwarding', () => {
     const search = structuredClone(await router.execute({ action: 'search', query: 'generate_audio text to speech' }));
     const described = structuredClone(await router.execute({ action: 'describe', name: 'url_to_markdown' }));
     expect(search.tools.map((tool: {name: string}) => tool.name)).toEqual(['generate_audio']);
+    expect(search.tools[0].parameters).toEqual({ type: 'object', properties: {} });
+    expect(search.hint).toContain('without another search or describe');
     expect(described.parameters).toMatchObject({ type: 'object', properties: { url: { type: 'string', format: 'uri' } }, required: ['url'] });
     const broad = structuredClone(await router.execute({ action: 'search', query: 'text' }));
     expect(broad.tools.find((tool: {name: string}) => tool.name === 'url_to_markdown').parameters).toEqual(described.parameters);
@@ -29,6 +31,23 @@ describe('tools router webSearch forwarding', () => {
     expect(await router.execute({ action: 'call', name: 'generate_audio', args: {} })).toMatchObject({ success: true });
     expect(execute).toHaveBeenCalledTimes(1);
   });
+
+  it('does not publish a fabricated zero-argument schema for an incomplete registration', async () => {
+    const execute = jest.fn();
+    const tool = { name: 'generate_audio', description: 'Test', execute };
+    // @ts-expect-error Exercise a malformed runtime registration with no declared parameters.
+    const router = toolsRouterTool([tool]);
+    const result = await router.execute({ action: 'search', query: tool.name });
+    expect(result.tools.map((entry: {name: string}) => entry.name)).toEqual([tool.name]);
+    expect(result.tools[0]).not.toHaveProperty('parameters');
+    const description = await router.execute({ action: 'describe', name: tool.name });
+    expect(description.success).toBe(false);
+    expect(description).not.toHaveProperty('parameters');
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('tools router webSearch forwarding', () => {
   it('treats webSearch as first-class / always-on', () => {
     expect(isAlwaysOnToolName('webSearch')).toBe(true);
   });

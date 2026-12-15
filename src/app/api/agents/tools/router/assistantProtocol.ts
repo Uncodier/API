@@ -6,13 +6,8 @@
  * on exploration), we expose a single `tools` and list/describe/call
  * the actual tools on demand.
  *
- * Flow:
- *   1. Model calls `tools({ action: "list" })`
- *      → gets [{ name, description (short), category }] for every routed tool.
- *   2. Model calls `tools({ action: "describe", name: "generate_image" })`
- *      → gets full description + parameters (JSON schema) + expected_use hint.
- *   3. Model calls `tools({ action: "call", name: "generate_image", args: {...} })`
- *      → we execute the underlying tool and return its result.
+ * Search/list finds names. Describe a known native name only if its full
+ * schema isn't already visible. Only call dispatches the underlying tool.
  *
  * Correct only proven preflight failures. After dispatch, exceptions cannot establish
  * whether the operation took effect. Authorized schema discovery is separate.
@@ -43,6 +38,7 @@ export type RoutedTool = {
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { categoryOf } from './tool-categories';
 import { publicInputSchema } from '@/lib/tools/public-input-schema';
+import { TOOL_SCHEMA_GUIDANCE } from '@/lib/tools/schema-guidance';
 export { TOOL_CATEGORIES, type ToolCategory } from './tool-categories';
 
 function shortDescription(desc: string | undefined, max = 180): string {
@@ -53,6 +49,14 @@ function shortDescription(desc: string | undefined, max = 180): string {
 
 const isObject = (input: unknown): input is Record<string, unknown> =>
   input !== null && typeof input === 'object' && !Array.isArray(input);
+
+// Don't turn an absent tool definition into a published zero-argument schema.
+function publishedParameters(tool: RoutedTool) {
+  return isObject(tool.parameters) ? publicInputSchema(tool.parameters) : undefined;
+}
+
+const summaryHint = 'For a native tool name without its full parameters, use action="describe" by name. No search is needed.';
+const searchHint = 'For a matching native tool with its full parameters visible, use action="call" without another search or describe. If the schema is missing or partial, describe by name instead.';
 
 /** Null/empty/omitted direct arguments historically mean a no-argument call. */
 function parseCallArgs(raw: unknown): Record<string, unknown> | null {
@@ -120,13 +124,10 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
   const description = [
     'Discover and invoke specialized tools (media, messaging, CRM, commerce, social, content, infra, research, ui) without every schema being loaded upfront.',
     '',
-    'Choose the action you need; discovery does not execute a tool:',
-    '  1. action="list" [+ optional category filter] → returns [{ name, description, category }] for every routed tool.',
-    '  2. action="search" with query="<your intent>" → returns the top tools matching your natural language query using semantic vector search. Includes parameters schema so you can call directly.',
-    '  3. action="describe" with name=<tool_name> → returns the full description, parameters JSON schema, and expected_use hint. Use this if you only used action="list".',
-    '  4. action="call" with name=<tool_name> and args=<string> → executes the underlying tool and returns its result. A preflight error identifies an argument to correct. If the outcome is uncertain, verify it before any new call.',
+    TOOL_SCHEMA_GUIDANCE,
+    'Unknown tool: use action="search" with an intent query or action="list" to browse permitted names by category. Discovery does not execute a tool.',
+    'A call preflight error identifies an argument to correct. If the outcome is uncertain, verify it before any new call.',
     '',
-    'Use action="list" to see the categories and tools permitted for this user.',
     'Core planning/sandbox/requirement tools (instance_plan, requirement_status, requirements, sandbox_*, skill_lookup) are NOT routed here — they are always directly available.',
   ].join('\n');
 
@@ -139,7 +140,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
         action: {
           type: 'string',
           enum: ['list', 'search', 'describe', 'call'],
-          description: 'If the tool is known, use "describe" for its schema or "call" to execute it. Use "list" or "search" for discovery only.',
+          description: 'Native tools: search/list for an unknown name; describe a known name with a missing or partial schema; call with a complete schema.',
         },
         name: {
           type: 'string',
@@ -214,7 +215,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           count: filtered.length,
           tools: filtered,
           categories: Array.from(new Set(toolIndex.map(tool => tool.category))).sort(),
-          hint: 'Call action="describe" with a name to get the parameters schema, then action="call" with name+args to execute.',
+          hint: summaryHint,
         };
       }
 
@@ -229,7 +230,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           // Never send a private search phrase to a second inference provider.
           const tools = toolIndex.filter(t => (!args.category || t.category === args.category) &&
             (t.name + ' ' + t.description).toLowerCase().includes(q.toLowerCase()));
-          return { success: true, count: tools.length, tools };
+          return { success: true, count: tools.length, tools, hint: summaryHint };
         }
         const words = [...new Set(q.toLowerCase().split(/\s+/).filter(w => w.length > 2))];
         const eligible = args.category ? toolIndex.filter(t => t.category === args.category) : toolIndex;
@@ -240,12 +241,12 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           (t.name.includes('_') && tokens.has(t.name.toLowerCase())));
         const describeMatch = (tool: typeof toolIndex[number]) => {
           const full = byName.get(tool.name)!;
-          return { ...tool, description: full.description || tool.description, parameters: publicInputSchema(full.parameters) };
+          const parameters = publishedParameters(full);
+          return { ...tool, description: full.description || tool.description, ...(parameters && { parameters }) };
         };
         if (named.length) {
           const tools = named.slice(0, 10).map(describeMatch);
-          return { success: true, query: q, count: tools.length, tools,
-            hint: 'Call the named tool only if the request requires it. Discovery did not execute it.' };
+          return { success: true, query: q, count: tools.length, tools, hint: searchHint };
         }
         const scores = eligible.map(tool => {
           const text = `${tool.name} ${byName.get(tool.name)?.description || tool.description} ${tool.category}`.toLowerCase();
@@ -278,7 +279,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
         const matches = eligible.map((tool, i) => ({ tool, score: scores[i] })).filter(x => x.score > 0)
           .sort((a, b) => b.score - a.score).slice(0, 10).map(({ tool }) => describeMatch(tool));
         return { success: true, query: q, count: matches.length, tools: matches,
-          hint: matches.length ? 'Use action="call" with name and arguments matching the returned schema.'
+          hint: matches.length ? searchHint
             : 'No matches found. Try another query or use action="list".' };
 
       }
@@ -295,17 +296,16 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
             error: 'This tool is not routed through tools. Call action="list" to see available tools.',
           };
         }
+        const parameters = publishedParameters(tool);
+        if (!parameters) return { success: false, error: 'No parameters schema is available for this tool. Do not infer arguments.' };
         return {
           success: true,
           name: tool.name,
           category: categoryOf(tool.name),
           ...(!host && { relevantScreens: relevantScreensForTool(tool.name) }),
           description: tool.description,
-          parameters: publicInputSchema(tool.parameters),
-          expected_use:
-            'Pass the returned "parameters" schema when calling `tools action="call" name="' +
-            tool.name +
-            '" args={...}`. Required fields are listed in parameters.required (if any).',
+          parameters,
+          expected_use: `Use action="call" with name="${tool.name}" and JSON-encoded args matching parameters.`,
         };
       }
 

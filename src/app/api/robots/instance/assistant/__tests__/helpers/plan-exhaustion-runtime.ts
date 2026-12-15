@@ -6,6 +6,7 @@ import * as orphanHost from '../../orphan-step-host';
 import { jest } from '@jest/globals';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
+import { userMessageWithHostScreen } from '../../host-screen';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import type { AssistantContext } from '../../types';
 import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from '../../step-execution-prompt';
@@ -96,6 +97,7 @@ export function harness() {
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
       './private-ask-instruction': { privateAskInstruction },
+      './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },
       '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },

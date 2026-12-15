@@ -89,7 +89,8 @@ export function withConnectorResolver(native: RoutedTool, tools: RoutedTool[], s
     try { return await gateway.execute(args); }
     catch (error) { return connectorFailure(error); }
   };
-  return { ...native, parameters: { ...native.parameters, properties: { ...native.parameters.properties,
+  const description = `${native.description}\nFor connectors, discover the exact account-qualified reference. Describe the selected describe_required candidate and call using its returned schema and pins. Never guess a reference or arguments. Do not describe or call manual_only candidates.`;
+  return { ...native, description, parameters: { ...native.parameters, properties: { ...native.parameters.properties,
     domain: { type: 'string', description: 'Optional connector business-domain filter. Classification is not a permission.' },
     connector_id: { type: 'string', description: 'The exact local account ID. Copy it from the selection. Do not guess an account or select a similar tool from another one.' },
     tool_origin:originFilter,
@@ -127,18 +128,19 @@ export function withConnectorResolver(native: RoutedTool, tools: RoutedTool[], s
     // recovery for explicitly scoped provider lookups and partial provider pages.
     const providerLookup = accountOnly || args.catalog_query !== undefined || args.connector_cursor !== undefined || args.domain !== undefined;
     const recovery = failure && (!mixedFailure || external.success || providerLookup) ? agentRecovery(failure) : undefined;
-    const hint = mixedFailure
+    const connectorHint = mixedFailure
       ? 'For a native Makinari request, use the matching native tool under its own permissions. The connector status applies only to connected accounts. Never substitute a native tool for a requested external source.'
       : recovery ? recovery.message : !connectorTools.length && !external.next_cursor
       ? accountOnly ? 'No eligible match for this origin and account selection. Do not substitute another tool or account.'
         : 'No matching provider tool was found on a connection available to Ask. This is not a query result or proof of missing provider permissions.'
       : [
-        'Follow connector_next_cursor across accounts before deciding a match is unique. If the intended account is unclear, ask the user. Only describe candidates marked describe_required. Never switch account or tool origin.',
+        'Follow connector_next_cursor across accounts before deciding a match is unique. If the intended account is unclear, ask the user. For connector candidates, describe the selected describe_required reference; do not describe or call manual_only entries. Never switch account or tool origin.',
         connectorTools.some((tool: { unavailability_reason?: string }) => tool.unavailability_reason === 'account_execution_not_authorized') &&
           'For account_execution_not_authorized, the saved policy already allows Ask for this catalog-only connection, but the connection did not pass execution verification. Do not tell the user to enable Ask or Legacy catalogue reads. No provider action was run.',
         connectorTools.some((tool: { unavailability_reason?: string }) => tool.unavailability_reason === 'reserved_provider_action') &&
           'For reserved_provider_action, the provider reserves this operation; connection policy cannot make it executable.',
       ].filter(Boolean).join(' ');
+    const hint = [connectorHint, nativePage.length > 0 && result.hint].filter(Boolean).join(' ');
     return { ...result, ...(accountOnly && !external.success && { success: false }), tools: merged, count: merged.length,
       connector_status: external.success ? (failure ? 'partial' : 'available') : 'unavailable',
       ...(recovery ? { connector_error: failure, connector_recovery: recovery } : {}),

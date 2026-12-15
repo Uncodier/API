@@ -40,6 +40,7 @@ export interface AssistantContext {
     cycle_baseline_at?: string;
   };
   initialMessage: string;
+  hostScreen?: import('./host-screen').HostScreen;
   imageAssets: AssistantImageAsset[];
   hasLinkedRequirement: boolean;
   instanceNodeId?: string;

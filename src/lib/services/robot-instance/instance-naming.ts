@@ -2,6 +2,7 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import type OpenAI from 'openai';
 import { createOpenRouterClient, getOpenRouterChatModel, isOpenRouterReasoningModel } from '@/lib/services/ai/openrouter';
 import { observeCompletedTextRequest } from '@/lib/status/text-execution-observation';
+import { instanceTitleTopic } from './instance-title-topic';
 
 /**
  * OpenAI-compatible client, using the primary OpenRouter account only.
@@ -71,33 +72,9 @@ export async function getStoredObjective(instanceId: string): Promise<string | n
  * Extract a descriptive name from context by identifying key terms
  */
 export function extractDescriptiveNameFromContext(context: string): string {
-  const contextLower = context.toLowerCase();
   const genericNames = ['assistant', 'session', 'instance', 'new', 'untitled', 'the', 'a', 'an', 'for', 'with', 'and', 'or', 'to', 'of', 'in', 'on', 'at', 'by'];
-  
-  // Extract key descriptive terms from context
-  let descriptiveTerms: string[] = [];
-  
-  // Language detection
-  if (contextLower.includes('español') || contextLower.includes('spanish')) descriptiveTerms.push('Spanish');
-  if (contextLower.includes('english') || contextLower.includes('inglés')) descriptiveTerms.push('English');
-  
-  // Purpose/function detection
-  if (contextLower.includes('marketing') || contextLower.includes('marketing')) descriptiveTerms.push('Marketing');
-  if (contextLower.includes('soporte') || contextLower.includes('support')) descriptiveTerms.push('Support');
-  if (contextLower.includes('lead') || contextLower.includes('prospecto')) descriptiveTerms.push('Lead');
-  if (contextLower.includes('chat') || contextLower.includes('conversación')) descriptiveTerms.push('Chat');
-  if (contextLower.includes('crecimiento') || contextLower.includes('growth')) descriptiveTerms.push('Growth');
-  if (contextLower.includes('awareness') || contextLower.includes('conciencia')) descriptiveTerms.push('Awareness');
-  if (contextLower.includes('contacto') || contextLower.includes('contact')) descriptiveTerms.push('Contact');
-  if (contextLower.includes('ventas') || contextLower.includes('sales')) descriptiveTerms.push('Sales');
-  if (contextLower.includes('contenido') || contextLower.includes('content')) descriptiveTerms.push('Content');
-  if (contextLower.includes('automatización') || contextLower.includes('automation')) descriptiveTerms.push('Automation');
-  
-  // If we found descriptive terms, use them
-  if (descriptiveTerms.length > 0) {
-    // Limit to 3-4 terms max
-    return descriptiveTerms.slice(0, 4).join(' ');
-  }
+  const topic = instanceTitleTopic(context);
+  if (topic) return topic;
   
   // Fallback: extract meaningful words (longer than 4 chars, not generic)
   const words = context

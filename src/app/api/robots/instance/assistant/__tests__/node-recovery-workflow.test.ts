@@ -2,6 +2,7 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
+import { userMessageWithHostScreen } from '../host-screen';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { interruptedPauseMessage } from '../interrupted-pause-policy';
 import { privateAskInstruction } from '../private-ask-instruction';
@@ -36,6 +37,7 @@ function setup() {
   });
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
     './private-ask-instruction': { privateAskInstruction },
+    './host-screen': { userMessageWithHostScreen },
     workflow: { sleep },
     './interrupted-pause-step': { pauseInterruptedAssistantStep: interruptedPause },
     './interrupted-pause-policy': { interruptedPauseMessage },
@@ -62,6 +64,17 @@ function setup() {
 }
 
 describe('node execution continuation workflow', () => {
+  it.each(['interactive', 'background'])('delivers the originating screen as model user data for a %s Ask', async callerSource => {
+    const h = setup(); h.context.instanceNodeId = undefined;
+    h.context.hostScreen = { key: 'reportSales', title: 'Sales report' };
+    h.context.systemPrompt = 'Base instructions';
+    h.processAssistantTurn.mockResolvedValue(h.result(h.transcript, 'Done', true));
+    await h.run({ userMessageLogId: 'user-log', executionMode: 'direct', callerSource });
+    const [prepared, messages] = h.processAssistantTurn.mock.calls[0];
+    expect(prepared.initialMessage).toBe(h.transcript[0].content);
+    expect(prepared.systemPrompt).not.toContain('Sales report');
+    expect(messages).toEqual([{ role: 'user', content: expect.stringContaining(JSON.stringify(h.context.hostScreen)) }]);
+  });
   it.each([true,false])('uses a private connector only when the actual prepared prompt agent was pinned: %s', async pinned => {
     const h = setup(); h.context.instanceNodeId = undefined; h.context.connectorAgentId = 'prepared-agent';
     h.bindDirectPromptAgentStep.mockResolvedValue(pinned);

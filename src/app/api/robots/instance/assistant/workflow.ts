@@ -18,6 +18,7 @@ import type { AssistantSkillSelection } from './skill-selection';
 import { prepareRecoveryStep, guardRecoveryStep, beginRecoveryStep, checkpointRecoveryStep, recoverSettledTurnStep } from './assistant-recovery-steps';
 import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
+import { userMessageWithHostScreen } from './host-screen';
 import type { AssistantExecutionMode } from './execution-mode';
 
 // Define the workflow step
@@ -178,7 +179,7 @@ export async function runAssistantWorkflow(
 
   // Hydrate short image references only inside the model step.
   const userContent = context.instanceNodeId ? context.initialMessage
-    : buildAssistantUserContent(context.initialMessage, context.imageAssets || []);
+    : buildAssistantUserContent(userMessageWithHostScreen(context.initialMessage, !options?.connectorIdHint ? context.hostScreen : undefined), context.imageAssets || []);
 
   let messages = [
     {

@@ -1,5 +1,6 @@
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
+import { userMessageWithHostScreen } from '../host-screen';
 import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from '../step-execution-prompt';
 import { createAssistantStepResult } from '../step-result';
 import { attachAssistantStepResult } from '../requirement-host';
@@ -134,6 +135,7 @@ describe('post-conversation plan ownership', () => {
     });
     const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
       './private-ask-instruction': { privateAskInstruction },
+      './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep: fail }, './interrupted-pause-policy': {},
       './plan-steps': planSteps,

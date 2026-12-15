@@ -66,6 +66,7 @@ function catalog() {
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
       '@/lib/tools/public-input-schema': publicSchema,
+      '@/lib/tools/schema-guidance': loadRuntimeModule('src/lib/tools/schema-guidance.ts', {}),
       '@/lib/tools/screen-relevance': screenRelevance,
       './tool-categories': loadRuntimeModule('src/app/api/agents/tools/router/tool-categories.ts', {}),
       './tool-routing-policy': routingPolicy,

@@ -8,6 +8,7 @@ import { loadToolScreenAccess, assertToolScreenAccess } from '@/app/api/agents/t
 import { skillLookupTool } from '@/app/api/agents/tools/sandbox/skill-lookup-tool';
 import { SkillsService } from '@/lib/services/skills-service';
 import { listDirectAccounts } from '../provider-direct-policy';
+import { EmbeddingsService } from '@/lib/services/embeddings-service';
 
 jest.mock('../provider-direct-runtime', () => ({ createProviderDirectRuntime: jest.fn() }));
 jest.mock('../provider-direct-policy', () => ({ listDirectAccounts: jest.fn() }));
@@ -37,18 +38,38 @@ beforeEach(() => {
   jest.mocked(listDirectAccounts).mockResolvedValue([]);
 });
 
-test('actual normal tools search merges native and concrete connector candidates without schemas', async () => {
+test('a known native name can be described and called without searching either catalog', async () => {
+  const router = toolsRouterTool([native, connectorGateway(async () => context)], scope);
+  const descriptor = await router.execute({ action: 'describe', name: native.name });
+  expect(descriptor.parameters).toEqual(native.parameters);
+  expect(native.execute).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'call', name: descriptor.name, args: '{}' })).toMatchObject({ success: true });
+  expect(native.execute).toHaveBeenCalledTimes(1);
+  expect(createProviderDirectRuntime).not.toHaveBeenCalled();
+  expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+});
+
+test('a mixed search supplies native parameters but leaves connector schema discovery to describe', async () => {
   const gateway = connectorGateway(async () => context);
   expect(createProviderDirectRuntime).not.toHaveBeenCalled();
   const router = toolsRouterTool([native, gateway], scope);
   const result = await router.execute({ action: 'search', query: 'CRM contacts' });
   expect(result.tools.map((tool: any) => tool.name)).toEqual(['leads', name]);
-  expect(result.tools[1].parameters).toBeUndefined();
+  expect(result.tools[0].parameters).toEqual(native.parameters);
+  expect(result.tools[1]).toEqual(candidate);
+  expect(result.hint).toContain('without another search or describe');
+  expect(result.hint).toContain('describe the selected describe_required reference');
+  expect(runtime.call).not.toHaveBeenCalled();
   expect(runtime.describe).not.toHaveBeenCalled();
-  await router.execute({ action: 'describe', name });
-  await router.execute({ action: 'call', name, args: '{"arguments":{},"version":"v1","schema_hash":"test"}' });
+  const pins = { version: 'v1', schema_hash: 'a'.repeat(64) };
+  runtime.describe.mockResolvedValueOnce({ name, ...pins, parameters: { type: 'object', required: ['version', 'schema_hash', 'arguments'],
+    properties: { version: { const: pins.version }, schema_hash: { const: pins.schema_hash }, arguments: { type: 'object' } } } });
+  const selected = await router.execute({ action: 'describe', name: result.tools[1].name });
+  await router.execute({ action: 'call', name: selected.name, args: JSON.stringify({ arguments: {}, version: selected.version, schema_hash: selected.schema_hash }) });
   expect(runtime.describe).toHaveBeenCalledWith(name);
-  expect(runtime.call).toHaveBeenCalledWith(name, { arguments: {}, version: 'v1', schema_hash: 'test' });
+  expect(runtime.call).toHaveBeenCalledWith(name, { arguments: {}, ...pins });
+  expect(runtime.search).toHaveBeenCalledTimes(1);
+  expect(runtime.describe).toHaveBeenCalledTimes(1);
 });
 
 test('a native screen filter leaves account-qualified discovery unchanged', async () => {
@@ -90,6 +111,8 @@ test('does not suggest a policy toggle for an operation reserved by the provider
   const router = toolsRouterTool([native, connectorGateway(async () => context)], scope);
   const result = await router.execute({ action: 'list', tool_origin: 'provider' });
   expect(result.hint).toContain('the provider reserves this operation; connection policy cannot make it executable');
+  expect(result.hint).toContain('do not describe or call manual_only');
+  expect(result.hint).not.toContain('native tool with its full parameters');
   expect(result.hint).not.toContain('the connection did not pass execution verification');
   expect(runtime.describe).not.toHaveBeenCalled();
   expect(runtime.call).not.toHaveBeenCalled();

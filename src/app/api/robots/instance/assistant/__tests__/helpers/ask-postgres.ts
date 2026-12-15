@@ -24,7 +24,8 @@ export function askPostgres() {
   const psql = join(postgresBinDirectory(), 'psql');
   db.query(`CREATE TABLE sites (id uuid PRIMARY KEY, user_id uuid NOT NULL);
     CREATE TABLE remote_instances (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), site_id uuid REFERENCES sites,
-      user_id uuid, created_by uuid, status text, is_archived boolean DEFAULT false, name text, instance_type text, timeout_hours integer);
+      user_id uuid, created_by uuid, status text, is_archived boolean DEFAULT false, name text, instance_type text, timeout_hours integer,
+      updated_at timestamptz NOT NULL DEFAULT now());
     CREATE TABLE instance_nodes (id uuid PRIMARY KEY, site_id uuid, instance_id uuid, type text NOT NULL);
     CREATE TABLE instance_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), log_type text NOT NULL, level text,
       trusted_user_action boolean NOT NULL, site_id uuid REFERENCES sites, user_id uuid, message text NOT NULL, details jsonb,
