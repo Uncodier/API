@@ -378,7 +378,11 @@ it('ships precisely the allowlisted source paths through Next file tracing', () 
   const traced = Array.from(reference.matchAll(/^  \w+: '((?:src|supabase)\/[^']+)',?$/gm), match => match[1]);
   expect(traced).toEqual(HARNESS_SOURCE_ALLOWLIST);
   const config = readFileSync(resolve(process.cwd(), 'next.config.mjs'), 'utf8');
-  expect(config).toContain("'/api/robots/instance/assistant': harnessSourceFiles");
+  // Both Ask entry points now ship the reviewed source list plus skill Markdown,
+  // not the entire skills directory or additional source globs.
+  for (const suffix of ['', '/canvas']) {
+    expect(config).toContain(`'/api/robots/instance/assistant${suffix}': [...harnessSourceFiles, './src/skills/*/SKILL.md'],`);
+  }
   expect(config).toMatch(/workflow\/v1\/step'[\s\S]*?\.\.\.harnessSourceFiles/);
 });
 
