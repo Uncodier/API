@@ -82,6 +82,7 @@ export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   publish: 'social',
 
   read_screen_context: 'ui',
+  canvas: 'content',
   list_canvases: 'content',
   read_canvas: 'content',
   write_on_canvas: 'content',

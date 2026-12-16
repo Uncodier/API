@@ -1,3 +1,5 @@
+import { exhaustedPlanOutcome } from '../../workflow-outcomes';
+import { PLAN_WORK_TURNS } from '../../plan-turn-budget';
 import * as manualReport from '../../manual-step-report';
 import * as orphanRecovery from '../../orphan-step-recovery';
 import * as orphanScope from '@/app/api/cron/orphan-plans/scope';
@@ -36,6 +38,7 @@ export function harness() {
   const processAssistantTurn = jest.fn<AsyncMock>();
   const confirmedPlanControlStart = jest.fn<AsyncMock>().mockResolvedValue(true);
   const updateInstancePlanCore = jest.fn<AsyncMock>().mockImplementation(async (request: any) => {
+    if (request.status) persisted.status = request.status;
     for (const patch of request.steps) {
       const step = persisted.steps.find((value: any) => value.id === patch.id);
       Object.assign(step, clone(patch));
@@ -101,7 +104,9 @@ export function harness() {
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
-      './private-ask-instruction': { privateAskInstruction },
+      './workflow-outcomes': { exhaustedPlanOutcome },
+      './plan-turn-budget': { PLAN_WORK_TURNS },
+    './private-ask-instruction': { privateAskInstruction },
       './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },

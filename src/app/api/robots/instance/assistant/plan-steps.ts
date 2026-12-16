@@ -134,7 +134,7 @@ export async function executePlanStep(
   controlActionId?: string,
   lockToken?: string,
   orphan?: OrphanClaim,
-  lastOrphanTurn: false | 'step' | 'workflow' = false,
+  closingTurn: false | 'step' | 'workflow' = false,
   feedback?: OrphanTurnFeedback,
 ): Promise<PlanStepExecutionResult> {
   'use step';
@@ -146,6 +146,12 @@ export async function executePlanStep(
         isDone: false, text: '', messages: [], usage: {}, steps: [], turns: 0 };
     }
     context = { ...context, executionMode: 'harness' };
+  }
+  // Legacy Ask/harness runs also span durable invocations. Renew only the
+  // lock already acquired by this workflow, never acquire a replacement here.
+  if (lockToken && !controlActionId && !orphan && !await renewPlanLock(plan.id, lockToken)) {
+    return { executionStatus: 'deferred', ownership: { state: 'unavailable', reason: 'plan_lock_lost' },
+      isDone: false, text: '', messages: [], usage: {}, steps: [], turns: 0 };
   }
   let check: (() => Promise<void>) | undefined;
   if (orphan) {
@@ -161,11 +167,11 @@ export async function executePlanStep(
   }
   const executionRouting = await getPlanRouting(plan.id, context.executionOptions.site_id);
   return withAssistantRouting(context.executionOptions.site_id, executionRouting,
-    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, controlActionId, orphan, check, lastOrphanTurn, feedback));
+    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, Boolean(lockToken), controlActionId, orphan, check, closingTurn, feedback));
 }
 
-async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, controlActionId?: string,
-  orphan?: OrphanClaim, check?: () => Promise<void>, lastOrphanTurn: false | 'step' | 'workflow' = false, feedback?: OrphanTurnFeedback): Promise<PlanStepExecutionResult> {
+async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, durableTurn: boolean, controlActionId?: string,
+  orphan?: OrphanClaim, check?: () => Promise<void>, closingTurn: false | 'step' | 'workflow' = false, feedback?: OrphanTurnFeedback): Promise<PlanStepExecutionResult> {
   // Workflow inputs are snapshots. Never reuse their checkpoint after another
   // execution has consumed it or changed the step's lifecycle/definition.
   let lookup = supabaseAdmin
@@ -216,7 +222,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   if (!controlActionId && !orphan && checkpoint?.orphan_plan_claim_id) throw new Error('Orphan plan requires explicit resumption');
   if (orphan && checkpoint && (checkpoint.state !== 'exhausted' || checkpoint.orphan_plan_claim_id !== orphan.claim_id || checkpoint.awaitingInput || checkpoint.manualResumeOnly || checkpoint.recoveryBudgetExhausted)) throw new Error('Orphan checkpoint cannot be resumed');
   const resuming = checkpoint?.state === 'exhausted';
-  const explicitResult = context.executionMode === 'harness' || checkpoint?.resultContractVersion === 2;
+  const explicitResult = Boolean(closingTurn) || context.executionMode === 'harness' || checkpoint?.resultContractVersion === 2;
   if (resuming && (checkpoint.version !== 1 || !Array.isArray(checkpoint.messages) || checkpoint.messages.length === 0)) {
     throw new Error(`Plan step ${step.id} has no valid continuation history; refusing to replay it.`);
   }
@@ -300,16 +306,19 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   });
 
   const resultCapture = explicitResult ? createAssistantStepResult() : undefined;
+  const closingInstruction = '\nFINAL REPORTING TURN: The work budget for this batch has been reached. Do not start new work. Use the saved observations. If the step objective is already met, call plan_result completed with the deliverable. If essential input is missing, call plan_result needs_input. Otherwise reply directly in the user’s language with confirmed progress, what remains and a useful next action. A progress report leaves the step resumable; the turn limit is not a failure.';
   const modifiedContext: AssistantContext = {
     ...context,
     // A plan is a new, unattended actor even when its parent is a verified Ask turn.
     // Rebuild routed tools for that host; never reuse an interactive capability or selection.
     callerSource: 'background', catalogUserSession: undefined, leadBulkUserSession: undefined, planControlSession: undefined,
     connectorIdHint: undefined, connectorAgentId: undefined, approvedImport: undefined,
-    systemPrompt: stepSystemPrompt + (resultCapture ? '\nSTEP TERMINAL PROTOCOL: use plan_result with completed/failed and summary, or needs_input and question. Plain text, a plan proposal or a question is not completion. Ask for missing essential input using needs_input; do not complete unfinished work.' : ''),
+    systemPrompt: stepSystemPrompt + (closingTurn ? closingInstruction : resultCapture ? '\nSTEP TERMINAL PROTOCOL: use plan_result with completed/failed and summary, or needs_input and question. Plain text, a plan proposal or a question is not completion. Ask for missing essential input using needs_input; do not complete unfinished work.' : ''),
     customTools: resultCapture ? [...context.customTools.filter(tool => tool?.name !== 'plan_result'), resultCapture.tool] : context.customTools,
+    ...(closingTurn && resultCapture && { preResponseOnly: true, customTools: [resultCapture.tool] }),
     executionOptions: {
       ...context.executionOptions,
+      ...(closingTurn && { use_sdk_tools: false }),
       plan_id: plan.id, step_id: step.id,
       cycle_baseline_at: cycleBaselineAt,
     },
@@ -327,7 +336,9 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   const preManualTurn = controlActionId ? structuredClone(currentMessages) : undefined;
   let isStepDone = false;
   let turns = 0;
-  const MAX_STEP_TURNS = controlActionId || orphan ? 1 : 10;
+  // The token-less batch is for legacy invocations only. Current workflows
+  // always supply their lock and own the work budget across durable turns.
+  const MAX_STEP_TURNS = durableTurn || closingTurn ? 1 : 10;
 
   try {
     while (!isStepDone && turns < MAX_STEP_TURNS) {
@@ -354,7 +365,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
         const reported = resultCapture.getResult();
         isStepDone = reported?.status === 'completed';
         if (reported?.status === 'needs_input' || reported?.status === 'failed') break;
-        if (!reported && stepResult.isDone) currentMessages.push({ role: 'user', content:
+        if (!closingTurn && !reported && stepResult.isDone) currentMessages.push({ role: 'user', content:
           'The step has no explicit result yet. If essential information is missing, use plan_result needs_input with your question. Otherwise report completed/failed honestly; prose alone does not complete the step.' });
       } else isStepDone = stepResult.isDone;
 
@@ -400,7 +411,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   const reported = resultCapture?.getResult();
   const manualRetry = reported?.status === 'failed' && preManualTurn && version && version !== currentPlan.updated_at &&
     !context.instanceNodeId && context.expectedResultsAmount === 1 && (await import('./manual-step-report')).manualReportOnly(step, preManualTurn, stepResult, reported.summary);
-  const retry = reported?.status === 'failed' && recovery && (orphan || manualRetry) ? recovery.reportedFailure(step, currentMessages, reported.summary, Boolean(lastOrphanTurn)) : undefined;
+  const retry = reported?.status === 'failed' && recovery && (orphan || manualRetry) ? recovery.reportedFailure(step, currentMessages, reported.summary, Boolean(closingTurn)) : undefined;
   if (reported?.status === 'failed' && !retry) {
     await save({ plan_id: plan.id, instance_id: context.executionOptions.instance_id,
       site_id: context.executionOptions.site_id, status: 'failed', steps: [{ id: step.id, status: 'failed', actual_output: reported.summary,
@@ -410,18 +421,25 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
   if (!isStepDone) {
     const question = reported?.status === 'needs_input' ? reported.question : undefined;
-    const reason = question || retry?.reason || (controlActionId || orphan ? 'Partial progress saved at a turn boundary.' : `Turn limit reached (${MAX_STEP_TURNS}); this step is incomplete and can be resumed from its saved history.`);
+    // Only publish prose from the dedicated reporting invocation, not a tool
+    // result, a truncated generation, or narration from an ordinary work turn.
+    const report = closingTurn && !reported ? (stepResult.isDone && typeof stepResult.text === 'string' && stepResult.text.trim()) ||
+      'Work paused at the turn budget. The current step is incomplete; resume it from the saved progress.' : undefined;
+    const reason = question || retry?.reason || (closingTurn ? 'Work paused at the turn budget; progress saved.'
+      : durableTurn ? 'Partial progress saved at a turn boundary.'
+      : `Turn limit reached (${MAX_STEP_TURNS}); this step is incomplete and can be resumed from its saved history.`);
     await save({
       plan_id: plan.id,
       instance_id: context.executionOptions.instance_id,
       site_id: context.executionOptions.site_id,
       requirement_id: context.executionOptions.requirement_id,
-      ...((retry?.paused || (orphan && (question || lastOrphanTurn))) && { status: 'paused' }),
+      ...((retry?.paused || report || (orphan && question)) && { status: 'paused' }),
       steps: [{
         id: step.id,
         status: 'in_progress',
         completed_at: null,
         error_message: reason,
+        ...(closingTurn && (report || question) && { actual_output: report || question }),
         ...retry?.fields,
         result: {
           ...step.result,
@@ -441,7 +459,10 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
       }],
     }, 'exhaustion checkpoint');
     if (retry) stepResult = { ...stepResult, text: retry.fields.actual_output, messages: retry.messages, steps: [], output: null };
-    if ((controlActionId || (orphan && !lastOrphanTurn)) && !question && !retry?.paused) return { ...stepResult, executionStatus: 'checkpointed', isDone: false, turns };
+    // The acknowledged checkpoint owns the history. Do not duplicate up to
+    // 100 growing transcripts in the workflow's durable return values.
+    if (report) return { text: report, messages: [], steps: [], usage: stepResult.usage, executionStatus: 'progress_report', isDone: false, turns, resumeFromStepId: step.id };
+    if (durableTurn && !closingTurn && !question && !retry?.paused) return { text: '', messages: [], steps: [], usage: stepResult.usage, executionStatus: 'checkpointed', isDone: false, turns };
     return { ...stepResult, ...(question ? { text: question } : {}), isDone: false,
       executionStatus: question ? 'needs_input' : 'exhausted', turns, resumeFromStepId: step.id };
   }
@@ -451,7 +472,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     instance_id: context.executionOptions.instance_id,
     site_id: context.executionOptions.site_id,
     requirement_id: context.executionOptions.requirement_id,
-    ...(orphan && lastOrphanTurn === 'workflow' && plan.steps.some((s: any) => s.id !== step.id && s.status !== 'completed') && { status: 'paused' }),
+    ...(orphan && closingTurn === 'workflow' && plan.steps.some((s: any) => s.id !== step.id && s.status !== 'completed') && { status: 'paused' }),
     steps: [{
       id: step.id,
       status: 'completed',

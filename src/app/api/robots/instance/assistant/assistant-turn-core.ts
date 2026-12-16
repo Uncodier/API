@@ -121,7 +121,45 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   const ownerContext = ownerTranscript?.ownerConnectorTranscript(messages);
   const privateAnswers = ownerScope ? await import('@/lib/services/robot-instance/owner-connector-answer') : undefined;
   const prior = ownerScope && privateAnswers && !ownerContext && !context.preResponseOnly && !context.conversationRecoveryOnly
-    ? await privateAnswers.loadOwnerConnectorFollowup(ownerScope) : undefined;
+    ? await privateAnswers.loadOwnerConnectorFollowup(ownerScope).catch(async (error: unknown) => {
+      const { RecoveryError } = await import('@/lib/services/robot-instance/assistant-recovery-schema');
+      if (!(error instanceof RecoveryError) || error.code !== 'private_context_unavailable') throw error;
+      return { unavailable: true as const };
+    }) : undefined;
+  if (ownerScope && prior && 'unavailable' in prior) {
+    // The lookup may have taken two attempts. Recheck cancellation before billing.
+    await assertAssistantRecoveryActive(ownerScope);
+    // Only a pristine turn has no receipts to lose. The workflow handles this
+    // pause before replacing its checkpoint, without replaying a prior tool.
+    if (!context.initialPrivatePreflight || context.settledRecovery || messages.length !== 1 || messages[0]?.role !== 'user') {
+      return { recoveryUnavailable: true, recoveryCode: 'private_context_unavailable', isDone: false, text: '' };
+    }
+    const { instance_id, site_id, user_id, ai_model, ai_provider, provider } = context.executionOptions;
+    const failure = context.previousRecordFailure;
+    const evidence = failure?.forAction === ownerScope.userMessageLogId
+      ? `The previous Records bulk create had ${failure.rejected} items. Every insert was rejected by category validation.` +
+        (failure.categoryOnlyOnBatch ? ' The category was supplied on the batch only; the writer requires it on each item.' : '') : '';
+    const user = { role: 'user', content: context.initialMessage };
+    onExecutorStart();
+    try {
+      const report = await executeAssistantStep([{ ...user }], {}, {
+        instance_id, site_id, user_id, ai_model, ai_provider, provider, custom_tools: [], use_sdk_tools: false,
+        enforceSingleTurn: true, checkpointMediaOnly: true, expected_results_amount: 1,
+        system_prompt: `Answer the current question in the user's language. You could not verify private follow-up context. Use only the user's message and any confirmed operational facts below. Answer what you can; if the request needs missing information, say exactly what you cannot verify and ask for the minimum non-sensitive detail needed. Do not infer a permission denial, claim to have inspected sources, or promise or repeat an action.\n${evidence}`,
+      });
+      const text = report.isDone ? report.text?.trim() : '';
+      return { text: text || '', isDone: Boolean(text), resumable: false, usage: report.usage,
+        messages: text ? [user, { role: 'assistant', content: text }] : [user], steps: [{ finishReason: text ? 'stop' : 'length' }],
+        executionStatus: text ? 'conversation_completed' : 'exhausted' };
+    } catch (error) {
+      // A failed explanation is not a permit to retry the original tools or use
+      // the old system prompt. Keep cancellation and billing failures distinct.
+      const { classifySettledTurnFailure } = await import('./assistant-turn-retry');
+      const decision = classifySettledTurnFailure(error, ownerScope.generation ?? 0);
+      if (decision.kind === 'credits') return { creditExhausted: true, isDone: false, text: '' };
+      return { recoveryUnavailable: true, recoveryCode: decision.kind === 'stop' ? decision.code : 'provider_unavailable', isDone: false, text: '' };
+    }
+  }
   const privateFollowup = prior && 'answer' in prior ? prior : undefined;
   const recordGrounding = interactive ? await import('@/lib/services/robot-instance/ask-record-grounding') : undefined;
   const recordIds = recordGrounding?.askRecordSourceIds(context.initialMessage, privateFollowup?.record_ids) ?? [];
@@ -129,11 +167,6 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     recordGrounding!.requireFreshRecordAsk(recordIds);
   }
   const linked = recordIds.length > 0;
-  if (prior && 'unavailable' in prior) {
-    // Do not let a model reconstruct inaccessible evidence from hints or history.
-    if (linked) privateAnswers!.privateContextUnavailable();
-    return {text:'Previous answer is unavailable.', isDone:true, messages:[], resumable:false, steps:[{finishReason:'stop'}]};
-  }
   const privateTurn = Boolean(linked || privateFollowup || ownerContext);
   // Trusted action scope, not a model flag or the presence of a requirement.
   // Requirement runners and workflow/node hosts already own their environments.
@@ -190,12 +223,16 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     return privateAnswers!.loadOwnerAskRecords(ownerScope!, recordIds);
   };
   let requestedPlanId: string | undefined;
+  let canvasRequested = false;
   // A queued/direct Ask may author a definition, never control its lifecycle.
   // This restriction survives background dispatch without granting interactive authority.
   const definitionOnlyAsk = context.executionMode === 'direct' && context.agentType === undefined && !context.instanceNodeId &&
     !requirementHost && !context.executionOptions.plan_id && !context.executionOptions.step_id;
   const planControl = freshAttempt && interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
     ? { context, onStartRequested: (planId: string) => { requestedPlanId = planId; } } : undefined;
+  const requestCanvas = context.canvasSession && freshAttempt && interactive && definitionOnlyAsk && !privateTurn &&
+    !context.connectorIdHint && !context.settledRecovery && !context.nodeContinuation && !context.conversationRecoveryOnly &&
+    !context.preResponseOnly && (context.recoveryScope?.generation ?? 0) === 0 ? () => { canvasRequested = true; } : undefined;
   const supportScope = context.recoveryScope;
   const supportHost = context.agentType === 'gear' && !interactive ? 'gear' : interactive &&
     context.agentType === undefined && context.catalogUserSession === true ? 'market_fit' : undefined;
@@ -243,7 +280,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         connectorReady ? true : undefined,
         privateTurn ? reauthorize : undefined,
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
-        definitionOnlyAsk ? { planControl } : undefined,
+        definitionOnlyAsk ? { planControl, ...(requestCanvas && { requestCanvas }) } : undefined,
         technicalSupport,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
@@ -252,6 +289,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   const fullTools = trackedTools.map((tool) => ({
     ...tool,
     execute: async (...args: any[]) => {
+      if (canvasRequested) return { success:false, executed:false, error:'Canvas is handling this request. Do not dispatch another action.' };
       if (readAssistantStepResult(context)) return { success: false, executed: false,
         error: { code: 'STEP_RESULT_ALREADY_REPORTED', message: 'The step result was reported; no further tools were executed.', effectStarted: false } };
       if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
@@ -315,6 +353,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (requirementHost) {
     options.system_prompt += `\n\nCURRENT REQUIREMENT EXECUTION CONTEXT\n${await requirementHost.refreshContext()}`;
   }
+  if (requestCanvas) options.system_prompt += `\nFor Makinari Canvas compositions, including finding one by title, reading its existing transcript or editing timeline text, use the native tools router: call canvas with {}. The original user request supplies the task. Do not ask for a transcript before checking Canvas or substitute cloud HTML, generated video or a sandbox. The makinari-canvas skill explains this capability. A handoff is not a save.${context.canvasBound ? ' The current editor selection is available for references to this composition.' : ''}`;
   if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
     options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
   }
@@ -398,7 +437,8 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   }
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
   // Never accept a handoff field from model output, an injected tool, or a transcript.
-  const { requestedPlanId: _discard, ...reply } = { requestedPlanId: undefined, ...result };
+  const { requestedPlanId: _discard, canvasRequested: _discardCanvas, ...reply } = { requestedPlanId: undefined, canvasRequested: undefined, ...result };
+  if (canvasRequested) return { messages, text: '', isDone: false, resumable: false, canvasRequested: true };
   return requestedPlanId ? { ...reply, requestedPlanId } : reply;
 }
 

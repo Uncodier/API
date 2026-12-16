@@ -1,6 +1,7 @@
 import { sharedInstanceLog } from '@/lib/connectors/instance-log-projection';
 
 export type Log = { id: string; created_at: string; log_type: string; message: string; level?: string;
+  user_id?: string | null; trusted_user_action?: boolean;
   tool_name?: string; tool_args?: unknown; tool_result?: unknown; details?: Record<string, unknown> | null };
 
 export function selectTacticalLogs(logs: Log[], limit = 8): Log[] {

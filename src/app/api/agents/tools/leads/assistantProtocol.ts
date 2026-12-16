@@ -50,6 +50,7 @@ export interface LeadsToolParams {
 export function leadsTool(site_id: string, user_id?: string) {
   return {
     name: 'leads',
+    argumentPolicy: { normalizeListSortOrder: true, publicEnums: { 'arguments.sort_order': ['asc', 'desc'] } },
     description:
       'Manage leads. Use action="create" to create a new lead (requires name, email). Use action="update" to update an existing lead (requires lead_id). Use action="list" to get leads with filters. Use action="qualify" to change status (requires status). Use action="identify" to identify a visitor (requires visitor_id).',
     parameters: {
@@ -81,7 +82,7 @@ export function leadsTool(site_id: string, user_id?: string) {
         limit: { type: 'number', description: 'Max results (default 50)' },
         offset: { type: 'number', description: 'Pagination offset' },
         sort_by: { type: 'string', description: 'Field to sort by' },
-        sort_order: { type: 'string', enum: ['asc', 'desc'], description: 'Sort order' },
+        sort_order: { type: 'string', enum: ['asc', 'desc'], default: 'desc', description: 'List sort direction. Case and surrounding whitespace are normalized; unknown directions are rejected.' },
 
         // Identify specific params
         visitor_id: { type: 'string', description: 'Visitor UUID' },

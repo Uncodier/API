@@ -37,12 +37,13 @@ describe('private connector continuations', () => {
     const scope = {siteId,instanceId,userId:randomUUID(),userMessageLogId:randomUUID()};
     Object.assign(f.context,{instanceNodeId:undefined,callerSource:'interactive',catalogUserSession:true,recoveryScope:scope});
     const messages = [{role:'user',content:'Explain those KPIs'}];
+    f.context.initialPrivatePreflight = true;
     f.ownerAnswers.loadOwnerConnectorFollowup.mockResolvedValue(allowed ? {source_id:source,answer:text,tool_context:[],connector_ids:[randomUUID()]} : {unavailable:true});
     f.executor.mockImplementationOnce(async (input,_instance,options) => {
       expect(JSON.stringify(input).includes(text)).toBe(allowed);
       expect(options.ownerConnectorContext).toBe(allowed ? true : undefined);
       expect(options.custom_tools).toEqual([]);
-      const reply = allowed ? text : 'Previous answer is unavailable.';
+      const reply = allowed ? text : 'No puedo verificar esas métricas. ¿De qué periodo necesitas el resumen?';
       return {messages:[...input,{role:'assistant',content:reply}],text:reply,isDone:true,output:{reply},steps:[{text:reply,finishReason:'stop'}]};
     });
     const out = await f.run(f.context,messages);
@@ -50,7 +51,8 @@ describe('private connector continuations', () => {
     if (allowed) expect(f.ownerAnswers.publishOwnerConnectorAnswer).toHaveBeenCalledWith(scope,[],text,[],source);
     else expect(f.ownerAnswers.publishOwnerConnectorAnswer).not.toHaveBeenCalled();
     expect(JSON.stringify(out)).not.toContain(text);
-    expect(out.text).toBe(allowed ? 'Open your owner answer' : 'Previous answer is unavailable.');
+    expect(f.executor).toHaveBeenCalledTimes(1);
+    expect(out.text).toBe(allowed ? 'Open your owner answer' : 'No puedo verificar esas métricas. ¿De qué periodo necesitas el resumen?');
   });
   it('discards an incomplete private answer without persisting or replaying it', async () => {
     const f = turn(), text = `Private data ${randomUUID()}`;

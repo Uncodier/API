@@ -17,6 +17,17 @@ import { parseIncomingRequest, getSiteChannelsConfiguration, waitForCommandCompl
 const siteId = '11111111-1111-4111-8111-111111111111';
 const leadId = '22222222-2222-4222-8222-222222222222';
 beforeEach(() => jest.clearAllMocks());
+test.each([null, { status: 'failed', results: [] }, { status: 'running' }])('does not invite replay of an unconfirmed submitted command: %j', async command => {
+  const lead = { id: leadId, site_id: siteId, status: 'new', email: 'lead@example.test' };
+  (assertOutreachGeneration as jest.Mock).mockResolvedValue({ lead, channels: ['email'], recipients: { email: lead.email } });
+  (parseIncomingRequest as jest.Mock).mockResolvedValue({ body: { siteId, leadId, userId: 'user', outreach_activity: 'leads_initial_cold_outreach' }, files: {} });
+  (getSiteChannelsConfiguration as jest.Mock).mockResolvedValue({ hasChannels: true, configuredChannels: ['email'], channelsDetails: {} });
+  (waitForCommandCompletion as jest.Mock).mockResolvedValue({ completed: false, command });
+  await expect(new LeadFollowUpService().processRequest(new Request('http://localhost'), 'test')).rejects.toMatchObject({
+    code: 'OUTREACH_GENERATION_UNCONFIRMED', status: 424, details: { commandId: 'command' },
+  });
+  expect(CommandFactory.createCommand).toHaveBeenCalledTimes(1);
+});
 test.each(['sms', 'telegram', 'voice', 'instagram', 'custom_chat'])('real managed %s-only generation retains channel/schema without email fallback', async channel => {
   const lead = { id: leadId, site_id: siteId, status: 'new', phone: ['sms', 'voice'].includes(channel) ? '+15551234567' : null,
     social_networks: { [channel]: 'chat-user' }, voice_call_consent_status: 'unknown' };

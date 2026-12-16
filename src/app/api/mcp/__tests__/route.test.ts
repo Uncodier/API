@@ -19,6 +19,7 @@ import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-run
 const siteId = randomUUID();
 const instanceId = randomUUID();
 const from = jest.fn();
+const getLeads = jest.fn(async (_args: unknown) => ({ success: true, data: { leads: [] } }));
 const validateApiKey = jest.fn(async (_key: string) => ({ isValid: false }));
 const reader = loadRuntimeModule<typeof import('@/lib/services/robot-instance/instance-history-reader')>(
   'src/lib/services/robot-instance/instance-history-reader.ts', {
@@ -53,6 +54,10 @@ function catalog() {
     dependencies[specifier] = exports;
   }
   dependencies['@/lib/services/robot-instance/instance-history-reader'] = reader;
+  dependencies['@/app/api/agents/tools/leads/assistantProtocol'] = loadRuntimeModule(
+    'src/app/api/agents/tools/leads/assistantProtocol.ts', {
+      './get/core': { getLeadCore: getLeads }, '@/app/api/agents/tools/utils/fetch-helper': {},
+    });
   dependencies['@/app/api/agents/tools/instance_history/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/instance_history/assistantProtocol.ts', {
       'zod-to-json-schema': { zodToJsonSchema },
@@ -172,6 +177,30 @@ describe('MCP context through the real HTTP transport and server', () => {
     expect(from).toHaveBeenCalledWith('instance_logs');
     expect(query.eq).toHaveBeenCalledWith('site_id', siteId);
     expect(query.eq).toHaveBeenCalledWith('instance_id', instanceId);
+  });
+
+  it('returns a routed correction and a pre-dispatch rejection as structured HTTP tool results', async () => {
+    const call = async (args: Record<string, string> | string) => {
+      const response = await POST(request({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
+        name: 'tools', arguments: { action: 'call', name: 'leads', args },
+      } }));
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      return result;
+    };
+    const corrected = await call({ action: 'list', sort_order: ' ASC ' });
+    expect(JSON.parse(corrected.content[0].text)).toEqual(corrected.structuredContent);
+    expect(corrected).toMatchObject({ isError: false, structuredContent: {
+      success: true, name: 'leads', result: { data: { leads: [] } }, status: 'succeeded_with_corrections',
+      corrections: [{ path: 'arguments.sort_order', applied: 'asc', accepted: { enum: ['asc', 'desc'] } }],
+    } });
+    expect(getLeads).toHaveBeenCalledWith(expect.objectContaining({ site_id: siteId, sort_order: 'asc' }));
+    const invalid = await call('[]');
+    expect(JSON.parse(invalid.content[0].text)).toEqual(invalid.structuredContent);
+    expect(invalid).toMatchObject({ isError: true, structuredContent: {
+      code: 'INVALID_TOOL_ARGUMENTS', executed: false, argument_issue: { path: 'arguments', rule: 'json_object' },
+    } });
+    expect(getLeads).toHaveBeenCalledTimes(1);
   });
 
   it.each(['x-mcp-site-id', 'x-mcp-instance-id'])('rejects malformed %s with 400 before building tools', async header => {

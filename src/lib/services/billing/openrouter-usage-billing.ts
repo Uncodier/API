@@ -39,8 +39,7 @@ export async function chargeOpenRouterUsage(input: OpenRouterUsageCharge): Promi
   let cost: number | null = null;
   try { cost = platformOpenRouterProviderCost(input.usage); }
   catch { /* Persist accepted, unpriced work instead of estimating from token counts. */ }
-  let result: { data: any; error: unknown };
-  try { result = await supabaseAdmin.rpc('bill_openrouter_generation', {
+  const charge = {
     p_site_id: input.siteId,
     p_event_id: input.generationId || input.eventId,
     p_provider_cost: cost,
@@ -51,9 +50,18 @@ export async function chargeOpenRouterUsage(input: OpenRouterUsageCharge): Promi
       ((typeof value === 'string' && value.length <= 256) ||
         (typeof value === 'number' && Number.isFinite(value)))),
     ), ...openRouterCostEvidence(input.usage), ...requirementChargeMetadata(input.siteId) },
-  }); } catch { throw new OpenRouterBillingError(); }
-  if (result.error || result.data?.success !== true || cost === null) {
-    // An uncertain response may already have committed. Stop; never re-run inference.
-    throw new OpenRouterBillingError();
+  };
+  for (let attempt = 0; ; attempt++) {
+    // Retry only settlement, with the exact same ledger key and cost. A timeout
+    // reported by PostgreSQL is not the same as losing the HTTP response.
+    let result;
+    try { result = await supabaseAdmin.rpc('bill_openrouter_generation', charge); }
+    catch { throw new OpenRouterBillingError(); }
+    const err = result?.error;
+    if (!err && result?.data?.success === true && cost !== null) return;
+    const aborted = err?.code === '40P01' || err?.code === '40001' ||
+      (err?.code === '57014' && err.message === 'canceling statement due to statement timeout');
+    if (attempt !== 0 || !aborted || cost === null) throw new OpenRouterBillingError();
+    await new Promise(resolve => setTimeout(resolve, 100 + Math.floor(Math.random() * 200)));
   }
 }

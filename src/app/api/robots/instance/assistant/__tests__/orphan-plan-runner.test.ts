@@ -92,15 +92,48 @@ it.each(['claim', 'redis', 'cas'])('never overwrites or replays an unconfirmed e
   expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
 });
 
-it.each(['needs_input', 'exhausted', 'failed'])('saves %s truthfully without starting the next step', async status => {
+it.each(['needs_input', 'progress_report', 'failed'])('saves %s truthfully without starting the next step', async status => {
   const { h, run } = fixture();
   h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
-    if (status !== 'exhausted') await ctx.customTools[0].execute(status === 'failed' ? { status, summary:'Could not proceed' } : { status, question:'Which inventory?' });
+    if (status !== 'progress_report') await ctx.customTools[0].execute(status === 'failed' ? { status, summary:'Could not proceed' } : { status, question:'Which inventory?' });
     return h.result(messages, true, 'Plain text is not completion');
   });
   expect((await run('step')).executionStatus).toBe(status === 'failed' ? 'exhausted' : status);
   expect(h.persisted.status).toBe('paused');
   expect(h.persisted.steps[1].status).toBe('pending');
+});
+
+it.each(['answer', 'completed', 'truncated'] as const)('uses one report-only inference on confirmed evidence: %s', async outcome => {
+  const { h, run } = fixture();
+  const receipt = { role: 'tool', name: 'instance_history', tool_call_id: randomUUID(), content: 'Confirmed inventory' };
+  h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => h.result([...messages, receipt]));
+  expect((await run()).executionStatus).toBe('checkpointed');
+  const t = turn();
+  const text = 'Inventario verificado. Falta contrastar los candidatos.';
+  t.executor.mockImplementationOnce(async (messages, _instance, options) => {
+    expect(messages).toContainEqual(receipt);
+    expect(options.system_prompt).toContain('FINAL REPORTING TURN');
+    expect(options.use_sdk_tools).toBe(false);
+    expect(options.custom_tools.map((tool: any) => tool.name)).toEqual(['plan_result']);
+    await options.executionBoundary.beforeModel(modelInput);
+    if (outcome === 'completed') await options.custom_tools[0].execute({ status: 'completed', summary: 'Inventory delivered.' });
+    return h.result([...messages, {role:'assistant', content:text}], outcome !== 'truncated', text);
+  });
+  h.processAssistantTurn.mockImplementationOnce(t.run);
+  const result = await run('step');
+  expect(t.getTools).not.toHaveBeenCalled();
+  expect(t.executor).toHaveBeenCalledTimes(1);
+  if (outcome === 'completed') {
+    expect(result).toMatchObject({executionStatus:'completed', isDone:true});
+    expect(h.persisted.steps[0]).toMatchObject({status:'completed', actual_output:'Inventory delivered.'});
+  } else {
+    expect(result).toMatchObject({executionStatus:'progress_report', isDone:false, resumeFromStepId:'step-1'});
+    if (outcome === 'answer') expect(result.text).toBe(text);
+    else expect(result.text).toMatch(/incomplete/i);
+    expect(h.persisted.status).toBe('paused');
+    expect(h.persisted.steps[0]).toMatchObject({status:'in_progress', actual_output:result.text, completed_at:null,
+      result:{assistant_execution:{state:'exhausted', turns:2, messages:expect.arrayContaining([receipt])}}});
+  }
 });
 
 it.each([false,true])('saves only pre-effect history on site admission denial (resuming=%s)', async resuming => {

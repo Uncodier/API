@@ -1,4 +1,5 @@
 import { logReferences, logText, selectTacticalLogs, type Log } from './instance-context-logs';
+import { previousRecordFailure, type PreviousRecordFailure } from './previous-record-failure';
 export { selectTacticalLogs } from './instance-context-logs';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import type { AIProvider } from '@/lib/custom-automation/ai-agent-executor';
@@ -15,7 +16,8 @@ const MAX_COMPACTION_BATCH_CHARS = 24_000;
 const MAX_SINGLE_LOG_BYTES = 96_000;
 
 export class InstanceContextManager {
-  constructor(private readonly instanceId: string, private readonly siteId: string) {}
+  constructor(private readonly instanceId: string, private readonly siteId: string, private readonly reportUserId?: string) {}
+  previousRecordFailure?: PreviousRecordFailure;
 
   async status(): Promise<ContextUsage | null> {
     const initial = await supabaseAdmin.from('instance_context_state')
@@ -133,7 +135,7 @@ export class InstanceContextManager {
     const migrationMissing = stateError && ['42P01', 'PGRST205'].includes(stateError.code);
     if (stateError && !migrationMissing) throw new Error(`Context cursor unavailable: ${stateError.message}`);
     let recentQuery = supabaseAdmin.from('instance_logs')
-      .select('id,created_at,log_type,message,level,tool_name,tool_args,tool_result,details')
+      .select('id,created_at,log_type,message,level,tool_name,tool_args,tool_result,details,user_id,trusted_user_action')
       .eq('instance_id', this.instanceId).eq('site_id', this.siteId)
       .in('log_type', ['user_action','agent_action','tool_call','error','execution_summary','infrastructure','sandbox_test_failure'])
       .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(200);
@@ -146,6 +148,7 @@ export class InstanceContextManager {
     const { data: rows, error } = await recentQuery;
     if (error) throw error;
     const recentRows = ((rows || []) as Log[]).reverse();
+    if (this.reportUserId) this.previousRecordFailure = previousRecordFailure(recentRows, this.reportUserId);
     const logs = recentRows.filter(l => l.details?.status !== 'queued');
     let cursor = migrationMissing ? null : state as State | null;
     // A cursor without a readable summary is unsafe: never proceed as though

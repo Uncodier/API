@@ -1,4 +1,14 @@
-# Screen-bound assistant
+# Canvas in Robots
+
+**One Robots conversation.** From an authenticated interactive Ask, discover `canvas` in the native `content` catalog and call it with `{}`. The `makinari-canvas` skill covers named compositions, layers, timeline captions and verified revisions. The editor can also send a strictly bounded `canvas_hint` with ID, revision, read-only bit, selection and playhead. It never sends authored HTML in the hint. A selected object is optional; the database decides which documents and revisions the actor can access.
+
+The normal workflow asks the original HTTP request to execute the tool. Only the winner of original Ask admission owns the ephemeral proof and verified user session. Their hashes/IDs are not substitutes for the actual credentials. Private source, model tool arguments, clip excerpts and frames stay out of workflow inputs/outputs, shared logs, embeddings and checkpoints. A read-only reply goes to the live requester, not to the shared history. A save is confirmed by the returned `canvas_receipt` (with `editor_path`); a workflow handoff, a stream interruption, or a model's assertion is not a save. Never automatically reissue an uncertain edit. The original user request itself is an ordinary logged Robots message: do not paste private source into it.
+
+Rollout: review and install `20261216010000_native_canvas_tools.sql` after the existing Canvas and Robots admission migrations, then deploy the API, its workflow bundle/skill and the matching web client. No flag, deployment or database change is applied by installing the local code. Preserve the existing assistant/media rollout, actor, asset and version checks. A key-only, scheduled, replayed or background execution has no live user delegation. Inspecting existing evidence does not generate a new transcript or charge for video analysis.
+
+## Compatibility: screen-bound turns
+
+For ordinary Ask edits outside the editor, the original message must supply an editor link or exactly one full title in double quotes (straight, curly or guillemets). Unquoted discovery is read-only; a catalog match or a title invented by the model cannot authorize a write. If the request contains other quoted text, ask for the editor link instead.
 
 `POST /api/robots/instance/assistant/screen` is deliberately separate from standalone Ask. It returns private JSON, never the generic workflow stream. A server proxy forwards the current verified user's Supabase access token in `Authorization: Bearer`; no cookie, API key, actor header or service-role fallback. Missing scope, auth, RPCs or rollout denies the request. Never downgrade to the ordinary workflow on an older API. Ordinary Ask cannot accept a screen hint or execute reserved screen tool names.
 

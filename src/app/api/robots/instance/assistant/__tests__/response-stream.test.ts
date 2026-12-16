@@ -168,6 +168,7 @@ describe('assistant lifecycle SSE', () => {
     ['completed', { success: false, execution_status: 'continuing' }, 'continuing'],
     ['completed', { success: false, execution_status: 'paused' }, 'paused'],
     ['completed', { success: false, execution_status: 'needs_input', assistant_response: 'Which account?' }, 'completed'],
+    ['completed', { success: false, execution_status: 'progress_report', assistant_response: 'Collected the inventory; reconciliation is still pending.' }, 'completed'],
     ['completed', { success: false, execution_status: 'failed', assistant_response: 'No authorized source was available.' }, 'completed'],
     ['failed', null, 'unconfirmed'],
     ['cancelled', null, 'error'],
@@ -189,9 +190,9 @@ describe('assistant lifecycle SSE', () => {
     const terminalText = decode((await reader.read()).value);
     expect(terminalText).toContain(`event: ${terminal}`);
     if (result && 'execution_status' in result && 'assistant_response' in result &&
-        (result.execution_status === 'needs_input' || result.execution_status === 'failed')) {
-      expect(terminalText).toContain(result.assistant_response);
-      expect(terminalText).toContain('"success":false');
+        ['needs_input', 'progress_report', 'failed'].includes(result.execution_status)) {
+      const data = terminalText.split('\n').find(line => line.startsWith('data: '))!;
+      expect(JSON.parse(data.slice(6))).toMatchObject({ type: 'completed', success: true, data: result });
     }
     expect(await reader.read()).toEqual({ done: true, value: undefined });
     await expect(reader.closed).resolves.toBeUndefined();

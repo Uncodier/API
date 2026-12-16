@@ -2,6 +2,7 @@
   "version": 1,
   "description": "Screen keys from market-fit/app/config/navigation-areas.ts. All listed screens are required. null explicitly marks a screen-independent utility. Unmapped tools are denied.",
   "tools": {
+    "canvas": { "screens": ["canvases", "robots"], "requiresUser": true, "bindActor": true },
     "list_canvases": { "screens": ["canvases"], "requiresUser": true, "bindActor": true },
     "read_canvas": { "screens": ["canvases"], "requiresUser": true, "bindActor": true },
     "write_on_canvas": { "screens": ["canvases"], "requiresUser": true, "bindActor": true },

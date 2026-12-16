@@ -21,7 +21,13 @@ If the step retry cannot resolve a **settled** interruption, or literal replay i
 - `Retry-After` (seconds or HTTP date, up to 24h) is respected. A valid future deadline is persisted before waiting. Invalid/excessive waits are not shortened. Ownership is checked again when the workflow wakes. Cancellation and replacement actions are never revived.
 - Known funding, access and billing/receipt failures are distinct from recoverable interruptions. Exhaustion results in a persisted pause with a specific reason. The UI must not ask for a manual retry or present a continuing or paused turn as completed work. An unreadable status remains unconfirmed, not a fabricated terminal result.
 
+## When the initial private-history check fails
+
+An unavailable **initial private-history lookup** on interactive Ask is handled by the assistant, not by pausing the conversation. It gets one text-only response with the current submitted question, a description of the limitation, and no tools, assets, system-prompt history or private answers. When the immediately preceding completed action by the same user has a matched Records batch receipt showing that every insert failed category validation, only the count and whether the category was supplied solely at batch level are included. Missing or partial evidence is not a diagnosis. The agent can explain a confirmed failure, answer an independent question, or ask for missing information in the user's language. Completing this reply does not execute the original operation. Loss of authorization during an actual private read, dispatch or publication still fails closed.
+
 ## Persistence, stale workers and deployment
+
+The tool-free preflight explanation is available only on the workflow's first freshly admitted turn, with a single user message. Once work has started, a private-history failure pauses the action before replacing its checkpoint. A resumed or settled turn cannot regain the initial fallback even if its transcript contains only user text. Tool receipts stay in the checkpoint; the failure does not invoke the model, replay any tool, or complete the operation.
 
 The model and a tool are never replayed to retry a checkpoint write. Ambiguous writes are read back against the original scoped revision; the identical write may be resent once. A confirmed rejected checkpoint pauses the owned user action and retains its previous evidence. The [stale-worker watchdog](./ASSISTANT_HEURISTIC_RECOVERY.md) is separate: it must not claim a sleeping live worker or acquire private interactive authority.
 

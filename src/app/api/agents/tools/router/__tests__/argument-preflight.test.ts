@@ -33,10 +33,132 @@ test.each([['required', {}, 'arguments.count'], ['type', { count: '9' }, 'argume
   const router = toolsRouterTool([tool]);
   const output = await router.execute({ action: 'call', name: tool.name, args });
   rejected(output, { path, rule });
+  expect(output.recovery.message).toContain(`tools(action="describe", name="${tool.name}")`);
+  expect(output).not.toHaveProperty('accepted.enum');
   expect(JSON.stringify(output)).not.toContain(hidden);
   expect(tool.execute).not.toHaveBeenCalled();
   expect(await router.execute({ action: 'call', name: tool.name, args: '{"count":3}' })).toMatchObject({ success: true });
   expect(tool.execute).toHaveBeenCalledTimes(1);
+});
+
+const listParameters = { type: 'object', required: ['action'], properties: {
+  action: { type: 'string', enum: ['list', 'update'] }, limit: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
+  offset: { type: 'integer', minimum: 0 },
+} };
+const listPolicy = { listPageSize: { action: 'list', field: 'limit' }, publicEnums: { 'arguments.action': ['list', 'update'] } } as const;
+
+test('only a corrected successful call adds a receipt; the handler and hoisted results keep their original shape', async () => {
+  const receipt = Object.freeze({ success: true, results: ['page'] });
+  const execute = jest.fn(async (_args: unknown) => receipt);
+  const tool = { ...definition(listParameters), argumentPolicy: listPolicy, execute };
+  const router = toolsRouterTool([tool]);
+  const args = Object.freeze({ action: 'list', limit: 19, offset: 2 });
+  const output = await router.execute({ action: 'call', name: tool.name, args });
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(execute).toHaveBeenCalledWith({ action: 'list', limit: 5, offset: 2 });
+  expect(output).toMatchObject({ success: true, name: tool.name, results: receipt.results,
+    status: 'succeeded_with_corrections', automatic_retry: false });
+  expect(output.corrections).toEqual([{ path: 'arguments.limit', reason: 'above_maximum', applied: 5,
+    accepted: { type: 'integer', minimum: 1, maximum: 10 } }]);
+  expect(output.result).toBe(receipt);
+
+  for (const args of [{ action: 'list' }, { action: 'list', limit: 10 }]) {
+    const output = await router.execute({ action: 'call', name: tool.name, args });
+    expect(execute.mock.calls.at(-1)?.[0]).toBe(args);
+    expect(output).not.toHaveProperty('corrections');
+    expect(output).not.toHaveProperty('status');
+  }
+});
+
+test('declines non-opt-in values and actions, checks siblings, and gives only trusted action choices', async () => {
+  const tool = { ...definition(listParameters), argumentPolicy: listPolicy };
+  const router = toolsRouterTool([tool]);
+  for (const [args, path, rule] of [
+    [{ action: 'list', limit: '19' }, 'arguments.limit', 'type'],
+    [{ action: 'list', limit: 10.5 }, 'arguments.limit', 'type'],
+    [{ action: 'list', limit: 0 }, 'arguments.limit', 'minimum'],
+    [{ action: 'update', limit: 19 }, 'arguments.limit', 'maximum'],
+    [{ action: 'list', limit: 19, offset: -1 }, 'arguments.offset', 'minimum'],
+  ] as const) {
+    const output = await router.execute({ action: 'call', name: tool.name, args });
+    rejected(output, { path, rule });
+    if (path === 'arguments.limit') expect(output.accepted).toEqual({ type: 'integer', minimum: 1, maximum: 10 });
+    expect(output).not.toHaveProperty('corrections');
+  }
+  const hidden = privateValue();
+  const invalidAction = await router.execute({ action: 'call', name: tool.name, args: { action: hidden } });
+  rejected(invalidAction, { path: 'arguments.action', rule: 'enum' });
+  expect(invalidAction.accepted.enum).toEqual(['list', 'update']);
+  expect(JSON.stringify(invalidAction)).not.toContain(hidden);
+
+  const { argumentPolicy: _, ...unconfigured } = tool;
+  rejected(await toolsRouterTool([unconfigured]).execute({ action: 'call', name: tool.name,
+    args: { action: 'list', limit: 19 } }), { path: 'arguments.limit', rule: 'maximum' });
+  expect(tool.execute).not.toHaveBeenCalled();
+});
+
+test('validates opted-in list sort order strictly without disabling native compatibility on other fields', async () => {
+  const tool = { ...definition({ ...listParameters, properties: { ...listParameters.properties,
+    sort_order: { type: 'string', enum: ['asc', 'desc'] }, company: { type: 'string' } } }),
+    argumentPolicy: { ...listPolicy, normalizeListSortOrder: true, publicEnums: { 'arguments.sort_order': ['asc', 'desc'] } } };
+  const router = toolsRouterTool([tool]);
+  const call = (sort_order: unknown) => router.execute({ action: 'call', name: tool.name,
+    args: { action: 'list', limit: 19, company: { name: 'Example' }, sort_order } });
+  for (const malformed of [{}, ['asc']]) {
+    const failure = await call(malformed);
+    rejected(failure, { rule: 'type', path: 'arguments.sort_order' });
+    expect(failure.accepted.enum).toEqual(['asc', 'desc']);
+    expect(failure).not.toHaveProperty('corrections');
+  }
+  const ambiguous = await call('recent');
+  rejected(ambiguous, { rule: 'enum', path: 'arguments.sort_order' });
+  expect(ambiguous.accepted.enum).toEqual(['asc', 'desc']);
+  expect(tool.execute).not.toHaveBeenCalled();
+  expect(await call(' DESC ')).toMatchObject({ success: true, status: 'succeeded_with_corrections' });
+  expect(tool.execute).toHaveBeenCalledWith({ action: 'list', limit: 5, company: { name: 'Example' }, sort_order: 'desc' });
+});
+
+test('scope rejection precedes correction, and the compatibility gateway bypasses correction entirely', async () => {
+  const tool = { ...definition(listParameters), argumentPolicy: listPolicy };
+  const args = { action: 'list', limit: 19 };
+  const scope = { siteId: randomUUID(), userId: randomUUID() };
+  const denied = await toolsRouterTool([tool], scope).execute({ action: 'call', name: tool.name,
+    args: { ...args, site_id: randomUUID() } });
+  expect(denied).toMatchObject({ code: 'TOOL_SCREEN_ACCESS_DENIED', executed: false });
+  expect(denied).not.toHaveProperty('argument_issue');
+  expect(denied).not.toHaveProperty('corrections');
+  expect(tool.execute).not.toHaveBeenCalled();
+
+  const gateway = { ...tool, name: 'use_composio_tools', [Symbol.for('makinari.connector-gateway')]: true };
+  const receipt = { success: true, result_visibility: 'ask_owner', result_claim_id: randomUUID() };
+  gateway.execute.mockResolvedValueOnce(receipt);
+  const output = await toolsRouterTool([gateway], scope).execute({ action: 'call', name: gateway.name, args });
+  expect(gateway.execute.mock.calls[0][0]).toBe(args);
+  expect(output).toBe(receipt);
+});
+
+test('a correction neither retries nor turns a failed, unconfirmed, or thrown receipt into success', async () => {
+  const execute = jest.fn<Promise<unknown>, [unknown]>();
+  const tool = { ...definition(listParameters), argumentPolicy: listPolicy, execute };
+  const router = toolsRouterTool([tool]);
+  const call = () => router.execute({ action: 'call', name: tool.name, args: { action: 'list', limit: 19 } });
+  const failures = [{ success: false, executed: true }, { error: 'Not confirmed' },
+    { success: true, ok: false }, { success: true, isError: true }, { success: true, error: 'Not confirmed' }];
+  for (const receipt of failures) {
+    execute.mockResolvedValueOnce(receipt);
+    const output = await call();
+    expect(output).toMatchObject({ success: false });
+    expect(output.result).toBe(receipt);
+    expect(output).not.toHaveProperty('status');
+    expect(output).not.toHaveProperty('corrections');
+  }
+  const hidden = privateValue();
+  execute.mockRejectedValueOnce(new Error(hidden));
+  const unknown = await call();
+  expect(unknown).toMatchObject({ success: false, code: 'TOOL_OUTCOME_UNKNOWN', automatic_retry: false });
+  expect(unknown).not.toHaveProperty('corrections');
+  expect(JSON.stringify(unknown)).not.toContain(hidden);
+  expect(execute).toHaveBeenCalledTimes(failures.length + 1);
 });
 
 test('invalid object encodings never disclose values, private schema, or JS parse diagnostics', async () => {

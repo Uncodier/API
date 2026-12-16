@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash, randomBytes } from 'node:crypto';
+import { parseAskCanvasHint, type AskCanvasContext } from '@/lib/canvas/assistant/ask-hint';
 import { linkedAskRecordIds } from '@/lib/services/robot-instance/ask-record-links';
 import { admitAssistantRouting, validateAssistantInferenceAdmission } from './execution-routing';
 import { z } from 'zod';
@@ -30,6 +32,7 @@ export const maxDuration = 800; // 13 min (Pro + Fluid Compute); falls back to 3
 const AssistantSchema = z.object({
   instance_id: z.string().uuid('instance_id must be valid UUID').transform(value => value.toLowerCase()).optional(),
   connector_id_hint: z.string().uuid().transform(value => value.toLowerCase()).optional(),
+  canvas_hint: z.unknown().optional(),
   instance_node_id: z.string().uuid().optional(),
   expected_results_amount: z.number().int().min(1).max(20).optional().default(1),
   message: z.string().min(1, 'message is required'),
@@ -118,6 +121,15 @@ export async function POST(request: NextRequest) {
         code: 'ASSISTANT_REQUEST_ID_REQUIRED', message: 'A request ID is required for an interactive Ask submission.',
       } }, { status: 400 });
     }
+    let canvasContext: AskCanvasContext | undefined;
+    try { canvasContext = parseAskCanvasHint(parsedBody.canvas_hint); }
+    catch { return NextResponse.json({ execution_started:false, error:'Invalid Canvas selection.' }, {status:400}); }
+    if (/\/assistant\/canvas\/?$/.test(request.nextUrl.pathname) && !canvasContext) {
+      return NextResponse.json({ execution_started:false, error:'A Canvas selector is required on this path.' }, {status:400});
+    }
+    const canvasEligible = catalogUserSession && !parsedBody.connector_id_hint && !customTools.length && !use_sdk_tools &&
+      !parsedBody.tool_overrides && (!system_prompt || system_prompt === 'answer');
+    if (canvasContext && !canvasEligible) return NextResponse.json({execution_started:false,error:'Canvas requires a signed-in Robots Ask.'},{status:403});
     const trashCommand = parseRecordTrashConfirmation(message);
     if (trashCommand && (!catalogUserSession || !providedInstanceId || !verifiedUserId ||
         trashCommand.siteId !== selectionSiteId || parsedBody.connector_id_hint || customTools.length || use_sdk_tools ||
@@ -125,6 +137,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({success:false,execution_started:false,error:{code:'RECORD_TRASH_SESSION_REQUIRED',
         message:'Confirm from your signed-in Ask conversation in the same workspace.'}}, {status:403});
     }
+    if (canvasContext && trashCommand) return NextResponse.json({execution_started:false,error:'Conflicting request targets.'},{status:400});
     let recordIds: string[] = [];
     if (catalogUserSession) {
       try { recordIds = linkedAskRecordIds(message); }
@@ -259,8 +272,10 @@ export async function POST(request: NextRequest) {
       }
     }
     if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
+    if (canvasContext && (recordIds.length || approvedImport)) return NextResponse.json({execution_started:false,error:'Conflicting private targets.'},{status:400});
+    const ownerProof = canvasEligible && !trashCommand && !recordIds.length && !approvedImport && executionRouting ? randomBytes(32).toString('hex') : undefined;
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
-      details: { ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
+      details: { ...(ownerProof && {native_canvas_owner_hash:createHash('sha256').update(ownerProof).digest('hex')}), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
         status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
     const turn = { instance_id: instanceId, user_log_id: userAction.id };
     if (userAction.replay) {
@@ -291,7 +306,7 @@ export async function POST(request: NextRequest) {
       expectedResults,
       parsedBody.context,
       normalizedToolOverrides,
-      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
+      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(ownerProof && {canvasSession:true, ...(canvasContext && {canvasBound:true})}), ...(planControlSession && { planControlSession: true }),
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);
@@ -299,7 +314,12 @@ export async function POST(request: NextRequest) {
     if (createdRevision && catalogUserSession && verifiedUserId && !recordIds.length && !approvedImport) {
       scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
     }
-    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
+    const fulfillCanvas = ownerProof && executionRouting && verifiedUserId ? async (signal: AbortSignal) => {
+      const { finishCanvasAsk } = await import('./finish-canvas-ask');
+      return finishCanvasAsk(request,{siteId,actorId:verifiedUserId,instanceId:turn.instance_id,actionId:turn.user_log_id,
+        ownerProof,message,context:canvasContext,routing:executionRouting,signal});
+    } : undefined;
+    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal, fulfillCanvas,
       actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } });
 
   } catch (err: any) {

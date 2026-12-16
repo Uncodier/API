@@ -20,6 +20,8 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { shouldUseRemoteApi } from '@/lib/mcp/remote-client';
 import { DEFAULT_MCP_INSTANCE_ID, mcpContextSchema } from '@/lib/mcp/context';
+import { argumentCorrectionOutcome, confirmsArgumentCorrection, prepareToolArguments } from '@/lib/tools/argument-contract';
+import { invalidArgumentsResult, type DirectArgumentOverride } from '@/lib/mcp/invalid-arguments';
 
 /**
  * Levenshtein distance between two strings (case-insensitive).
@@ -120,159 +122,14 @@ function formatUnknownToolError(
 // Parameter validation helpers
 // ---------------------------------------------------------------------------
 
-interface SchemaInfo {
-  properties: Record<string, { type?: string; enum?: string[]; description?: string }>;
-  required: string[];
-}
-
-/**
- * Extract property names, types, enums, and required list from a tool's
- * parameter schema (works with both plain JSON Schema objects and Zod).
- */
-function extractSchemaInfo(
-  tool: { parameters?: Record<string, unknown> | z.ZodType<unknown> }
-): SchemaInfo {
-  const schema = getInputSchema(tool as any);
-  const props = (schema.properties ?? {}) as Record<string, any>;
-  const required = (schema.required ?? []) as string[];
-  const properties: SchemaInfo['properties'] = {};
-  for (const [key, val] of Object.entries(props)) {
-    properties[key] = {
-      type: val?.type,
-      enum: val?.enum,
-      description: val?.description,
-    };
+// Direct JSON-schema tools historically reject undeclared top-level arguments (even
+// on an open schema) and null required fields. Leave nested validation to AJV.
+function topLevelIssue(schema: Record<string, unknown>, args: Record<string, unknown>): DirectArgumentOverride | undefined {
+  if (Array.isArray(schema.required)) {
+    const missing = schema.required.find(key => typeof key === 'string' && (!Object.hasOwn(args, key) || args[key] == null));
+    if (missing !== undefined) return { rule: 'required', field: missing };
   }
-  return { properties, required };
-}
-
-/**
- * Find the closest matching parameter name from valid names.
- */
-function suggestParam(unknown: string, validNames: string[]): string | null {
-  const items = validNames.map((v) => ({
-    name: v,
-    dist: levenshtein(unknown, v),
-  }));
-  items.sort((a, b) => a.dist - b.dist);
-  const best = items[0];
-  if (!best) return null;
-  const threshold = Math.max(best.name.length, unknown.length) * 0.5;
-  return best.dist <= threshold ? best.name : null;
-}
-
-interface ParamIssue {
-  type: 'missing_required' | 'unknown_param';
-  param: string;
-  suggestion?: string;
-  description?: string;
-}
-
-/**
- * Validate tool arguments against the schema before execution.
- * Returns a list of issues (empty = valid).
- */
-function validateToolArgs(
-  args: Record<string, unknown>,
-  schema: SchemaInfo
-): ParamIssue[] {
-  const issues: ParamIssue[] = [];
-  const validNames = Object.keys(schema.properties);
-
-  for (const req of schema.required) {
-    if (args[req] === undefined || args[req] === null) {
-      issues.push({
-        type: 'missing_required',
-        param: req,
-        description: schema.properties[req]?.description,
-      });
-    }
-  }
-
-  for (const key of Object.keys(args)) {
-    if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) {
-      const suggestion = suggestParam(key, validNames);
-      issues.push({
-        type: 'unknown_param',
-        param: key,
-        suggestion: suggestion ?? undefined,
-      });
-    }
-  }
-
-  return issues;
-}
-
-/**
- * Build a human-readable error for parameter validation failures,
- * including the full expected schema so the agent can self-correct.
- */
-function formatParamErrors(
-  toolName: string,
-  issues: ParamIssue[],
-  schema: SchemaInfo
-): string {
-  const lines = [`Tool "${toolName}" was called with invalid parameters:`];
-  lines.push('');
-
-  const missing = issues.filter((i) => i.type === 'missing_required');
-  if (missing.length > 0) {
-    lines.push('Missing required parameters:');
-    for (const m of missing) {
-      const desc = m.description ? ` — ${m.description}` : '';
-      lines.push(`  - "${m.param}"${desc}`);
-    }
-  }
-
-  const unknown = issues.filter((i) => i.type === 'unknown_param');
-  if (unknown.length > 0) {
-    if (missing.length > 0) lines.push('');
-    lines.push('Unknown parameters:');
-    for (const u of unknown) {
-      const hint = u.suggestion ? ` → did you mean "${u.suggestion}"?` : '';
-      lines.push(`  - "${u.param}"${hint}`);
-    }
-  }
-
-  lines.push('');
-  lines.push('Expected parameters:');
-  for (const [key, info] of Object.entries(schema.properties)) {
-    const req = schema.required.includes(key) ? ' (required)' : '';
-    const enumVals = info.enum ? ` [${info.enum.join(', ')}]` : '';
-    const desc = info.description ? ` — ${info.description}` : '';
-    lines.push(`  - "${key}"${req}${enumVals}${desc}`);
-  }
-
-  lines.push('');
-  lines.push('Fix the parameters and try again.');
-  return lines.join('\n');
-}
-
-/**
- * Enrich an execution error with the tool's expected schema
- * so the agent can self-correct.
- */
-function formatExecutionError(
-  toolName: string,
-  errorMessage: string,
-  schema: SchemaInfo
-): string {
-  const lines = [`Tool "${toolName}" failed: ${errorMessage}`];
-
-  if (Object.keys(schema.properties).length > 0) {
-    lines.push('');
-    lines.push('Expected parameters:');
-    for (const [key, info] of Object.entries(schema.properties)) {
-      const req = schema.required.includes(key) ? ' (required)' : '';
-      const enumVals = info.enum ? ` [${info.enum.join(', ')}]` : '';
-      const desc = info.description ? ` — ${info.description}` : '';
-      lines.push(`  - "${key}"${req}${enumVals}${desc}`);
-    }
-    lines.push('');
-    lines.push('Review the error and expected parameters, then try again.');
-  }
-
-  return lines.join('\n');
+  if (Object.keys(args).some(key => !Object.hasOwn(schema.properties ?? {}, key))) return { rule: 'extra' };
 }
 
 export function getInputSchema(tool: {
@@ -391,44 +248,50 @@ export function createMcpServer(
       };
     }
 
-    const schema = extractSchemaInfo(tool);
-    let safeArgs: unknown = args ?? {};
+    const schema = getInputSchema(tool);
+    let input = args ?? {};
     // The shared router advertises JSON-encoded args for provider compatibility,
     // but explicitly accepts inline objects from existing MCP/OpenAI callers.
-    if (name === 'tools' && schema.properties.args?.type === 'string' && args?.args
+    const props = schema.properties as Record<string, { type?: string }> | undefined;
+    if (name === 'tools' && props?.args?.type === 'string' && args?.args
       && typeof args.args === 'object' && !Array.isArray(args.args)) {
-      safeArgs = { ...args, args: JSON.stringify(args.args) };
+      input = { ...args, args: JSON.stringify(args.args) };
     }
     const isZod = tool.parameters && typeof tool.parameters === 'object' && '_def' in tool.parameters;
-    const issues = isZod ? [] : validateToolArgs(safeArgs as Record<string, unknown>, schema);
-
-    if (issues.length > 0) {
-      return {
-        content: [{ type: 'text', text: formatParamErrors(name, issues, schema) }],
-        isError: true,
-      };
-    }
-
+    const prepared = prepareToolArguments({ ...tool, parameters: schema }, input);
+    let safeArgs = prepared.args;
+    const invalid = (override?: DirectArgumentOverride) => invalidArgumentsResult(schema, safeArgs, {
+      override, publicEnums: tool.argumentPolicy?.publicEnums,
+    });
     try {
       if (isZod) {
         const parsed = tool.parameters.safeParse(safeArgs);
         if (!parsed.success) {
-          return { content: [{ type: 'text', text: `Tool "${name}" was called with invalid parameters.` }], isError: true };
+          return invalid();
         }
         safeArgs = parsed.data;
-      } else if (!validator.getValidator(getInputSchema(tool))(safeArgs).valid) {
-        return { content: [{ type: 'text', text: `Tool "${name}" was called with invalid parameters.` }], isError: true };
+      } else {
+        const issue = topLevelIssue(schema, safeArgs);
+        if (issue) return invalid(issue);
+        if (!validator.getValidator(schema)(safeArgs).valid) return invalid();
       }
+    } catch {
+      return { content: [{ type: 'text', text: 'Tool input validation unavailable. No tool was executed.' }], isError: true };
+    }
+    try {
       const result = await tool.execute(safeArgs);
+      // Only opted-in native tools with confirmed success can earn this receipt. A
+      // denied/failed run must never become a corrected success, nor trigger a retry.
+      const attemptedCorrection = prepared.corrections.length > 0;
+      const directCorrection = attemptedCorrection && confirmsArgumentCorrection(result);
+      const isError = result?.success === false || result?.ok === false || result?.isError === true || (attemptedCorrection && !directCorrection);
+      const payload = directCorrection ? { success: true, ...argumentCorrectionOutcome(prepared.corrections), result } : result;
+      const structured = directCorrection || (!isError && name === 'tools' && result?.success === true && result.status === 'succeeded_with_corrections') ||
+        (isError && result?.code === 'INVALID_TOOL_ARGUMENTS' && result?.executed === false);
       return {
-        content: [
-          {
-            type: 'text',
-            text:
-              typeof result === 'string' ? result : JSON.stringify(result ?? null),
-          },
-        ],
-        isError: false,
+        content: [{ type: 'text', text: typeof payload === 'string' ? payload : JSON.stringify(payload ?? null) }],
+        ...(structured && { structuredContent: payload }),
+        isError,
       };
     } catch (err) {
       let message = redactRuntimeSecrets(err instanceof Error ? err.message : String(err));
@@ -437,7 +300,7 @@ export function createMcpServer(
         if (secret) message = message.split(secret).join('[REDACTED]');
       }
       return {
-        content: [{ type: 'text', text: formatExecutionError(name, message, schema) }],
+        content: [{ type: 'text', text: `Tool "${name}" failed: ${message}. Verify the outcome before retrying.` }],
         isError: true,
       };
     }

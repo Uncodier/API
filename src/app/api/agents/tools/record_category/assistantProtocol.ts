@@ -19,7 +19,7 @@ export function recordCategoryTool(site_id: string) {
   return {
     name: "record_category",
     description:
-      'Manage dynamic data schemas (categories) for records. Use this tool to define the structure (template_fields) of information you want to store in workflows, such as "Leads", "Invoices", or "Support Tickets".',
+      'Find Record categories with list and a partial name, or manage their dynamic schemas (template_fields). To read records inside a category, use record.list or record.search with category_name or category_id.',
     parameters: {
       type: "object",
       properties: {
@@ -52,9 +52,9 @@ export function recordCategoryTool(site_id: string) {
           description:
             'Array defining the schema fields (e.g. [{"name":"email","type":"string","required":true}])',
         },
-        limit: { type: "number", description: "Limit results for list action" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Page size for list, default 50" },
         offset: {
-          type: "number",
+          type: "integer", minimum: 0,
           description: "Offset results for list action",
         },
       },
@@ -72,7 +72,7 @@ export function recordCategoryTool(site_id: string) {
           if (!params.name) throw new Error("Missing required field: name");
           return createRecordCategoryCore(params);
         case "list":
-          return getRecordCategoriesCore(params);
+          return getRecordCategoriesCore(site_id, args);
         case "update":
           if (!params.category_id)
             throw new Error("Missing required field: category_id");

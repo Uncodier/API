@@ -9,6 +9,7 @@ let definitions: any[];
 let remote = false;
 const catalog = jest.fn((..._args: unknown[]) => definitions);
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/utils', () => ({ getAssistantTools: catalog }));
+jest.unstable_mockModule('@/app/api/agents/tools/requirement_backlog/core', () => ({ executeBacklogCore: execute }));
 jest.unstable_mockModule('@/lib/mcp/remote-client', () => ({ shouldUseRemoteApi: () => remote }));
 let createMcpServer: typeof import('../server').createMcpServer;
 const clients: Client[] = [];
@@ -101,6 +102,52 @@ describe('shared server through the real MCP SDK', () => {
     execute.mockClear();
     expect((await client.callTool({ name: 'echo', arguments: { action: 'read', value: 3 } })).isError).toBe(true);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('defaults an oversized backlog page once, keeps the filter, and reports the applied value and valid range', async () => {
+    const { requirementBacklogTool } = await import('@/app/api/agents/tools/requirement_backlog/assistantProtocol');
+    definitions = [requirementBacklogTool(siteId)];
+    const client = await connect();
+    const args = { action: 'list', requirement_id: randomUUID(), list_status: 'pending' };
+    const data = { success: true, pagination: { limit: 20 }, items: [] };
+    execute.mockReturnValue(data);
+    const response = await client.callTool({ name: 'requirement_backlog', arguments: { ...args, limit: 120 } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ ...args, limit: 20 }));
+    expect(response).toMatchObject({ isError: false, structuredContent: {
+      status: 'succeeded_with_corrections', automatic_retry: false, result: data,
+      corrections: [{ path: 'arguments.limit', reason: 'above_maximum', applied: 20, accepted: { type: 'integer', minimum: 1, maximum: 50 } }],
+    } });
+    expect(response.content).toEqual([{ type: 'text', text: JSON.stringify(response.structuredContent) }]);
+    for (const ordinary of [args, { ...args, limit: 50 }]) {
+      expect(await client.callTool({ name: 'requirement_backlog', arguments: ordinary })).toEqual({
+        isError: false, content: [{ type: 'text', text: JSON.stringify(data) }],
+      });
+    }
+  });
+
+  it('does not default invalid writes, guess a filter, or replay after a failed corrected dispatch', async () => {
+    const { requirementBacklogTool } = await import('@/app/api/agents/tools/requirement_backlog/assistantProtocol');
+    definitions = [requirementBacklogTool(siteId)];
+    const client = await connect();
+    const args = { action: 'list', requirement_id: randomUUID(), limit: 120 };
+    const call = (overrides: Record<string, unknown>) => client.callTool({ name: 'requirement_backlog', arguments: { ...args, ...overrides } });
+    expect(await call({ action: 'upsert' })).toMatchObject({ isError: true, structuredContent: {
+      code: 'INVALID_TOOL_ARGUMENTS', executed: false, accepted: { type: 'integer', minimum: 1, maximum: 50 },
+    } });
+    const unknownFilter = randomBytes(16).toString('hex');
+    const invalid = await call({ list_status: unknownFilter });
+    expect(invalid).toMatchObject({ isError: true, structuredContent: {
+      argument_issue: { path: 'arguments.list_status', rule: 'enum' }, accepted: { enum: expect.arrayContaining(['open', 'pending', 'done']) },
+      executed: false, automatic_retry: false,
+    } });
+    expect(JSON.stringify(invalid)).not.toContain(unknownFilter);
+    expect(execute).not.toHaveBeenCalled();
+    execute.mockReturnValue({ success: false, error: 'Denied' });
+    const denied = await call({});
+    expect(denied.isError).toBe(true);
+    expect(JSON.stringify(denied)).not.toContain('succeeded_with_corrections');
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -202,6 +249,14 @@ describe('remote MCP proxy contract', () => {
     } });
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('preserves a remote correction receipt without reapplying defaults or replaying the call', async () => {
+    const receipt = { status: 'succeeded_with_corrections', corrections: [{ path: 'arguments.limit', applied: 20 }], result: { items: [] } };
+    const result = { structuredContent: receipt, content: [{ type: 'text', text: JSON.stringify(receipt) }], isError: false };
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 2, result }));
+    expect(await (await connect()).callTool({ name: 'remote_read', arguments: { limit: 120 } })).toEqual(result);
+    expect(fetch).toHaveBeenCalledTimes(1); expect(execute).not.toHaveBeenCalled();
   });
 
   it.each(['http', 'invalid-json', 'rpc-error', 'wrong-id', 'invalid-result', 'network'])

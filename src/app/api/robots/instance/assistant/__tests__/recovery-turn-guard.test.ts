@@ -257,7 +257,7 @@ describe('per-turn and per-tool recovery guards', () => {
 describe('native interactive step retry', () => {
   const ask: AssistantContext = {
     ...context, instanceNodeId: undefined, nodeContinuation: undefined, callerSource: 'interactive', executionMode: 'direct',
-    catalogUserSession: true, connectorIdHint: 'selected', connectorAgentId: 'agent',
+    catalogUserSession: true, initialPrivatePreflight: true, connectorIdHint: 'selected', connectorAgentId: 'agent',
     instance: { user_id: scope.userId }, customTools: [{ name: 'list_files' }],
   };
   const messages = [{ role: 'user', content: 'Check my calendar' }];
@@ -350,8 +350,12 @@ describe('native interactive step retry', () => {
     // Plan authoring restrictions are independent of private connector/HR admission.
     expect(getTools.mock.calls[0].slice(17, 20)).toEqual([undefined, undefined, undefined]);
     expect(getTools.mock.calls[0][20]?.planControl).toBeUndefined();
-    await expect(interactiveTurn(ask, messages)).resolves.toEqual(stop('private_context_unavailable'));
-    expect(execute).toHaveBeenCalledTimes(1);
+    // The consumed permit still grants no private access: only a detached
+    // explanation can run, with neither the router nor the original transcript.
+    await expect(interactiveTurn(ask, messages)).resolves.toMatchObject({ isDone: true, text: 'Done', resumable: false });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[1][2]).toMatchObject({ custom_tools: [], checkpointMediaOnly: true, use_sdk_tools: false });
+    expect(getTools).toHaveBeenCalledTimes(1);
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
@@ -362,6 +366,14 @@ describe('native interactive step retry', () => {
     const result = await interactiveTurn({ ...ask, interactiveRecovery: true }, messages);
     expect(result).toEqual({ ...interrupt, evidenceOnly: true, retryNotBefore: expect.any(Number) });
     expect(JSON.stringify(result)).not.toContain(privateText);
+    expect(permitRetry).not.toHaveBeenCalled();
+  });
+
+  it('never turns a failed preflight explanation into a retry of the original task', async () => {
+    loadOwnerFollowup.mockRejectedValue(new RecoveryError('private_context_unavailable'));
+    execute.mockRejectedValue(new APIError(503, undefined, 'Provider busy', undefined));
+    await expect(interactiveTurn(ask, messages)).resolves.toEqual(stop('provider_unavailable'));
+    expect(getTools).not.toHaveBeenCalled();
     expect(permitRetry).not.toHaveBeenCalled();
   });
 

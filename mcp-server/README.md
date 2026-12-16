@@ -31,6 +31,32 @@ for normal discovery. It does not filter connected-account results or change
 private screen-host catalogs. Relevance does not grant permission, select a host,
 or provide the current page, selected record, or prompt to a tool.
 
+## Tool results and argument corrections
+
+[MCP tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) use `isError`, not a separate success-with-warnings protocol code. For a confirmed success after a host-approved input correction, read **`structuredContent.status === "succeeded_with_corrections"`**. The same JSON is in `content[0].text` for text-only clients. The original tool output is under `result`. Ordinary calls keep their previous payload, including when an optional argument is omitted. HTTP and stdio use the same contract; the remote proxy passes through the remote server's decision.
+
+For example, calling `requirement_backlog` with `action: "list"`, a valid `requirement_id` and `limit: 120` applies its documented page size of 20. The response has `isError: false` and includes:
+
+```json
+{
+  "status": "succeeded_with_corrections",
+  "automatic_retry": false,
+  "corrections": [{"path":"arguments.limit","reason":"above_maximum","applied":20,"accepted":{"type":"integer","minimum":1,"maximum":50}}]
+}
+```
+
+Use the result if the correction satisfies the request. Do not replay the call to clear the warning. If a different page is needed, use a valid size and the tool's pagination contract. If a preflight cannot safely fix the request, `isError: true` and `code: "INVALID_TOOL_ARGUMENTS"` identify a rejection **before execution**. Read `argument_issue`, `accepted` and `recovery`: types, bounds and explicitly public enum choices can be returned inline. For the complete current schema use `tools/list` (direct tool) or `tools` with `action: "describe"` and the same routed name. An execution failure or unknown remote outcome is not a preflight rejection.
+
+Initial opt-ins are deliberately narrow:
+
+| Tool and action | Supplied invalid value | Behavior |
+| --- | --- | --- |
+| `requirement_backlog.list` | Safe integer `limit > 50` | Use `20`; accepted range `1–50`. |
+| `catalog_commerce.list` (via `tools`) | Safe integer `limit > 100` | Use `50`; accepted range `1–100`. |
+| `leads.list` (via `tools`) | `sort_order: " ASC "` | Use `asc`. An unknown direction is rejected; choices: `asc`, `desc`. |
+
+A JSON Schema `default` alone does **not** opt a field into invalid-value substitution. Native policies are defined by the host, never by call arguments. Writes, permissions, tenant/record IDs, filters and connector/provider payloads are not repaired by this mechanism. Do not infer unreported defaults applied inside a downstream provider.
+
 ## Environment variables
 
 | Variable | Required | Default | Description |

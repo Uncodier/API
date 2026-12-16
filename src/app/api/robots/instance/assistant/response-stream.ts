@@ -32,6 +32,7 @@ type AssistantRun = {
 type StreamOptions = {
   actor?: ResponseActor;
   signal?: AbortSignal;
+  fulfillCanvas?: (signal: AbortSignal) => Promise<{assistant_response:string;canvas_private:true;canvas_outcome?:'completed'|'failed'|'paused';canvas_receipt?:import('@/lib/canvas/assistant/contract').Receipt}>;
   pollMs?: number;
   timeoutMs?: number;
 };
@@ -124,6 +125,18 @@ export function assistantResponseStream(
                 execution_status?: string; success?: boolean; code?: unknown; reason?: unknown;
               } : undefined;
               const executionStatus = outcome?.execution_status;
+              if (executionStatus === 'canvas_requested') {
+                const locator = result as {instance_id?:unknown;user_log_id?:unknown};
+                if (!options.fulfillCanvas || locator.instance_id !== instanceId || locator.user_log_id !== userLogId) { unconfirmed(); return; }
+                const heartbeat=setInterval(()=>{if(!closed)controller.enqueue(encoder.encode(': keep-alive\n\n'));},15000);
+                try {
+                  const answer=await options.fulfillCanvas(observation.signal);
+                  // Completion here is delivery of the reply, not proof the requested edit succeeded.
+                  event('completed',{success:true,data:{instance_id:instanceId,user_log_id:userLogId,execution_status:answer.canvas_outcome==='failed'?'failed':answer.canvas_outcome==='paused'?'unconfirmed':'conversation_completed',...answer}});
+                  finish();
+                } finally {clearInterval(heartbeat);}
+                return;
+              }
               // A completed workflow run is not necessarily completed work. Keep
               // v1's non-success envelope for older consumers; newer ones observe
               // the semantic event directly. Never forward a partial/private result.
@@ -136,7 +149,7 @@ export function assistantResponseStream(
               } else if (executionStatus === 'unconfirmed') {
                 unconfirmed();
               } else if (outcome?.success === false || (executionStatus === 'paused' && outcome?.code === 'INSUFFICIENT_CREDITS')) {
-                if (executionStatus === 'needs_input' || executionStatus === 'failed') {
+                if (executionStatus === 'needs_input' || executionStatus === 'failed' || executionStatus === 'progress_report') {
                   // The conversation was delivered even though the logical work
                   // is not successful. Preserve its actual question/conclusion;
                   // the nested execution status must not become a generic error.

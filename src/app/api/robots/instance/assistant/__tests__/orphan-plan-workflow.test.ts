@@ -5,6 +5,7 @@ import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/a
 import { CustomerRoutingError } from '@/lib/services/ai/customer-routing';
 import { orphanTurnFailure } from '@/app/api/cron/orphan-plans/turn-failure';
 import * as scope from '@/app/api/cron/orphan-plans/scope';
+import { PLAN_WORK_TURNS } from '../plan-turn-budget';
 
 const base = 'src/app/api/cron/orphan-plans';
 function fixture() {
@@ -44,6 +45,7 @@ function fixture() {
   const deliverTurn = jest.fn(steps.orphanTurn);
   const flow = loadRuntimeModule<typeof import('@/app/api/cron/orphan-plans/workflow')>(`${base}/workflow.ts`, {
     './steps':{...steps, orphanTurn:deliverTurn}, './scope':scope, './turn-recovery':recovery, workflow:{ sleep:delay },
+    '@/app/api/robots/instance/assistant/plan-turn-budget': {PLAN_WORK_TURNS},
     '@/app/api/robots/instance/assistant/plan-steps': {acquirePlanExecutionLockStep:acquire, releasePlanExecutionLockStep:release},
   });
   return {claim, token, delay, plan, query, context, check, prepare, execute, release, acquire, rpc, routing, steps, deliverTurn,
@@ -96,12 +98,79 @@ it.each(['needs_input','failed','deferred','exhausted'])('does not proceed past 
   expect(f.execute).toHaveBeenCalledTimes(1); expect(f.release).toHaveBeenCalledTimes(1);
 });
 
-it.each(['step','workflow'])('enforces the %s turn limit',async which => {
-  const f=fixture();
-  if(which==='step') f.execute.mockResolvedValue({executionStatus:'checkpointed'});
-  else f.plan.steps=Array.from({length:51},(_,order)=>({id:`step_${order}`,order,status:'pending'}));
-  expect(await f.run()).toBe('exhausted'); expect(f.execute).toHaveBeenCalledTimes(which==='step'?10:50);
-  expect(f.execute.mock.calls.at(-1)?.[6]).toBe(which);
+it('gives an incomplete step 100 work turns, then returns its saved progress report without another pause or turn', async () => {
+  const { f, h } = runnerFixture();
+  const report = 'Inventory checked; two rows still need verification.';
+  h.processAssistantTurn.mockImplementation(async (ctx, messages) => {
+    const reporting = ctx.preResponseOnly === true;
+    if (reporting) expect(ctx.customTools.map((tool: any) => tool.name)).toEqual(['plan_result']);
+    const text = reporting ? report : `Checked row ${h.processAssistantTurn.mock.calls.length}.`;
+    return h.result([...messages, {role:'assistant', content:text}], reporting, text);
+  });
+  expect(await f.run()).toBe('progress_report');
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(101);
+  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([
+    ...Array(100).fill(['a', false]), ['a', 'step'],
+  ]);
+  expect(h.persisted).toMatchObject({ status:'paused', steps:[
+    { id:'a', status:'in_progress', actual_output:report, completed_at:null, result:{assistant_execution:{
+      state:'exhausted', turns:101, messages:expect.arrayContaining([
+        {role:'assistant', content:'Checked row 100.'}, {role:'assistant', content:report},
+      ]),
+    }} },
+    { id:'b', status:'pending' },
+  ] });
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
+  expect(f.release).toHaveBeenCalledWith(f.claim.plan_id, f.token);
+});
+
+it('stops even if the final step decision returns only another checkpoint', async () => {
+  const f = fixture();
+  f.execute.mockResolvedValue({ executionStatus: 'checkpointed' });
+  expect(await f.run()).toBe('exhausted');
+  expect(f.execute).toHaveBeenCalledTimes(101);
+  expect(f.rpc.mock.calls.at(-1)).toEqual(['pause_orphan_plan', {
+    p_plan_id:f.claim.plan_id, p_claim_id:f.claim.claim_id, p_reason:'interrupted',
+  }]);
+});
+
+it.each(['progress_report', 'completed'])('caps work across steps even when the workflow report returns %s', async finalStatus => {
+  const f = fixture();
+  f.plan.steps = Array.from({ length: 7 }, (_, order) => ({ id: String(order), order, status: 'pending' }));
+  f.execute.mockImplementation(async (_ctx, _plan, step, _action, _lock, _claim, lastTurn) => ({
+    executionStatus: lastTurn === 'workflow' ? finalStatus : lastTurn === 'step' || step.id === '4' ? 'completed' : 'checkpointed',
+  }));
+  expect(await f.run()).toBe(finalStatus === 'completed' ? 'exhausted' : finalStatus);
+  // Four complete on their separate report turns. A short fifth step leaves
+  // 99 (not 100) work turns for step six; neither verdict admits step seven.
+  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([
+    ...['0', '1', '2', '3'].flatMap(id => [...Array(100).fill([id, false]), [id, 'step']]),
+    ['4', false], ...Array(99).fill(['5', false]), ['5', 'workflow'],
+  ]);
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
+});
+
+it.each([500, 501, 502])('allows no new work after turn 500 completes a step (%i one-turn steps)', async stepCount => {
+  const f = fixture();
+  f.plan.steps = Array.from({ length: stepCount }, (_, order) => ({ id: String(order), order, status: 'pending' }));
+  // Every decision returns completed. Only a pending step can take the workflow report;
+  // if that report completes it, it cannot admit a further step, even for reporting.
+  expect(await f.run()).toBe(stepCount === 502 ? 'exhausted' : 'completed');
+  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([
+    ...f.plan.steps.slice(0, 500).map(step => [step.id, false]), ...(stepCount > 500 ? [['500', 'workflow']] : []),
+  ]);
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
+});
+
+it.each([100, 101])('does not retry or add a closing call after a read failure on turn %i', async failureAt => {
+  const f = fixture();
+  f.execute.mockImplementation(async () => {
+    if (f.execute.mock.calls.length === failureAt) throw new Error('Read unavailable');
+    return { executionStatus: 'checkpointed' };
+  });
+  expect(await f.run()).toBe('interrupted');
+  expect(f.execute).toHaveBeenCalledTimes(failureAt);
+  expect(f.delay).not.toHaveBeenCalled();
 });
 
 
@@ -275,8 +344,8 @@ it('never forwards raw exception text into the recovery prompt or cross-step sta
   expect(f.execute.mock.calls[2][7]).toBeUndefined();
 });
 
-// Real durable orchestrator + step runner, with only storage, clock and inference substituted.
-it('continues from discovery evidence and a failed report, then executes the next step exactly once', async () => {
+// Real orchestrator and step runner; claim, lock, revision-checked saves and inference stay local.
+function runnerFixture() {
   const f = fixture(), h = harness();
   const first = {id:'a', order:1, status:'pending', title:'Recover the inventory', instructions:'Use existing evidence'};
   const second = {id:'b', order:2, status:'pending', title:'Verify the inventory', instructions:'Use step one'};
@@ -294,6 +363,11 @@ it('continues from discovery evidence and a failed report, then executes the nex
     return {success:true,data:{updated_at:h.persisted.updated_at}};
   });
   f.execute.mockImplementation((...args) => (h.planSteps.executePlanStep as (...params:any[]) => Promise<any>)(...args));
+  return { f, h };
+}
+
+it('continues from discovery evidence and a failed report, then executes the next step exactly once', async () => {
+  const { f, h } = runnerFixture();
   const discovery = {role:'tool',tool_call_id:'read-receipt',content:'Location of the existing inventory'};
   const report = async (ctx: any, messages: any[], status: 'completed'|'failed', summary: string) => {
     await ctx.customTools.find((t:any)=>t.name==='plan_result').execute({ status, summary });

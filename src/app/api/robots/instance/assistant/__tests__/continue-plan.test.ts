@@ -17,7 +17,8 @@ it('pins the workflow to the original plan and runs step two without a chat turn
   expect(await h.run(options,'continua')).toMatchObject({plan_id:planId});
   expect(h.processAssistantTurn).toHaveBeenCalledTimes(1); expect(h.persisted.steps[1].status).toBe('completed');
   expect(h.query.eq.mock.calls).toEqual(expect.arrayContaining([['id',planId],['site_id','site'],['instance_id','instance'],['user_id','user']]));
-  expect(h.redis.set).toHaveBeenCalledTimes(1); expect(h.redis.eval).toHaveBeenCalledTimes(1);
+  expect(h.redis.set).toHaveBeenCalledTimes(1);
+  expect(h.redis.eval.mock.calls.map(([lua]) => lua.includes('EXPIRE'))).toEqual([true, false]);
 });
 it('resumes the unanswered step from its checkpoint and stops again if actual input is still missing', async () => {
   const h=harness(); h.persisted.id=planId; const saved={role:'assistant',content:'Saved inventory'};

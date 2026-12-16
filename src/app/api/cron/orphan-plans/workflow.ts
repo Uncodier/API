@@ -1,6 +1,7 @@
 import { sleep } from 'workflow';
 import { inspectOrphanTurn } from './turn-recovery';
 import { acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from '@/app/api/robots/instance/assistant/plan-steps';
+import { PLAN_WORK_TURNS } from '@/app/api/robots/instance/assistant/plan-turn-budget';
 import { claimOrphan, prepareOrphan, orphanTurn, pauseOrphan, type PauseReason } from './steps';
 import { isPlanUuid, type OrphanClaim, type OrphanTurnFeedback } from './scope';
 
@@ -9,12 +10,15 @@ async function runClaim(claim: OrphanClaim, token: string) {
   let stop: { reason: PauseReason; outcome: string } | undefined;
   try {
     const { context, stepIds } = await prepareOrphan(claim, token);
-    let remaining = 50;
+    let remainingWorkTurns = 5 * PLAN_WORK_TURNS;
     steps: for (const stepId of stepIds) {
       let readRetries = 0;
       let feedback: OrphanTurnFeedback | undefined;
-      for (let turn = 1; turn <= 10; turn++) {
-        const lastTurn = --remaining === 0 ? 'workflow' : turn === 10 ? 'step' : false;
+      let lastTurn: false | 'step' | 'workflow' = false;
+      for (let turn = 1; turn <= PLAN_WORK_TURNS + 1; turn++) {
+        // Check before dispatch: even a fresh step can have zero work turns left.
+        lastTurn = remainingWorkTurns === 0 ? 'workflow' : turn > PLAN_WORK_TURNS ? 'step' : false;
+        if (!lastTurn) remainingWorkTurns--;
         let status: Awaited<ReturnType<typeof orphanTurn>>;
         let lostReply = false;
         try {
@@ -47,7 +51,8 @@ async function runClaim(claim: OrphanClaim, token: string) {
           failureReason = 'interrupted';
           // Do not hold a per-plan lease asleep for a long provider backoff.
           const delay = Math.max((readRetries + 1) * 1000, (status.retryNotBefore ?? 0) - Date.now());
-          if (status.stop || delay > 60_000 || readRetries >= 2 || lastTurn) {
+          // A read retry is work, not a reason to invoke the closing report.
+          if (status.stop || delay > 60_000 || readRetries >= 2 || turn >= PLAN_WORK_TURNS || remainingWorkTurns === 0) {
             const reason = status.stop ?? 'interrupted';
             stop = { reason, outcome:reason }; break steps;
           }
@@ -56,6 +61,8 @@ async function runClaim(claim: OrphanClaim, token: string) {
           continue;
         }
         if (status === 'completed') break;
+        // The worker already paused by CAS and saved the reply in step.actual_output.
+        if (status === 'progress_report') return status;
         if (status === 'checkpointed' && !lastTurn) continue;
         if (status === 'insufficient_credits' || status === 'deferred' || status === 'checkpointed') {
           stop = { reason: status === 'insufficient_credits' ? status : 'interrupted',
@@ -69,7 +76,9 @@ async function runClaim(claim: OrphanClaim, token: string) {
         if (status === 'failed' || status === 'exhausted' || status === 'needs_input') return status;
         throw new Error('Unrecognized orphan turn outcome');
       }
-      if (remaining === 0 && stepId !== stepIds[stepIds.length - 1]) return 'exhausted'; // CAS-paused on completion
+      // A workflow-final completion CAS also pauses any remaining steps. Never
+      // issue a second workflow report, even when this one completed its step.
+      if (lastTurn === 'workflow' && stepId !== stepIds[stepIds.length - 1]) return 'exhausted';
     }
   } catch (original) {
     try {

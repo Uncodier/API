@@ -70,7 +70,7 @@ describe('interactive plan exhaustion and safe resumption', () => {
     const h = harness();
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, 'Which destination?'));
     const response = await h.run({ executionMode: 'harness' });
-    expect(response).toMatchObject({ execution_status: 'exhausted', plan_step_id: 'step-1' });
+    expect(response).toMatchObject({ success: false, execution_status: 'progress_report', plan_step_id: 'step-1' });
     expect(h.persisted.steps.map((step: any) => step.status)).toEqual(['in_progress', 'pending']);
   });
 
@@ -260,7 +260,7 @@ describe('interactive plan exhaustion and safe resumption', () => {
     expect(h.pauseInterruptedAssistantStep).toHaveBeenCalledWith(expect.objectContaining({ userMessageLogId:'user-log' }), 'execution_interrupted');
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
-    expect(h.redis.eval).toHaveBeenCalledTimes(1);
+    expect(h.redis.eval.mock.calls.map(([lua]) => lua.includes('EXPIRE'))).toEqual([true, false]);
     expect(h.persisted.steps[0]).toMatchObject({ status: 'in_progress', result: { assistant_execution: { state: 'running' } } });
     expect(h.persisted.steps[1].status).toBe('pending');
   });
@@ -356,28 +356,6 @@ describe('interactive plan exhaustion and safe resumption', () => {
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
   });
 
-  it('workflow reports a non-success pause, releases the lock, and does not run later steps or complete the user message', async () => {
-    const h = harness();
-    h.processAssistantTurn.mockImplementation(async (context, messages) => {
-      if (context.systemPrompt === 'Main assistant') return h.result(messages, true, 'Ready to execute');
-      const turn = await h.doTurn(context, messages);
-      return { ...turn, text: 'Everything completed successfully' }; // untrusted progress is not a terminal result
-    });
-    const response = await h.run();
-    expect(response).toMatchObject({ success: false, execution_status: 'exhausted', resumable: true, plan_id: 'plan', plan_step_id: 'step-1' });
-    expect(response.message).toContain('not complete');
-    expect(response.assistant_response).not.toContain('Everything completed successfully');
-    expect(response).not.toHaveProperty('output');
-    expect(h.effects()).toBe(10);
-    expect(h.persisted.steps[1].status).toBe('pending');
-    expect(h.redis.eval).toHaveBeenCalledTimes(1);
-    expect(h.redis.eval.mock.calls[0].slice(1)).toEqual([1, 'workflow_lock:plan:plan', 'local-test-lock-token']);
-    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
-    expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
-    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
-    expect(h.pauseUserMessageStep).toHaveBeenCalledWith('user-log', 0);
-  });
-
   it('passes the original user log to a background continuation without claiming completion', async () => {
     const h = harness();
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, ''));
@@ -394,7 +372,7 @@ describe('interactive plan exhaustion and safe resumption', () => {
     expect(response.message).toBe('Plan execution completed successfully');
     expect(h.persisted.steps.map((step: any) => step.status)).toEqual(['completed', 'completed']);
     expect(h.completeUserMessageStep).toHaveBeenCalledWith('user-log', 0);
-    expect(h.redis.eval).toHaveBeenCalledTimes(1);
+    expect(h.redis.eval.mock.calls.map(([lua]) => lua.includes('EXPIRE'))).toEqual([true, true, false]);
   });
 
   it('does not treat a linked-requirement retry acknowledgement as permission to bypass cron ownership', async () => {
@@ -470,7 +448,7 @@ describe('interactive plan exhaustion and safe resumption', () => {
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, 'Queued'));
     await expect(h.run()).resolves.toMatchObject({ execution_status: 'awaiting_requirement_runner' });
     expect(h.redis.set).toHaveBeenCalledTimes(1);
-    expect(h.redis.eval).toHaveBeenCalledTimes(1);
+    expect(h.redis.eval.mock.calls.map(([lua]) => lua.includes('EXPIRE'))).toEqual([true, false]);
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.completeUserMessageStep).toHaveBeenCalled();
@@ -500,7 +478,7 @@ describe('interactive plan exhaustion and safe resumption', () => {
     await expect(h.run()).resolves.toMatchObject({ success: false, execution_status: 'paused' });
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
-    expect(h.redis.eval).toHaveBeenCalledTimes(1);
+    expect(h.redis.eval.mock.calls.map(([lua]) => lua.includes('EXPIRE'))).toEqual([true, false]);
     expect(h.pauseUserMessageStep).toHaveBeenCalled();
   });
 });

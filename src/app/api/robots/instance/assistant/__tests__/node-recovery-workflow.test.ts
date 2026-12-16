@@ -1,3 +1,5 @@
+import { exhaustedPlanOutcome } from '../workflow-outcomes';
+import { PLAN_WORK_TURNS } from '../plan-turn-budget';
 import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
@@ -36,6 +38,8 @@ function setup() {
     messages, text, isDone, continuation: { responseNodeIds: ['response'] }, steps: [], usage: {}, output: null,
   });
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
+    './workflow-outcomes': { exhaustedPlanOutcome },
+    './plan-turn-budget': { PLAN_WORK_TURNS },
     './private-ask-instruction': { privateAskInstruction },
     './host-screen': { userMessageWithHostScreen },
     workflow: { sleep },
@@ -64,6 +68,14 @@ function setup() {
 }
 
 describe('node execution continuation workflow', () => {
+  it('hands an ordinary Canvas call to its live request without completing the action or releasing a checkpoint for background replay',async()=>{
+    const h=setup();h.context.instanceNodeId=undefined;
+    h.processAssistantTurn.mockResolvedValue({canvasRequested:true,messages:h.transcript,isDone:false});
+    const result=await h.run({userMessageLogId:'user-log',catalogUserSession:true,executionMode:'direct',callerSource:'interactive',canvasSession:true});
+    expect(result).toEqual({execution_status:'canvas_requested',instance_id:'instance',user_log_id:'user-log'});
+    expect(h.checkpointRecoveryStep).not.toHaveBeenCalled();expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+  });
   it.each(['interactive', 'background'])('delivers the originating screen as model user data for a %s Ask', async callerSource => {
     const h = setup(); h.context.instanceNodeId = undefined;
     h.context.hostScreen = { key: 'reportSales', title: 'Sales report' };
@@ -153,11 +165,45 @@ describe('node execution continuation workflow', () => {
     expect(h.completeUserMessageStep).toHaveBeenCalledWith('user-log',0);
   });
 
+  it('delivers a preflight explanation as a completed conversation, not a successful operation or a pause', async () => {
+    const h = setup(); h.context.instanceNodeId = undefined; h.context.connectorAgentId = 'bound-agent';
+    h.bindDirectPromptAgentStep.mockResolvedValue(true);
+    const text = 'El lote no se guardó.';
+    h.processAssistantTurn.mockResolvedValue({ messages: [{ role: 'assistant', content: text }], text,
+      isDone: true, executionStatus: 'conversation_completed', resumable: false });
+    expect(await h.run({ userMessageLogId: 'user-log', catalogUserSession: true, callerSource: 'interactive', executionMode: 'direct' }))
+      .toMatchObject({ assistant_response: text, execution_status: 'conversation_completed', managed_work_resumed: false });
+    expect(h.completeUserMessageStep).toHaveBeenCalledWith('user-log', 0);
+    expect(h.interruptedPause).not.toHaveBeenCalled();
+    expect(h.getActiveInstancePlan).not.toHaveBeenCalled();
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+  });
+
   it('pauses when private source access is revoked, without a downgraded continuation', async () => {
     const h = setup();
     h.processAssistantTurn.mockResolvedValue({ recoveryUnavailable:true,recoveryCode:'private_context_unavailable' });
     expect(await h.run({ userMessageLogId: 'user-log', catalogUserSession: true })).toMatchObject({ success: false, code:'ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE' });
     expect(h.sleep).not.toHaveBeenCalled();
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+  });
+
+  it('retains the last tool receipt and revokes the initial fallback on the next turn', async () => {
+    const h = setup(); h.context.instanceNodeId = undefined; h.context.connectorAgentId = 'bound-agent';
+    h.bindDirectPromptAgentStep.mockResolvedValue(true);
+    const checkpoint = [...h.transcript, { role: 'tool', content: 'Saved revision 2' }];
+    h.processAssistantTurn.mockImplementationOnce(async ctx => {
+      expect(ctx.initialPrivatePreflight).toBe(true);
+      return h.result(checkpoint);
+    }).mockImplementationOnce(async (ctx, messages) => {
+      expect(ctx.initialPrivatePreflight).toBeUndefined();
+      expect(messages).toEqual(checkpoint);
+      return { recoveryUnavailable: true, recoveryCode: 'private_context_unavailable' };
+    });
+    expect(await h.run({ userMessageLogId: 'user-log', catalogUserSession: true, callerSource: 'interactive', executionMode: 'direct' }))
+      .toMatchObject({ execution_status: 'paused', code: 'ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE' });
+    expect(h.checkpointRecoveryStep).toHaveBeenCalledTimes(1);
+    expect(h.checkpointRecoveryStep.mock.calls[0][1]).toEqual(checkpoint);
+    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 

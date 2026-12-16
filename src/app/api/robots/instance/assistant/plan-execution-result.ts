@@ -16,6 +16,6 @@ export type PlanStepExecutionResult = {
   | { executionStatus: 'checkpointed' | 'reconciliation_required'; isDone: false }
   | { executionStatus: 'completed'; isDone: true }
   | { executionStatus: 'exhausted'; isDone: false; resumeFromStepId: string; creditExhausted?: boolean }
-  | { executionStatus: 'needs_input' | 'failed'; isDone: false; resumeFromStepId: string }
+  | { executionStatus: 'needs_input' | 'failed' | 'progress_report'; isDone: false; resumeFromStepId: string }
   | { executionStatus: 'deferred'; isDone: false; ownership: Exclude<AssistantPlanOwnership, { state: 'standalone' }> }
 );

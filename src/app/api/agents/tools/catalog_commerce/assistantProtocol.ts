@@ -76,6 +76,7 @@ export interface CatalogCommerceToolParams extends Partial<Pick<BatchUpdateInput
 export function catalogCommerceTool(current_site_id?: string) {
   return {
     name: 'catalog_commerce',
+    argumentPolicy: { listPageSize: { action: 'list', field: 'limit' }, publicEnums: { 'arguments.status': ['active', 'archived'] } } as const,
     description:
       'Create, search, and manage catalog items, product modifiers, tech specs, and taxes. Default resource="item": use action="create"/"list"/"get"/"update" for products. For modifiers: resource="modifier_group", resource="modifier_group_item", resource="item_modifier_group". For specs: resource="item_spec_category", resource="item_spec", resource="catalog_item_spec". For taxes: resource="tax", resource="catalog_item_tax". Use get on an item with include_modifiers=true to read attached groups and options. If you need a category_id, use the "categories" tool to list and find the correct UUID. CRITICAL: A variant inherits its parent\'s availability; if a parent is archived or unavailable, you MUST NOT list, offer, or sell its variants. By default list/get returns only bookable items; to see archived ones, explicitly pass status="archived".',
     parameters: {
@@ -187,7 +188,7 @@ export function catalogCommerceTool(current_site_id?: string) {
           type: 'boolean',
           description: 'When resource=item and action=get, include attached taxes',
         },
-        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Limit results for list (1–100)' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 50, description: 'List page size (1–100). An oversized page uses 50 and the tool reports the correction.' },
         offset: { type: 'integer', minimum: 0, description: 'Offset results for list; item search is bounded to offset 200' },
         rate: { type: 'number', description: 'Tax rate (0 to 100) (for tax)' },
         is_active: { type: 'boolean', description: 'Whether tax is active (for tax)' },

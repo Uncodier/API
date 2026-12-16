@@ -12,8 +12,13 @@ export interface AssistantContext {
   callerSource?: 'interactive' | 'background';
   /** From verified user-session admission, never model or request body. */
   planControlSession?: true;
+  /** Live human turn only. No token or editor data in workflow state. */
+  canvasSession?: true;
+  canvasBound?: true;
   leadBulkUserSession?: true;
   catalogUserSession?: true;
+  /** Set by the workflow only before its first fresh, user-only turn. Never restored from a checkpoint. */
+  initialPrivatePreflight?: true;
   connectorIdHint?: string;
   executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference;
   executionMode?: AssistantExecutionMode;
@@ -40,6 +45,7 @@ export interface AssistantContext {
     cycle_baseline_at?: string;
   };
   initialMessage: string;
+  previousRecordFailure?: import('@/lib/services/robot-instance/previous-record-failure').PreviousRecordFailure;
   hostScreen?: import('./host-screen').HostScreen;
   imageAssets: AssistantImageAsset[];
   hasLinkedRequirement: boolean;
@@ -48,7 +54,7 @@ export interface AssistantContext {
   toolOverrides?: Record<string, any>;
   uiMediaOutputType?: UiMediaOutputType;
   toolExecutionTracker?: WorkflowToolExecutionTracker;
-  /** Only expose plan_result while building a channel pre-response. */
+  /** Expose only plan_result for a channel pre-response or a plan's final reporting turn. */
   preResponseOnly?: boolean;
   selectedSkills?: AssistantSkillSelection;
   approvedImport?: { url: string; sha256: string; userId: string };

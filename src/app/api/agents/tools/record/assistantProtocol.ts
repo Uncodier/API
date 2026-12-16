@@ -1,5 +1,6 @@
 import { createRecordCore } from './create/core';
 import { getRecordsCore } from './get/core';
+import { invalidRecordArguments, recordReadBounds } from './read-input';
 import { updateRecordCore } from './update/core';
 import { deleteRecordCore } from './delete/core';
 import { listRecordNodesCore, updateRecordNodeCore } from './diagram/core';
@@ -18,7 +19,10 @@ interface RecordFields {
   status?: string;
 }
 export interface RecordToolParams extends RecordFields {
-  action: WriteAction | 'list' | 'bulk_create' | 'bulk_update' | 'bulk_delete' | 'list_nodes' | 'update_node';
+  action: WriteAction | 'list' | 'search' | 'bulk_create' | 'bulk_update' | 'bulk_delete' | 'list_nodes' | 'update_node';
+  query?: string;
+  category_name?: string;
+  data_filter?: Record<string, unknown>;
   items?: RecordFields[];
   node_id?: string;
   revision?: number;
@@ -39,13 +43,17 @@ function checkActionFields(args: RecordToolParams) {
 export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (operation: unknown) => Promise<void>) {
   return {
     name: 'record',
-    description: 'Manage record documents and their structured fields individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete prepares an explicit confirmation to move the specified record to Trash. Never claim a proposal was executed.',
+    description: 'Find native Records: list all matching records by category_name or category_id; search by meaning with query and the same filters. Put filters in the record arguments, not the tools router. Do not drop a requested filter or guess an ambiguous category. Search ranks indexed records, not memories. Also create/update individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete prepares an explicit confirmation to move the specified record to Trash. Never claim a proposal was executed.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'list', 'update', 'delete', 'bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'] },
+        action: { type: 'string', enum: ['create', 'list', 'search', 'update', 'delete', 'bulk_create', 'bulk_update', 'bulk_delete', 'list_nodes', 'update_node'] },
         record_id: recordIdProperty,
         ...recordWriteProperties,
+        title: { type: 'string', description: 'List/search: literal case-insensitive title substring. Create/update: record title (required for create).' },
+        category_name: { type: 'string', description: 'List/search only. Exact category name, case-insensitive (e.g. Facturas). Use this OR category_id, never both. For a partial name use record_category.list first.' },
+        query: { type: 'string', maxLength: recordReadBounds.query, description: 'Search only, required. Natural-language meaning to find. For an exhaustive category listing use list without query.' },
+        data_filter: { type: 'object', description: 'List/search only. Match records whose dynamic data contains all these JSON fields and values, e.g. {"period":"Q3"}. Use data only for writes.' },
         items: {
           type: 'array', minItems: 1, maxItems: batchLimit,
           items: { type: 'object', properties: { record_id: recordIdProperty, ...recordWriteProperties }, additionalProperties: false },
@@ -53,12 +61,16 @@ export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (o
         },
         node_id: { type: 'string', description: 'Canvas node UUID from list_nodes. update_node changes only that node’s content.' },
         revision: { type: 'integer', description: 'Required for update_node: diagram revision from list_nodes. Pass new node Markdown in content.' },
-        limit: { type: 'number', description: 'Limit results for list action' },
-        offset: { type: 'number', description: 'Offset results for list action' },
+        limit: { type: 'integer', minimum: 1, maximum: recordReadBounds.limit, description: 'Page size. Default: 50 for list, 10 for search.' },
+        offset: { type: 'integer', minimum: 0, maximum: recordReadBounds.offset, description: 'Number of matches to skip for list/search, default 0. Keep all filters unchanged when paging.' },
       },
       required: ['action'],
     },
     execute: async (args: RecordToolParams) => {
+      if (args.action === 'list' || args.action === 'search') return getRecordsCore(site_id, args);
+      if (args.query !== undefined || args.category_name !== undefined || args.data_filter !== undefined) {
+        return invalidRecordArguments('query, category_name and data_filter are read-only. Use list or search; writes use explicit record and category IDs.');
+      }
       if (beforeEffect && (args.action === 'create' || args.action === 'update')) {
         let fields;
         try {
@@ -72,7 +84,6 @@ export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (o
       }
       checkActionFields(args);
       switch (args.action) {
-        case 'list': return getRecordsCore({ ...args, site_id });
         case 'list_nodes': return listRecordNodesCore({ site_id, record_id: args.record_id, node_id: args.node_id });
         case 'update_node': return updateRecordNodeCore({ site_id, record_id: args.record_id, node_id: args.node_id, revision: args.revision, content: args.content });
         case 'create': case 'update': case 'delete':

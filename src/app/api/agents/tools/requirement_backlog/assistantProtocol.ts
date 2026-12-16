@@ -51,6 +51,7 @@ const acceptanceClaimSchema = {
 export function requirementBacklogTool(_siteId: string, defaultRequirementId?: string) {
   return {
     name: 'requirement_backlog',
+    argumentPolicy: { listPageSize: { action: 'list', field: 'limit' }, publicEnums: { 'arguments.list_status': BACKLOG_LIST_STATUSES } } as const,
     description:
       'Canonical backlog for a requirement. Every actionable work item lives here — Producer adds them, Consumer starts one (WIP=1), and the runner moves it through review to a terminal outcome. Model actions: list | get | upsert | start | downgrade | log_assumption | report_blocker | resolve_blocker | set_status. list is a read-only, paginated summary (open items by default, active first); get with item_id returns full acceptance, constraints, evidence and history. Always get the selected item before planning or modifying it. Check summary.total_items, not just backlog.items, before deciding the backlog is empty. Do not clone an existing task as a numbered remediation. report_blocker pauses only the affected item, propagates blocked_by to dependency descendants, and releases WIP so independent items can continue. It never blocks the whole requirement. Terminal transitions (done, rejected, needs_review) are runner-owned; finish plan work with instance_plan action="execute_step" so the gate and Judge can decide the outcome.',
     parameters: {
@@ -77,7 +78,7 @@ export function requirementBacklogTool(_siteId: string, defaultRequirementId?: s
           type: 'string', enum: [...BACKLOG_LIST_STATUSES],
           description: 'list only. Default open excludes done/rejected. all includes every status; use an exact status to filter. This is NOT a status transition.',
         },
-        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'list page size; default 20, maximum 50.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, default: 20, description: 'List page size. MCP uses 20 for an oversized page and reports the correction; maximum 50.' },
         offset: { type: 'integer', minimum: 0, description: 'list offset; default 0. Continue with pagination.next_offset when has_more is true.' },
         title: { type: 'string', description: 'Human-readable item title.' },
         kind: {

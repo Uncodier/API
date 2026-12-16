@@ -48,7 +48,7 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
         if (error.code==='22023') fail('invalid_input');
         // Known deployment absence or rejected permission never selects an alternative RPC.
         if(error.code==='PGRST202' || error.code==='42883') fail('unavailable');
-        if(name==='admit_screen_turn' || name==='write_screen_canvas' || name==='finish_screen_turn') fail('unknown_outcome');
+        if(name==='admit_screen_turn' || name==='write_screen_canvas' || name==='write_native_canvas' || name==='finish_screen_turn') fail('unknown_outcome');
         fail('unavailable');
       }
       return dbResult(data);

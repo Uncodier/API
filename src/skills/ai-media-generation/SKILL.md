@@ -14,7 +14,7 @@ Create visual and multimedia assets by interacting with Artificial Intelligence 
 2. **MCP Server Usage:**
    - For vector graphics (SVG, PNG, WebP), use MCP servers like **SVGverseAI** or **SVGMaker**.
    - For text-to-image generation, prefer the Makinari public image endpoint before falling back to external tools like FAL AI or Pollinations.
-   - For video editing and content search, use **Video Editor** (Video Jungle API).
+   - For an existing Makinari Canvas, use `makinari-canvas` and the native `canvas` tool; adding timed text edits the composition, not the source video. External footage search is a different task.
 3. **Effective Prompting (Brand Injection):** Be specific and descriptive. You MUST inject the brand's exact aesthetic into the prompt (e.g., "incorporating deep blue and safety orange accents", "shot in a gritty, high-contrast industrial style", "flat vector illustration matching #FF5500"). For photorealistic images, specify lens type, camera angle, and lighting conditions that align with the brand.
 3. **Makinari Media Generation API (Preferred for UI embeds):**
    - Base URL (always absolute — this API lives on the Makinari backend, NOT on the app being built). Use `image`, `icon`, or `video` in the path.

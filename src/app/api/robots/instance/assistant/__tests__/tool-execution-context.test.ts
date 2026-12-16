@@ -219,6 +219,7 @@ describe('assistant private execution context wiring', () => {
     const native = loadRuntimeModule<typeof import('@/app/api/agents/tools/record/assistantProtocol')>(
       'src/app/api/agents/tools/record/assistantProtocol.ts', {
         './create/core': {}, './get/core': {}, './update/core': {}, './delete/core': {}, './diagram/core': {},
+        './read-input': jest.requireActual('@/app/api/agents/tools/record/read-input'),
         './write-input': jest.requireActual('@/app/api/agents/tools/record/write-input'),
       });
     const recordTool = jest.fn(native.recordTool);
@@ -235,7 +236,8 @@ describe('assistant private execution context wiring', () => {
       expect.objectContaining({ name: 'record', category: 'content' }),
     ]);
     const described = await router.execute({ action: 'describe', name: 'record' });
-    expect(described.parameters.properties.action.enum).toEqual(expect.arrayContaining(actions));
+    expect(described.parameters.properties.action.enum).toEqual(expect.arrayContaining(['list', 'search', ...actions]));
+    expect(described.parameters.properties).toHaveProperty('category_name');
     for (const action of actions) {
       expect(tools.some(tool => tool.name === action)).toBe(false);
       expect(await router.execute({ action: 'call', name: action })).toMatchObject({ success: false });

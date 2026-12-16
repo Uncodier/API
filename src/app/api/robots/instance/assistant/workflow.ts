@@ -1,5 +1,7 @@
 'use workflow';
 import { sleep } from 'workflow';
+import { exhaustedPlanOutcome } from './workflow-outcomes';
+import { PLAN_WORK_TURNS } from './plan-turn-budget';
 import { privateAskInstruction } from './private-ask-instruction';
 
 import { processInteractiveAssistantTurn } from './interactive-assistant-turn';
@@ -9,10 +11,7 @@ import { prepareAssistantContext, bindDirectPromptAgentStep } from './steps';
 import { getActiveInstancePlan, getContinuedPlanStep, getAssistantPlanOwnershipStep, executePlanStep, acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from './plan-steps';
 import { persistUserMessageStep, completeUserMessageStep, pauseUserMessageStep, pauseAssistantForCreditsStep } from './persist-and-fail-steps';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
-import {
-  isIncompleteTurn,
-  SILENT_CONTINUE_PROMPT,
-} from '@/lib/services/robot-instance/assistant-respawn-policy';
+import { isIncompleteTurn, SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { spawnSilentContinueStep } from './assistant-respawn-steps';
 import type { AssistantSkillSelection } from './skill-selection';
 import { prepareRecoveryStep, guardRecoveryStep, beginRecoveryStep, checkpointRecoveryStep, recoverSettledTurnStep } from './assistant-recovery-steps';
@@ -36,7 +35,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+    options?: { canvasSession?: true; canvasBound?:true; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -141,6 +140,9 @@ export async function runAssistantWorkflow(
   context.catalogUserSession = !recovery.snapshot && !instanceNodeId && options?.executionMode === 'direct' &&
     options.callerSource === 'interactive' && options.catalogUserSession === true &&
     await bindDirectPromptAgentStep(recoveryScope, context.connectorAgentId) ? true : undefined;
+  context.canvasSession = options?.canvasSession && !isSilentContinue && !recovery.snapshot && !options.resumeToken &&
+    options.callerSource==='interactive' && options.executionMode==='direct' && options.catalogUserSession && !instanceNodeId && !agentType ? true : undefined;
+  context.canvasBound = context.canvasSession && options?.canvasBound;
   context.leadBulkUserSession = options?.leadBulkUserSession;
   context.connectorIdHint = options?.connectorIdHint;
   context.systemPrompt += privateAskInstruction(context.catalogUserSession === true, context.connectorIdHint);
@@ -194,6 +196,8 @@ export async function runAssistantWorkflow(
   let turns = 0;
 
   while (!isDone && turns < MAX_TURNS) {
+    context.initialPrivatePreflight = turns === 0 && !recovery.snapshot && !context.settledRecovery &&
+      context.catalogUserSession && !isSilentContinue && !options?.resumeToken ? true : undefined;
     const beforeTurn = await stoppedAfter(beginRecoveryStep(recoveryScope, messages));
     if (beforeTurn) return beforeTurn;
     // A native retry re-enters only this step and only with a durable permit.
@@ -254,12 +258,24 @@ export async function runAssistantWorkflow(
         message: notice.message, assistant_response: notice.message, instance_node_id: instanceNodeId };
     }
     
+    // The original HTTP request alone can finish this tool. Keep the private turn
+    // in flight: disconnect/crash cannot spawn an ordinary workflow to replay an edit.
+    if (context.canvasSession && !context.settledRecovery && stepResult.canvasRequested === true) {
+      if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
+      return { execution_status:'canvas_requested', instance_id:instanceId, user_log_id:userMessageLogId };
+    }
     // Update state
     messages = stepResult.messages;
     isDone = stepResult.isDone && Boolean(stepResult.text?.trim());
     context.nodeContinuation = stepResult.continuation;
     const afterTurn = await stoppedAfter(checkpointRecoveryStep(recoveryScope, messages, stepResult.continuation));
     if (afterTurn) return afterTurn;
+    if (isDone && stepResult.executionStatus === 'conversation_completed' && context.catalogUserSession && options?.executionMode === 'direct') {
+      if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
+      await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+      return { instance_id: instanceId, execution_status: 'conversation_completed', managed_work_resumed: false,
+        assistant_response: stepResult.text, usage: stepResult.usage };
+    }
     if (context.settledRecovery === 'evidence_only') {
       // A delivered account of the evidence is not completion of a node,
       // publication, private operation, or plan. Never fall through to one.
@@ -370,8 +386,12 @@ export async function runAssistantWorkflow(
         if (beforePlan) return beforePlan;
         for (const step of stepsToExecute) {
           let stepResult = await executePlanStep(context, activePlan, step, controlActionId, lock.token);
-          for (let turn = 1; controlActionId && stepResult.executionStatus === 'checkpointed' && turn < 10; turn++) {
+          for (let turnsUsed = 1; stepResult.executionStatus === 'checkpointed' && turnsUsed < PLAN_WORK_TURNS; turnsUsed++) {
             stepResult = await executePlanStep(context, activePlan, step, controlActionId, lock.token);
+          }
+          // Only a still-incomplete, checkpointed step gets a final reporting invocation.
+          if (stepResult.executionStatus === 'checkpointed') {
+            stepResult = await executePlanStep(context, activePlan, step, controlActionId, lock.token, undefined, 'step');
           }
           if (stepResult.executionStatus === 'checkpointed') stepResult = { ...stepResult, executionStatus: 'exhausted', resumeFromStepId: step.id };
           if (stepResult.executionStatus === 'deferred') {
@@ -390,15 +410,14 @@ export async function runAssistantWorkflow(
               message: 'Conversation completed; the requirement runner retains plan ownership',
               assistant_response: finalResult.text, output: finalResult.output, usage: finalResult.usage };
           }
-          if (stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'failed') {
-            // The question/failure is a completed conversation, not a completed
-            // plan step. A later explicit instruction can resume its checkpoint.
+          if (stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'failed' || stepResult.executionStatus === 'progress_report') {
+            // Deliver the conversation reply, not a successful plan completion.
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0,
               stepResult.executionStatus === 'needs_input' ? activePlan.id : undefined);
             return { instance_id: instanceId, success: false, execution_status: stepResult.executionStatus,
               assistant_response: stepResult.text, plan_id: activePlan.id, plan_step_id: stepResult.resumeFromStepId,
-              usage: stepResult.usage, resumable: stepResult.executionStatus === 'needs_input' };
+              usage: stepResult.usage, resumable: stepResult.executionStatus !== 'failed' };
           }
           if (stepResult.executionStatus === 'exhausted' && stepResult.creditExhausted) {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
@@ -411,24 +430,9 @@ export async function runAssistantWorkflow(
           // Accumulate results
           finalResult = stepResult;
           if (stepResult.executionStatus === 'exhausted') {
-            // A turn budget is a pause, never a successful plan completion or
-            // an exception that retries the multi-effect durable step. The
-            // finally block releases ownership; a later invocation resumes the
-            // same step from its persisted continuation before later steps.
+            // No final reply was delivered. Preserve the saved continuation rather than advancing the plan.
             if (userMessageLogId) await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
-            return {
-              instance_id: instanceId,
-              status: context.instance.status,
-              success: false,
-              execution_status: 'exhausted',
-              resumable: true,
-              message: 'Plan execution paused at the step turn limit; the plan is not complete',
-              assistant_response: 'This plan step is still incomplete. Its progress has been saved; ask to continue to resume it without restarting completed turns.',
-              usage: stepResult.usage,
-              plan_id: activePlan.id,
-              plan_step_id: stepResult.resumeFromStepId,
-              instance_node_id: instanceNodeId,
-            };
+            return exhaustedPlanOutcome(instanceId, context.instance.status, activePlan.id, stepResult.resumeFromStepId, stepResult.usage, instanceNodeId);
           }
         }
       } finally {
@@ -449,11 +453,7 @@ export async function runAssistantWorkflow(
         plan_id: activePlan.id,
         instance_node_id: instanceNodeId,
       };
-    } else {
-        console.log(`[Workflow] Active plan found but no pending steps.`);
     }
-  } else if (activePlan && ownership?.state === 'managed') {
-    console.log(`[Workflow] Managed plan retained for the requirement runner; no interactive execution.`);
   }
 
     if (userMessageLogId) {

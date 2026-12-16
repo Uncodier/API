@@ -1,46 +1,48 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { z } from 'zod';
+import { EmbeddingsService } from '@/lib/services/embeddings-service';
+import { invalidRecordArguments, recordReadBounds, recordReadInput } from '../read-input';
 
-const GetRecordsSchema = z.object({
-  site_id: z.string().uuid(),
-  record_id: z.string().uuid().optional(),
-  category_id: z.string().uuid().optional(),
-  status: z.string().optional(),
-  title: z.string().optional(),
-  limit: z.number().int().optional().default(50),
-  offset: z.number().int().optional().default(0),
-});
+const model = 'openai/text-embedding-3-small'; // Same space as record writes and record-embedding-worker.
+const dimensions = 1536;
 
-export async function getRecordsCore(params: any) {
-  const validated = GetRecordsSchema.parse(params);
+const readHelp = 'Use only top-level list/search filters: category_name (exact name) OR category_id (UUID), record_id (UUID), status, title, data_filter (JSON object), limit (1-100), offset (nonnegative integer). Use query only with search.';
 
-  let query = supabaseAdmin
-    .from('records')
-    .select('*, category:record_categories!records_category_site_fkey(*)')
-    .eq('site_id', validated.site_id)
-    .is('deleted_at', null);
-
-  if (validated.record_id) {
-    query = query.eq('id', validated.record_id);
+/** Caller binds the site; model input never supplies or overrides it. */
+export async function getRecordsCore(siteId: string, raw: unknown) {
+  const parsed = recordReadInput.safeParse(raw);
+  if (!parsed.success) {
+    if (parsed.error.issues.some(i => i.path[0] === 'query')) {
+      return invalidRecordArguments(`Search requires a nonblank query of at most ${recordReadBounds.query} characters. To list by category alone, use list without query.`);
+    }
+    return invalidRecordArguments(readHelp);
   }
-  if (validated.category_id) {
-    query = query.eq('category_id', validated.category_id);
-  }
-  if (validated.status) {
-    query = query.eq('status', validated.status);
-  }
-  if (validated.title) {
-    query = query.ilike('title', `%${validated.title}%`);
-  }
+  const args = parsed.data;
+  if (args.category_name && args.category_id) return invalidRecordArguments('Use either category_name or category_id, not both.');
 
-  query = query.range(validated.offset, validated.offset + validated.limit - 1)
-               .order('created_at', { ascending: false });
-
-  const { data, error, count } = await query;
-
-  if (error) {
-    throw new Error(`Failed to fetch records: ${error.message}`);
+  let queryVector: string | null = null;
+  if (args.action === 'search') {
+    try {
+      const result = await EmbeddingsService.generateEmbeddings(args.query, model, dimensions, { timeout: 8000 });
+      const vector = result.embeddings[0];
+      if (result.model !== model || !Array.isArray(vector) || vector.length !== dimensions ||
+          !vector.every(Number.isFinite) || !vector.some(value => value !== 0)) throw new Error('Invalid record query embedding');
+      queryVector = JSON.stringify(vector);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'OpenRouterBillingError') throw error;
+      return { success: false, code: 'RECORD_SEARCH_UNAVAILABLE',
+        error: 'Semantic record search is unavailable. No records were searched. Do not report zero matches or drop the requested filters.' };
+    }
   }
 
-  return { success: true, data: { records: data, total: count || data.length } };
+  try {
+    const { data, error } = await supabaseAdmin.rpc('assistant_read_records', {
+      p_site_id: siteId, p_category_id: args.category_id ?? null, p_category_name: args.category_name ?? null,
+      p_record_id: args.record_id ?? null, p_status: args.status ?? null, p_title: args.title ?? null,
+      p_data_filter: args.data_filter ?? null, p_query_embedding: queryVector,
+      p_limit: args.limit ?? (args.action === 'search' ? 10 : 50), p_offset: args.offset,
+    });
+    if (!error && (data?.success === false || (data?.success === true &&
+        Array.isArray(data.data?.records) && Number.isSafeInteger(data.data.total) && data.data.total >= 0))) return data;
+  } catch { /* A read transport failure is not evidence of zero matches. */ }
+  return { success: false, code: 'RECORD_READ_UNAVAILABLE', error: 'Could not read the requested records. This is not an empty result.' };
 }

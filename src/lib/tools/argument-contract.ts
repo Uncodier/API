@@ -1,5 +1,5 @@
-// Public diagnostics contain only schema-owned field paths, fixed rules and declared bounds.
-// Never include a submitted value/key, provider message, schema description, enum or default.
+// Base issues contain only schema-owned field paths, fixed rules and declared bounds.
+// Never echo a submitted value/key, provider message or arbitrary schema annotation.
 const jsonTypes = ['null', 'boolean', 'integer', 'number', 'string', 'array', 'object'] as const;
 type JsonType = typeof jsonTypes[number];
 type Rule = 'json_object' | 'required' | 'type' | 'extra' | 'choice' | 'enum' | 'const' | 'minimum' | 'maximum' |
@@ -54,7 +54,7 @@ const scalar = (v: unknown) => v === null || typeof v === 'boolean' || typeof v 
 
 /** A bounded preflight, not an authorization decision or a replacement for the tool's actual validator.
  * Unsupported dialects ($ref, conditionals, regexes, etc.) and over-budget inputs defer. No IO or coercion. */
-export function findToolArgumentIssue(schema: unknown, input: unknown, options: {allowNativeWireCompatibility?: boolean} = {}): ToolArgumentIssue | null {
+export function findToolArgumentIssue(schema: unknown, input: unknown, options: {allowNativeWireCompatibility?: boolean; strictPaths?: readonly string[]} = {}): ToolArgumentIssue | null {
   let left = 4096;
   function visit(s: unknown, v: unknown, path: string, depth: number): Check {
     if (--left < 0 || depth > 16 || !plainRecord(s) || Object.keys(s).some(k => !keywords.has(k))) return undefined;
@@ -64,7 +64,7 @@ export function findToolArgumentIssue(schema: unknown, input: unknown, options: 
     if (types.length && !types.some(t => hasType(t,v))) {
       // Some native adapters accept an encoded string as well as a structured value. Only the
       // executor knows this. Never coerce it, skip a sibling check, or apply this to connectors.
-      if (options.allowNativeWireCompatibility && depth>0 &&
+      if (options.allowNativeWireCompatibility && depth>0 && !options.strictPaths?.includes(path) &&
           ((types.includes('string') && (record(v)||Array.isArray(v))) ||
            (typeof v==='string' && (types.includes('object')||types.includes('array'))))) return undefined;
       return {path,rule:'type',expected:types.join(' or ')};
@@ -142,4 +142,94 @@ export function findToolArgumentIssue(schema: unknown, input: unknown, options: 
     return uncertain ? undefined : null;
   }
   return visit(schema,input,'arguments',0) ?? null;
+}
+
+/** Host-owned opt-ins on a native tool definition, never options supplied by a caller.
+ * JSON Schema's `default` alone is NOT permission to replace an invalid input. */
+export interface NativeArgumentPolicy {
+  listPageSize?: { action: 'list'; field: 'limit' };
+  normalizeListSortOrder?: boolean;
+  /** Only static public vocabulary may be repeated outside authorized schema discovery. */
+  publicEnums?: Readonly<Record<string, readonly string[]>>;
+}
+
+type PolicyTool = { parameters?: unknown; argumentPolicy?: NativeArgumentPolicy };
+type AcceptedPageSize = { type: 'integer'; minimum: number; maximum: number };
+export type ToolArgumentCorrection =
+  | { path: 'arguments.limit'; reason: 'above_maximum'; applied: number; accepted: AcceptedPageSize }
+  | { path: 'arguments.sort_order'; reason: 'normalized'; applied: string; accepted: { enum: readonly string[] } };
+
+function own(value: unknown, key: string): unknown {
+  return record(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+}
+
+function schemaAtPath(schema: unknown, path: string) {
+  if (path.includes('.*')) return;
+  for (const field of path.replace(/\[\d+\]/g, '.[]').split('.').slice(1)) {
+    schema = field === '[]' ? own(schema, 'items') : own(own(schema, 'properties'), field);
+  }
+  return record(schema) ? schema : undefined;
+}
+
+const publicBounds = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
+  'minLength', 'maxLength', 'minItems', 'maxItems', 'minProperties', 'maxProperties'] as const;
+type Accepted = { type?: string | string[]; enum?: readonly string[] } & Partial<Record<typeof publicBounds[number], number>>;
+
+/** Render only the public part of the contract, never a submitted value or an arbitrary schema enum. */
+export function acceptedArgumentConstraints(schema: unknown, issue: ToolArgumentIssue, publicEnums?: NativeArgumentPolicy['publicEnums']): Accepted {
+  const field = schemaAtPath(schema, issue.path);
+  const accepted: Accepted = {};
+  const type = field?.type;
+  const types = issue.expected?.split(' or ') ?? (Array.isArray(type) ? type : [type]);
+  if (types.length && types.length <= jsonTypes.length && types.every(jsonType)) accepted.type = types.length === 1 ? types[0] : types;
+  for (const key of publicBounds) {
+    const bound = issue.rule === key ? issue.bound : field?.[key];
+    if (finite(bound)) accepted[key] = bound;
+  }
+  const choices = field?.enum;
+  if (Array.isArray(choices) && publicEnums && Object.hasOwn(publicEnums, issue.path)) {
+    const allowed = publicEnums[issue.path].filter(v => choices.includes(v));
+    if (allowed.length) accepted.enum = allowed;
+  }
+  return accepted;
+}
+
+/** Keep omissions and valid inputs unchanged. Never guess an action, scope, offset or filter.
+ * Revalidate the entire returned argument object before dispatch, even when one field was repaired. */
+export function prepareToolArguments(tool: PolicyTool, input: Record<string, unknown>) {
+  let args = input;
+  const corrections: ToolArgumentCorrection[] = [];
+  const policy = tool.argumentPolicy;
+  if (!policy || input.action !== 'list') return { args, corrections };
+
+  if (policy.listPageSize?.action === 'list' && policy.listPageSize.field === 'limit') {
+    const prop = schemaAtPath(tool.parameters, 'arguments.limit');
+    const min = prop?.minimum, max = prop?.maximum, applied = prop?.default;
+    if (prop?.type === 'integer' && finite(min) && finite(max) && finite(applied) &&
+        [min, max, applied].every(Number.isSafeInteger) && min >= 1 && min <= applied && applied <= max &&
+        finite(input.limit) && Number.isSafeInteger(input.limit) && input.limit > max) {
+      args = { ...args, limit: applied };
+      corrections.push({ path: 'arguments.limit', reason: 'above_maximum', applied,
+        accepted: { type: 'integer', minimum: min, maximum: max } });
+    }
+  }
+  if (policy.normalizeListSortOrder && typeof input.sort_order === 'string' && input.sort_order.length <= 32) {
+    const choices = acceptedArgumentConstraints(tool.parameters, { path: 'arguments.sort_order', rule: 'enum' }, policy.publicEnums).enum;
+    const applied = input.sort_order.trim().toLowerCase();
+    if (applied !== input.sort_order && (applied === 'asc' || applied === 'desc') && choices?.includes(applied)) {
+      args = { ...args, sort_order: applied };
+      corrections.push({ path: 'arguments.sort_order', reason: 'normalized', applied, accepted: { enum: choices } });
+    }
+  }
+  return { args, corrections };
+}
+
+export function argumentCorrectionOutcome(corrections: ToolArgumentCorrection[]) {
+  return { status: 'succeeded_with_corrections' as const, corrections, automatic_retry: false as const };
+}
+
+/** Opted-in tools must return a confirmation, not just resolve their execution promise. */
+export function confirmsArgumentCorrection(result: unknown) {
+  return record(result) && (result.success === true || result.ok === true) && result.success !== false &&
+    result.ok !== false && result.isError !== true && result.error == null;
 }

@@ -1,0 +1,97 @@
+import { createHash,randomBytes,randomUUID } from 'node:crypto';
+import { createNativeCanvasTools,nativeCanvasCatalog } from '../native';
+import { parseAskCanvasHint } from '../ask-hint';
+import { fail } from '../contract';
+import type { ScreenStore } from '../store';
+const actor=randomUUID(),site=randomUUID(),instance=randomUUID(),action=randomUUID(),id=randomUUID(),other=randomUUID(),asset=randomUUID();
+const proof=randomBytes(32).toString('hex'),hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const html=`<main class="cv-stage" data-cv-runtime="1" data-width="640" data-height="480" data-duration-ms="5000"><div class="cv-layer cv-video" data-layer-id="clip"><video data-asset-id="${asset}"></video></div><b>Title</b></main>`;
+const s={siteId:site,instanceId:instance,actorId:actor,actionId:action,ownerProof:proof};
+const hint=(read_only=false)=>parseAskCanvasHint({canvas_id:id,version:1,read_only,selection:[{kind:'layer',id:'clip'}]});
+const patch={action:'patch',canvas_id:id,expected_version:1,changes:[{old_text:'Title',new_text:'Updated'}]};
+const saved={saved:true,changed:true,canvas_id:id,version:2,editor_path:`/canvas/${id}?version=2`};
+const rawEvidence={status:'ready',coverage:[{from_ms:0,to_ms:10}],items:[{id:randomUUID(),kind:'transcript',text:'Speech',source_from_ms:12,source_to_ms:22,timeline_from_ms:0,timeline_to_ms:10,private_url:'do-not-forward'}],next_cursor:null,object_key:'do-not-forward'};
+const snap=(version:number,head_version:number)=>{const source=version===1?html:html.replace('Title','Updated');return {canvas_id:id,version,head_version,html:source,sha256:hash(source),bytes:Buffer.byteLength(source),runtime_version:'1',duration_ms:5000,archived_at:null,permissions:{update:true}};};
+function open(context=undefined as ReturnType<typeof hint>,message='Edit Deck'){
+  const state={actor_id:actor,site_id:site,instance_id:instance,action_id:action,assets:true,media:true};
+  const found={canvas_id:id,title:'Deck',head_version:1},titles=[found],caps={update:true,insert:true};let head=1;
+  const visible=jest.fn(async()=>true),verify=jest.fn(async()=>{}),attest=jest.fn(async()=>true),write=jest.fn<unknown,[]>().mockImplementation(()=>{head=2;return saved;});
+  const journal=jest.fn<unknown,[]>().mockReturnValue(saved);
+  const rpc=jest.fn(async(name:string,a:any)=>{switch(name){case 'inspect_native_canvas':return state;
+    case 'canvas_collection':return {items:[found],permissions:caps,next_cursor:null};case 'native_canvas_title':return titles;
+    case 'canvas_snapshot':if(a.p_canvas_id!==id || (a.p_version && a.p_version>head))fail('not_found');return snap(a.p_version??head,head);
+    case 'canvas_media_references':return rawEvidence;case 'write_native_canvas':return write();case 'canvas_operation':return journal();default:throw Error('Unexpected call.');}});
+  const store:ScreenStore={actor,rpc,verify,visibleCanvases:visible,attestBindings:attest,assets:async()=>[]};
+  const catalog=nativeCanvasCatalog(store,{...s,context,message},new AbortController().signal);
+  const names=async()=>(await catalog.inspect()).map(t=>t.name);
+  const get=async(name:string)=>{const t=(await catalog.inspect()).find(t=>t.name===name);if(!t)throw Error('Tool unavailable: '+name);return t;};
+  const call=async(name:string,a:any={})=>(await get(name)).execute(a);
+  return {catalog,names,get,call,state,rpc,write,journal,titles,caps,visible,verify,attest,store,setHead:(n:number)=>{head=n;}};
+}
+it('rejects API keys, absent delegation and actor substitution before returning tools',async()=>{
+  await expect(createNativeCanvasTools(new Request('https://example.invalid'),s)).rejects.toMatchObject({code:'unauthorized'});
+  await expect(createNativeCanvasTools(new Request('https://example.invalid',{headers:{'x-api-key':randomBytes(32).toString('hex')}}),s)).rejects.toMatchObject({code:'unauthorized'});
+  expect(()=>nativeCanvasCatalog({...open().store,actor:other},s,new AbortController().signal)).toThrow();
+});
+it('uses strict bounded discovery, not guessed identifiers, title fragments, or the first of multiple active matches',async()=>{
+  const h=open();expect(await h.names()).not.toContain('read_canvas_media_references');
+  expect(await h.call('read_canvas',{canvas_id:id})).toMatchObject({ok:false,error:{code:'not_found'}});
+  expect(await h.call('list_canvases',{limit:101})).toMatchObject({ok:false});await h.call('list_canvases',{query:'De'});
+  await h.call('read_canvas',{canvas_id:id});expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  h.titles.push({canvas_id:other,title:'Deck',head_version:4});expect(await h.call('resolve_canvas_by_title',{title:'Deck'})).toMatchObject({output:{status:'ambiguous'}});
+  expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false});h.titles.pop();
+  expect(await h.call('resolve_canvas_by_title',{title:'Deck'})).toMatchObject({output:{status:'resolved',canvas_id:id}});
+  h.titles.push({canvas_id:other,title:'Deck',head_version:1});expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  expect(h.write).not.toHaveBeenCalled();h.visible.mockResolvedValue(false);await expect(h.catalog.inspect()).rejects.toMatchObject({code:'forbidden'});
+});
+it.each([
+  ['Edit Deck v2', false], ['Edit "Deck v2"', false], ['Edit «Deck» or «Deck v2»', false],
+  ['Edit Deck', false], ['Edit “DECK”', true], ['Edit the Canvas «Deck»', true],
+] as const)('requires one complete user-selected title before writing: %s',async(message,allowed)=>{
+  const h=open(undefined,message);
+  await h.call('resolve_canvas_by_title',{title:'Deck'});
+  await h.call('read_canvas',{canvas_id:id});
+  const out=await h.call('write_on_canvas',patch);
+  expect(out.ok).toBe(allowed);
+  expect(h.write).toHaveBeenCalledTimes(allowed?1:0);
+});
+
+it('exposes usable object schemas, requires exact changed spans, and returns only a journal-verified canonical save',async()=>{
+  const h=open(hint());const t=await h.get('write_on_canvas');expect(t.parameters).toMatchObject({type:'object',properties:{action:{enum:['replace','patch']},changes:{type:'array'}}});
+  expect(await t.execute(patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  expect(await h.call('read_canvas',{canvas_id:id,max_chars:12})).toMatchObject({output:{html:html.slice(0,12),next_offset:12}});
+  expect(await t.execute(patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  expect(await h.call('read_canvas',{canvas_id:id,version:1,offset:html.indexOf('Title'),max_chars:5})).toMatchObject({output:{html:'Title'}});
+  expect(await t.execute({...patch,action:'replace',changes:undefined,html:'all'})).toMatchObject({ok:false});
+  const updated=html.replace('Title','Updated');h.write.mockReturnValueOnce({binding_required:{html:updated,sha256:hash(updated),input_hash:hash('command')}});
+  expect(await t.execute(patch)).toEqual({ok:true,output:saved});expect(h.attest).toHaveBeenCalledTimes(1);expect(h.write).toHaveBeenCalledTimes(2);
+  const emitted=h.rpc.mock.calls.filter(([n])=>n==='write_native_canvas').map(([,a])=>a);
+  expect(emitted[0]).toEqual(emitted[1]);expect(emitted[0]).toMatchObject({p_site_id:site,p_instance_id:instance,p_action_id:action,p_command:patch,p_exact_title:null});
+  expect(await h.catalog.receipt()).toEqual(saved);expect(await h.names()).not.toContain('write_on_canvas');expect(await t.execute(patch)).toMatchObject({ok:false});
+});
+it('read-only editor/history links never write; contradictory links, stale pins and retarget requests cannot silently change target',async()=>{
+  for(const h of [open(hint(true)),open(undefined,`read /canvas/${id}?version=1`),open(hint(),`edit /canvas/${id}?version=1`)]){
+    expect(await h.names()).not.toContain('write_on_canvas');expect(await h.names()).not.toContain('list_canvases');
+    expect(await h.call('read_canvas',{canvas_id:other})).toMatchObject({ok:false});
+  }
+  expect(()=>open(hint(),`edit /canvas/${other}`)).toThrow();expect(()=>open(undefined,`/canvas/${id} and /canvas/${other}`)).toThrow();
+  const h=open(hint());await h.call('read_canvas',{canvas_id:id});const old=await h.get('write_on_canvas');h.setHead(2);
+  expect(await old.execute(patch)).toMatchObject({ok:false});expect(h.write).not.toHaveBeenCalled();
+});
+it('rechecks media/actor before reused output, strips private metadata and never enqueues a job',async()=>{
+  const h=open();await h.call('resolve_canvas_by_title',{title:'Deck'});await h.call('read_canvas',{canvas_id:id});
+  const media=await h.get('read_canvas_media_references'),a={canvas_id:id,version:1,layer_id:'clip'};
+  expect(await media.execute({...a,version:2})).toMatchObject({ok:false});const got=await media.execute(a);
+  expect(got).toMatchObject({output:{items:[{kind:'transcript',text:'Speech'}]}});expect(JSON.stringify(got)).not.toContain('do-not-forward');
+  h.state.media=false;await expect(h.catalog.inspect()).rejects.toMatchObject({code:'forbidden'});
+  h.state.media=true;h.state.actor_id=other;expect(await media.execute(a)).toMatchObject({ok:false,error:{code:'forbidden'}});
+  expect(h.rpc.mock.calls.map(c=>c[0]).some(name=>/job|analy[sz]|claim/.test(name))).toBe(false);
+});
+it.each(['ambiguous transport','false receipt','revoked after prepare'] as const)('stops rather than retrying a possibly accepted write (%s)',async(mode)=>{
+  const h=open(hint());await h.call('read_canvas',{canvas_id:id});const t=await h.get('write_on_canvas');
+  if(mode==='ambiguous transport')h.write.mockImplementation(()=>{throw Error(html);});
+  if(mode==='false receipt')h.journal.mockReturnValue({...saved,canvas_id:other});
+  if(mode==='revoked after prepare')h.write.mockImplementation(()=>{h.caps.update=false;return {binding_required:{html,sha256:hash(html),input_hash:hash('p')}};});
+  const result=await t.execute(patch);expect(result.ok).toBe(false);expect(JSON.stringify(result)).not.toContain(html);expect(result.error.code).toBe(mode==='revoked after prepare'?'forbidden':'unknown_outcome');
+  expect(await t.execute(patch)).toMatchObject({ok:false});expect(h.write).toHaveBeenCalledTimes(1);expect(h.attest).not.toHaveBeenCalled();
+});

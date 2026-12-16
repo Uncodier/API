@@ -44,7 +44,7 @@ export function memoriesTool(site_id: string, user_id: string, instance_id?: str
   return {
     name: 'memories',
     description:
-      'Manage agent memories. Actions: "save" (create new), "list" (search/filter), "update" (modify existing), "delete" (remove).',
+      'Manage saved agent memories, not native Records. For workspace Records use record.list (filters) or record.search (semantic query plus filters). Memory actions: save, list, update, delete.',
     parameters: {
       type: 'object',
       properties: {

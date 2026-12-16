@@ -48,6 +48,7 @@ export function turn(creditExhausted = false, failure?: Error) {
       '@/lib/services/robot-instance/owner-connector-transcript': ownerTranscript,
       '@/lib/services/robot-instance/ask-record-grounding': recordGrounding,
       '@/lib/services/robot-instance/owner-connector-answer': ownerAnswers,
+      '@/lib/services/robot-instance/assistant-recovery-schema': { RecoveryError },
       '@/lib/services/robot-instance/assistant-respawn-policy': { SILENT_CONTINUE_PROMPT },
       '@/lib/services/robot-instance/assistant-recovery': { assertAssistantRecoveryActive: async () => undefined,
         runAssistantRecoveryTool: async (_scope: unknown, _name: string, _args: unknown, execute: () => Promise<unknown>) => execute() },

@@ -32,6 +32,21 @@ it('falls back to a host event identity, not a random identity created after dis
   expect(rpc).toHaveBeenCalledWith('bill_openrouter_generation', expect.objectContaining({ p_event_id: input.eventId, p_provider_cost: 0 }));
 });
 
+it.each([['40P01', 'deadlock detected'], ['40001', 'serialization failure'],
+  ['57014', 'canceling statement due to statement timeout']])('retries only the identical settlement on %s', async (code, message) => {
+  rpc.mockResolvedValueOnce({ data: null, error: { code, message } });
+  await chargeOpenRouterUsage({ siteId: randomUUID(), eventId: randomUUID(), generationId: `gen-${randomUUID()}`, usage: { cost: 0.04 } });
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+});
+
+it('stops for reconciliation after the one allowed settlement retry', async () => {
+  rpc.mockResolvedValue({ data: null, error: { code: '40P01', message: 'deadlock detected' } });
+  await expect(chargeOpenRouterUsage({ siteId: randomUUID(), eventId: randomUUID(), usage: { cost: 0.01 } })).rejects.toThrow('reconciliation');
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+});
+
 it('does not persist raw usage, URLs, credentials or arbitrary provider metadata', async () => {
   const credential = randomBytes(24).toString('hex');
   const username = randomBytes(12).toString('hex');
@@ -64,7 +79,8 @@ it.each([undefined, {}, { cost: NaN }, { cost: -1 }, { cost: 0, is_byok: true },
   expect(rpc).toHaveBeenCalledWith('bill_openrouter_generation', expect.objectContaining({ p_provider_cost: null }));
 });
 
-it.each([{ data: null, error: null }, { data: { success: false }, error: null },
+it.each([null, { data: null, error: null }, { data: { success: false }, error: null },
+  { data: null, error: { code: '57014', message: 'canceling statement due to user request' } },
   { data: null, error: { message: 'synthetic untrusted provider error' } }])('stops on an unconfirmed ledger response %j', async result => {
   rpc.mockResolvedValue(result);
   await expect(chargeOpenRouterUsage({ siteId: randomUUID(), eventId: randomUUID(), usage: { cost: 0.01 } }))

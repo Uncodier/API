@@ -52,10 +52,12 @@ const nextraConfig = withNextra({
       './node_modules/unpdf/package.json',
       './node_modules/unpdf/dist/**/*',
     ],
-    '/api/robots/instance/assistant': harnessSourceFiles,
+    '/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md'],
+    '/api/robots/instance/assistant/canvas': [...harnessSourceFiles, './src/skills/*/SKILL.md'],
     '/api/cron/requirements-apps': [...harnessSourceFiles, ...migrationRecoveryFiles],
     '/api/skills/system': ['./src/skills/*/SKILL.md'],
     '**/.well-known/workflow/v1/step': [
+      './src/skills/*/SKILL.md',
       ...harnessSourceFiles,
       ...migrationRecoveryFiles,
       './node_modules/openai/**/*',

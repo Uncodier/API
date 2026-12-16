@@ -30,7 +30,10 @@ function evaluate(relativePath, dependencies, globals = {}) {
 function loadSharedServer(getAssistantTools) {
   const context = evaluate('src/lib/mcp/context.ts', { zod: { z } });
   const sanitizer = evaluate('src/app/api/cron/shared/runtime-log-context.ts', {});
+  const argumentModules = { '@/lib/tools/argument-contract': evaluate('src/lib/tools/argument-contract.ts', {}) };
   return evaluate('src/lib/mcp/server.ts', {
+    ...argumentModules,
+    '@/lib/mcp/invalid-arguments': evaluate('src/lib/mcp/invalid-arguments.ts', argumentModules),
     '@/app/api/robots/instance/assistant/utils': { getAssistantTools },
     '@modelcontextprotocol/sdk/server/index.js': require('@modelcontextprotocol/sdk/server/index.js'),
     '@modelcontextprotocol/sdk/types.js': require('@modelcontextprotocol/sdk/types.js'),

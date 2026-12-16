@@ -223,8 +223,9 @@ async function prepareContext(
   // Fetch private conversation data only after instance and node/publish validation.
   // Node inputs come from linked nodes, never the conversation's assets.
   const isWorkflowMode = (systemPrompt || '').includes('WORKFLOW MODE');
-  const history = orphanPlanId || instanceNodeId || isWorkflowMode ? Promise.resolve('')
-    : new InstanceContextManager(instanceId, siteId).buildHistory(message, finalProvider, finalModel);
+  const historyReader = orphanPlanId || instanceNodeId || isWorkflowMode ? undefined
+    : new InstanceContextManager(instanceId, siteId, directExecution ? userId : undefined);
+  const history = historyReader?.buildHistory(message, finalProvider, finalModel) ?? Promise.resolve('');
   const [agent, historyContext, assets] = await Promise.all([
     isWorkflowMode ? undefined : loadAssistantAgentContext(siteId, userId, instanceId),
     history,
@@ -361,6 +362,7 @@ EXECUTION:
 Most capabilities (media, messaging, CRM, commerce, social, content, infra, research, ui) are hidden behind the \`tools\` router to save context.
 - Use \`tools({ action: "list" })\` to browse available tools. Connector discovery is paginated; one page is not the full inventory.
 - ${TOOL_SCHEMA_GUIDANCE}
+- For native Records, call \`record\`: \`list\` with category_name (or category_id) for all matches; \`search\` with query and the same filters for semantic matches. Pass filters inside args. Do not use memories, search the tool catalog for documents, or drop the category after an error.
 - Use \`tools({ action: "call", name: "<tool>", args: "{ ... }" })\` to execute it (args is a JSON string). Only correct arguments after a confirmed pre-dispatch validation error, on the same tool and account. Do not replay an uncertain call.
 - Examples: calendars, catalog_commerce, checkout, quotations, generate_image, sendEmail, leads, sales, publish, content, webSearch — ALL live behind tools. The router is the only way to reach them.
 - PUBLISHING CONTENT: The \`publish\` tool is multi-channel. You MUST combine compatible content across networks into a SINGLE tool call, but make SEPARATE calls if the content differs significantly between channels (e.g. short tweet vs newsletter).
@@ -451,6 +453,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     agentType,
     userPhone,
     initialMessage: message,
+    ...(historyReader?.previousRecordFailure && { previousRecordFailure: historyReader.previousRecordFailure }),
     ...(hostScreen && { hostScreen }),
     executionOptions: {
       use_sdk_tools: shouldUseSDKTools && !useAssistantOnly,

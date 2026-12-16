@@ -142,7 +142,7 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
+  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'canvas' && tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
     !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
@@ -325,7 +325,7 @@ function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: strin
   decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: RoutedTool[] = []) {
   const decorated = decorate ? decorate(definitions) : definitions;
   return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name) &&
-    tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME), ...nativeTools], scope));
+    tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool?.name !== 'canvas'), ...nativeTools], scope));
 }
 
 /**
@@ -353,7 +353,7 @@ export async function getInstanceAssistantTools(
   catalogUserSession?: true,
   beforePrivateRead?: () => Promise<void>,
   freshHrUserSession?: true,
-  directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void } },
+  directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void }; requestCanvas?: () => void },
   technicalSupport?: TechnicalSupportAdmission,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
@@ -399,5 +399,8 @@ export async function getInstanceAssistantTools(
     supportScope.userMessageLogId === commandSource.actionId && (technicalSupport.host === 'gear'
       ? agentType === 'gear' && connectorHost === 'workflow' : agentType === undefined && connectorHost === 'assistant')
     ? [createTechnicalSupportTool(technicalSupport)] : [];
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support]);
+  const canvas = directAsk?.requestCanvas && connectorHost === 'assistant' && connectorIdHint === undefined &&
+    !agentType && !uiMediaOutputType && commandSource && commandSource.siteId === siteId && commandSource.userId === userId && commandSource.instanceId === instanceId
+    ? [(await import('./canvas-tool')).canvasTool(directAsk.requestCanvas)] : [];
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support, ...canvas]);
 }

@@ -291,6 +291,14 @@ export class LeadFollowUpService {
       };
       
       console.error(`❌ PHASE 1: Error details:`, errorDetails);
+
+      // This automatic request has already submitted a paid command. A missing
+      // result (even a failed command) is not proof that inference never ran.
+      if (managed) {
+        // 424 is terminal even to older workers that do not know the new code.
+        throw { code: 'OUTREACH_GENERATION_UNCONFIRMED', status: 424, details: errorDetails,
+          message: 'Submitted sales command has no confirmed result. Reconcile the original command before generating again.' };
+      }
       
       throw { 
         code: 'SALES_COMMAND_FAILED', 

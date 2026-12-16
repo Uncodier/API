@@ -13,7 +13,10 @@
  * whether the operation took effect. Authorized schema discovery is separate.
  */
 
-import { findToolArgumentIssue, argumentFailure, type ToolArgumentIssue } from '@/lib/tools/argument-contract';
+import {
+  acceptedArgumentConstraints, argumentCorrectionOutcome, argumentFailure, confirmsArgumentCorrection, findToolArgumentIssue, prepareToolArguments,
+  type NativeArgumentPolicy, type ToolArgumentIssue,
+} from '@/lib/tools/argument-contract';
 import { screenToolNames, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
 export { screenToolNames, DEFAULT_ALWAYS_ON_TOOL_NAMES, isAlwaysOnToolName } from './tool-routing-policy';
 
@@ -31,6 +34,7 @@ export type RoutedTool = {
   description: string;
   effect?: 'read' | 'write';
   parameters: Record<string, any>;
+  argumentPolicy?: NativeArgumentPolicy;
   [NATIVE_ARGUMENT_SCHEMA]?: unknown;
   execute: (args: any, ...context: any[]) => Promise<any> | any;
 };
@@ -68,17 +72,41 @@ function parseCallArgs(raw: unknown): Record<string, unknown> | null {
   return isObject(raw) ? raw : null;
 }
 
+// executeTools can attach site_id/command_id; like thought_process and the screen
+// relevance hint, these are envelope metadata, never record filters or authority.
+const recordReadEnvelopeKeys = new Set(['action', 'name', 'args', 'thought_process', 'screen', 'site_id', 'command_id']);
+
+function misplacedRecordFilterFailure() {
+  const failure = argumentFailure({ path: 'arguments', rule: 'extra' });
+  const message = 'Put record filters inside the JSON args object, alongside the record action. Use category_name or category_id for a category, and query only with search. Do not drop the requested filters.';
+  return { ...failure, name: 'record', error: message, recovery: { ...failure.recovery, message } };
+}
+
 /** Run after scope admission, against the effective native contract, not router decorations.
  * Some native tools accept both structured and string wire forms; leave those specific type
- * mismatches to the implementation. The caller's original arguments always reach the handler.
+ * mismatches to the implementation. Validation does not coerce or strip handler arguments.
  */
-function nativeArgumentIssue(tool: RoutedTool, args: unknown): ToolArgumentIssue | null {
+function nativeArgumentIssue(tool: RoutedTool, args: unknown, strictPaths?: readonly string[]): ToolArgumentIssue | null {
   const schema = tool[NATIVE_ARGUMENT_SCHEMA] ?? tool.parameters;
   if (isObject(args) && Object.hasOwn(args, 'thought_process') && !tool.parameters?.properties?.thought_process) {
     const { thought_process: _metadata, ...input } = args;
     args = input;
   }
-  return findToolArgumentIssue(schema, args, { allowNativeWireCompatibility: true });
+  return findToolArgumentIssue(schema, args, { allowNativeWireCompatibility: true, strictPaths });
+}
+
+/** Only trusted native policy can publish choices; the remaining schema is available via authorized discovery. */
+function routedArgumentFailure(tool: RoutedTool, issue: ToolArgumentIssue) {
+  const failure = argumentFailure(issue);
+  // Encoding errors precede scope checks; alternate execution schemas need not match the published shape.
+  const schema = tool[NATIVE_ARGUMENT_SCHEMA] ?? tool.parameters;
+  const accepted = issue.rule !== 'json_object' && schema === tool.parameters
+    ? acceptedArgumentConstraints(schema, issue, tool.argumentPolicy?.publicEnums) : {};
+  return {
+    name: tool.name, ...failure,
+    ...(Object.keys(accepted).length > 0 && { accepted }),
+    recovery: { ...failure.recovery, message: `${failure.recovery.message} For the full parameters, use tools(action="describe", name="${tool.name}").` },
+  };
 }
 
 /** Use only constant public errors here; never serialize the lookup failure. */
@@ -131,15 +159,17 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
     'Core planning/sandbox/requirement tools (instance_plan, requirement_status, requirements, sandbox_*, skill_lookup) are NOT routed here — they are always directly available.',
   ].join('\n');
 
+  const actions = ['list', 'search', 'describe', 'call'];
   const nativeRouter = {
     name: 'tools',
     description,
+    argumentPolicy: { publicEnums: { 'arguments.action': actions } },
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'search', 'describe', 'call'],
+          enum: [...actions],
           description: 'Native tools: search/list for an unknown name; describe a known name with a missing or partial schema; call with a complete schema.',
         },
         name: {
@@ -321,27 +351,42 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
             error: 'This tool is not routed through tools. Call action="list" to see available tools.',
           };
         }
+        const gateway = screenName(tool.name) === 'connector_gateway';
         const callArgs = parseCallArgs(args.args);
-        if (callArgs === null) return { name: tool.name, ...argumentFailure({ path: 'arguments', rule: 'json_object' }) };
+        if (callArgs === null) {
+          const issue = { path: 'arguments', rule: 'json_object' } as const;
+          return gateway ? { name: tool.name, ...argumentFailure(issue) } : routedArgumentFailure(tool, issue);
+        }
         try {
           assertToolScopeArgs(tool.name, callArgs, scope);
         } catch (error) {
           if (error instanceof ToolScreenAccessDenied) return denied();
           throw error;
         }
-        // The compatibility gateway admits the connector action and its input under its own grant.
-        const issue = screenName(tool.name) === 'connector_gateway' ? null : nativeArgumentIssue(tool, callArgs);
-        if (issue) return { name: tool.name, ...argumentFailure(issue) };
+        if (tool.name === 'record' && (callArgs.action === 'list' || callArgs.action === 'search') &&
+            Object.keys(args).some(key => !recordReadEnvelopeKeys.has(key))) {
+          return misplacedRecordFilterFailure();
+        }
+        // Only prepare native inputs, after scope checks on the original arguments. The gateway
+        // admits the connector action and input under its own grant and owns its result envelope.
+        const prepared = gateway ? { args: callArgs, corrections: [] } : prepareToolArguments(tool, callArgs);
+        const strictPaths = !gateway && tool.argumentPolicy?.normalizeListSortOrder && prepared.args.action === 'list'
+          ? ['arguments.sort_order'] : undefined;
+        const issue = gateway ? null : nativeArgumentIssue(tool, prepared.args, strictPaths);
+        if (issue) return routedArgumentFailure(tool, issue);
         try {
-          const result = await tool.execute(callArgs);
-          // The trusted compatibility facade owns its result audience and claim.
-          // A native result wrapper would hide them from logging and release guards.
-          if (screenName(tool.name) === 'connector_gateway') return result;
+          const result = await tool.execute(prepared.args);
+          if (gateway) return result;
+          // A completed dispatch isn't proof of a corrected success. Opted-in native list
+          // handlers confirm success explicitly; preserve the legacy envelope for ordinary calls.
+          const corrected = prepared.corrections.length > 0;
+          const success = corrected ? confirmsArgumentCorrection(result) : result?.success !== false;
           return {
-            success: result?.success !== false,
+            success,
             name: tool.name,
             result,
             ...hoistRoutedToolResult(result),
+            ...(success && corrected && argumentCorrectionOutcome(prepared.corrections)),
           };
         } catch (err: any) {
           // Fatal host failures must escape the router, not become retryable tool prose.

@@ -6,7 +6,8 @@ import {resolveCustomerDispatch,resolveExecutionRouting,type ExecutionRoutingRef
 /** Platform models need explicit operator approval for private visual input;
  * customer models need a current image + tools catalog/policy check. Never
  * reroute, persist bytes, send a signed URL, or add pixels to a tool result. */
-export async function privateVisualMessages(s:ScreenSession,routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[]){
+export type CanvasVisionSource = Pick<ScreenSession,'hasMediaSample'|'mediaSample'>;
+export async function privateVisualMessages(s:CanvasVisionSource,routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[]){
   if(process.env.CANVAS_PRIVATE_MODEL_FRAMES!=='true'||!routingStorageEnabled()||!s.hasMediaSample())return;
   const current=await resolveExecutionRouting(routing.siteId);
   if(current.payer!==routing.payer||current.siteId!==routing.siteId||(routing.payer==='customer'&&(current.payer!=='customer'||current.connectionId!==routing.connectionId||current.policyVersion!==routing.policyVersion||current.credentialVersion!==routing.credentialVersion)))throw Error('Private frame route changed.');

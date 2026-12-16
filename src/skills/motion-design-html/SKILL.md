@@ -12,6 +12,8 @@ Produce clear, visually intentional 2D/3D explanations and motion graphics, from
 
 ## Instructions
 
+For an existing **Makinari Canvas** named by title, linked from the workspace, or selected in its editor, load `makinari-canvas` instead. Editing the actual saved timeline is not creating a standalone HTML animation or generating new footage.
+
 1. **Resolve the output and execution boundary before writing.**
    - Identify audience, the one idea to communicate, language, source facts, brand, duration, aspect ratio and requested output. Reuse supplied values. Ask one focused question only when an unresolved choice materially changes the result; otherwise state reasonable defaults.
    - Distinguish: interactive/replayable HTML; timed HTML composition intended for export; rendered MP4; generative footage. Do not substitute a download for a hosted preview, or an HTML file for a video.
