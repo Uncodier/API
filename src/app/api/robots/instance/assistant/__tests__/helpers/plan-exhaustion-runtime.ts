@@ -7,6 +7,8 @@ import { saveDeniedOrphanTurn, unconfirmedOrphanBilling } from '../../orphan-cre
 import * as orphanHost from '../../orphan-step-host';
 import { fingerprint } from '../../orphan-effect-receipt';
 import { jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
+import { normalizeToolOperationResult } from '@/lib/services/tool-operation-result';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { userMessageWithHostScreen } from '../../host-screen';
@@ -20,6 +22,14 @@ import { privateAskInstruction } from '../../private-ask-instruction';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+export function checkpointWriter(updateInstancePlanCore: AsyncMock, gateReadback?: typeof import('../../orphan-gate-readback')) {
+  return loadRuntimeModule<typeof import('../../plan-step-checkpoint')>('src/app/api/robots/instance/assistant/plan-step-checkpoint.ts', {
+    '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
+    '@/app/api/cron/orphan-plans/scope': orphanScope,
+    './orphan-gate-readback': gateReadback,
+  });
+}
 
 export function harness() {
   const context: AssistantContext = {
@@ -37,13 +47,18 @@ export function harness() {
   };
   const processAssistantTurn = jest.fn<AsyncMock>();
   const confirmedPlanControlStart = jest.fn<AsyncMock>().mockResolvedValue(true);
-  const updateInstancePlanCore = jest.fn<AsyncMock>().mockImplementation(async (request: any) => {
+  let revision = 0;
+  const updateInstancePlanCore = jest.fn<AsyncMock>().mockImplementation(async (request, options) => {
+    if (options?.expectedUpdatedAt !== undefined && options.expectedUpdatedAt !== persisted.updated_at) {
+      return { success: false, error: 'Stale plan revision' };
+    }
     if (request.status) persisted.status = request.status;
-    for (const patch of request.steps) {
+    for (const patch of request.steps ?? []) {
       const step = persisted.steps.find((value: any) => value.id === patch.id);
       Object.assign(step, clone(patch));
     }
-    return { success: true };
+    persisted.updated_at = new Date(Date.parse('2026-10-01T12:00:00Z') + ++revision).toISOString();
+    return { success: true, data: { updated_at: persisted.updated_at } };
   });
   const maybeSingle = jest.fn<AsyncMock>().mockImplementation(async () => ({ data: clone(persisted), error: null }));
   const single = jest.fn<AsyncMock>().mockImplementation(async () => ({ data: clone(persisted), error: null }));
@@ -72,11 +87,10 @@ export function harness() {
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
       './manual-step-report': manualReport, './orphan-step-recovery': orphanRecovery, '@/app/api/cron/orphan-plans/scope': orphanScope,
       './orphan-credit-stop': { saveDeniedOrphanTurn, unconfirmedOrphanBilling }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
-      './plan-control-store': { confirmedPlanControlStart }, './orphan-gate-readback': gateReadback,
+      './plan-control-store': { confirmedPlanControlStart }, './plan-step-checkpoint': checkpointWriter(updateInstancePlanCore, gateReadback),
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
-      '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
       './assistant-turn': { processAssistantTurn },
       './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt, stepMessages },
       './step-result': { createAssistantStepResult },
@@ -135,6 +149,25 @@ export function harness() {
     text, messages, isDone, steps: [], output: null,
     usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 },
   });
+  // The executor replaces its system message, emits the full call/reply transcript,
+  // and normalizes the actual tool return before constructing steps[].toolResults.
+  const toolTurn = (ctx: AssistantContext, messages: any[], calls: {
+    id: string; name: string; args: Record<string, unknown>; reply: unknown;
+  }[]) => ({
+    ...result([{ role: 'system', content: ctx.systemPrompt }, ...messages.filter(m => m.role !== 'system'),
+      { role: 'assistant', content: null, tool_calls: calls.map(({ id, name, args }) =>
+        ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } })) },
+      ...calls.map(({ id, name, reply }) => ({ role: 'tool', name, tool_call_id: id, content: JSON.stringify(reply) })),
+    ]),
+    steps: [{ finishReason: 'tool_calls', toolCalls: calls.map(({ id, name, args }) => ({ toolCallId: id, toolName: name, args })),
+      toolResults: calls.map(({ id, name, reply }) => ({ toolCallId: id, toolName: name, result: reply, cleanedResult: reply,
+        isError: normalizeToolOperationResult(reply).outcome === 'failed' })) }],
+  });
+  const reportTurn = async (ctx: AssistantContext, messages: any[], args: { status: string; summary?: string; question?: string },
+    otherCalls: Parameters<typeof toolTurn>[2] = []) => {
+    const report = ctx.customTools.find(tool => tool.name === 'plan_result');
+    return toolTurn(ctx, messages, [...otherCalls, { id: randomUUID(), name: report.name, args, reply: await report.execute(args) }]);
+  };
   let effects = 0;
   const doTurn = async (_context: any, messages: any[]) => {
     effects++;
@@ -144,7 +177,7 @@ export function harness() {
   };
   const run = (options?: Parameters<typeof workflow.runAssistantWorkflow>[13], message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
-  return { context, persisted, result, doTurn, effects: () => effects, run,
+  return { context, persisted, result, toolTurn, reportTurn, doTurn, effects: () => effects, run,
     checkClaim, single, resolveAssistantPlanOwnership, confirmedPlanControlStart,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
     completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };

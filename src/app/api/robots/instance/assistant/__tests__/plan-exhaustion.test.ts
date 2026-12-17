@@ -26,8 +26,8 @@ describe('interactive plan exhaustion and safe resumption', () => {
   it('explicit harness intent retains the existing standalone plan executor', async () => {
     const h = harness();
     h.processAssistantTurn.mockImplementation(async (context, messages) => {
-      await context.customTools.find((tool: any) => tool.name === 'plan_result')?.execute({ status: 'completed', summary: 'Step delivered' });
-      return h.result(messages, true, 'Step delivered');
+      return context.executionOptions.step_id ? h.reportTurn(context, messages, { status: 'completed', summary: 'Step delivered' })
+        : h.result(messages, true, 'Plan ready');
     });
     const response = await h.run({ executionMode: 'harness' });
     expect(response).toMatchObject({ plan_id: 'plan' });
@@ -72,18 +72,6 @@ describe('interactive plan exhaustion and safe resumption', () => {
     const response = await h.run({ executionMode: 'harness' });
     expect(response).toMatchObject({ success: false, execution_status: 'progress_report', plan_step_id: 'step-1' });
     expect(h.persisted.steps.map((step: any) => step.status)).toEqual(['in_progress', 'pending']);
-  });
-
-  it('preserves an explicit negative step result without running the next step or retrying', async () => {
-    const h = harness();
-    h.processAssistantTurn.mockImplementation(async (context, messages) => {
-      await context.customTools.find((tool: any) => tool.name === 'plan_result')?.execute({ status: 'failed', summary: 'Required data was not available.' });
-      return h.result(messages, true, 'Required data was not available.');
-    });
-    expect(await h.run({ executionMode: 'harness' })).toMatchObject({ execution_status: 'failed', plan_step_id: 'step-1' });
-    expect(h.persisted.steps.map((step: any) => step.status)).toEqual(['failed', 'pending']);
-    expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
-    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 
   it('a resumed direct snapshot cannot be upgraded to plan execution by request options', async () => {
@@ -226,7 +214,7 @@ describe('interactive plan exhaustion and safe resumption', () => {
     await expect(h.planSteps.executePlanStep(h.context, clone(h.persisted), clone(h.persisted.steps[0])))
       .rejects.toThrow('Failed to persist plan step start checkpoint');
     expect(h.processAssistantTurn).not.toHaveBeenCalled();
-    expect(h.updateInstancePlanCore.mock.calls[0][1]).toEqual({ trustedRunner: true });
+    expect(h.updateInstancePlanCore.mock.calls[0][1]).toEqual({ trustedRunner: true, expectedUpdatedAt: h.persisted.updated_at });
     expect(h.effects()).toBe(0);
   });
 
@@ -304,15 +292,20 @@ describe('interactive plan exhaustion and safe resumption', () => {
     expect(h.persisted.steps[0].status).toBe('completed');
   });
 
-  it('keeps errors non-retryable at the durable batch boundary and never marks them completed', async () => {
+  it('requires reconciliation after a transport failure, without replaying effects or terminating the step', async () => {
     const h = harness();
     h.processAssistantTurn.mockImplementationOnce(h.doTurn).mockRejectedValueOnce(new Error('transport failed after effect'));
-    await expect(h.planSteps.executePlanStep(h.context, clone(h.persisted), clone(h.persisted.steps[0])))
-      .rejects.toThrow('transport failed after effect');
+    const execute = () => h.planSteps.executePlanStep(h.context, clone(h.persisted), clone(h.persisted.steps[0]));
+    await expect(execute()).resolves.toMatchObject({ executionStatus:'reconciliation_required', isDone:false });
+    expect(h.persisted.status).toBe('paused');
+    expect(h.persisted.steps[0]).toMatchObject({ status:'in_progress', completed_at:null, result:{assistant_execution:{state:'running'}} });
+    expect(h.persisted.steps[1].status).toBe('pending');
+    h.persisted.status = 'in_progress'; // An explicit restart must not erase the consumed checkpoint.
+    await expect(execute()).rejects.toThrow('uncertain effects');
     expect(h.effects()).toBe(1);
     expect(h.planSteps.executePlanStep.maxRetries).toBe(0);
-    expect(h.persisted.steps[0].status).toBe('failed');
-    expect(h.updateInstancePlanCore.mock.calls.some(([request]) => request.steps.some((step: any) => step.status === 'completed'))).toBe(false);
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
+    expect(h.updateInstancePlanCore.mock.calls.some(([request]) => request.steps?.some((step: any) => step.status === 'completed'))).toBe(false);
   });
 
   it('does not consume a recovery interruption envelope as a completed or resumable plan turn', async () => {
@@ -321,13 +314,14 @@ describe('interactive plan exhaustion and safe resumption', () => {
       recoveryUnavailable: true, recoveryCode: 'conflict', isDone: false, text: '',
     });
     await expect(h.planSteps.executePlanStep(h.context, clone(h.persisted), clone(h.persisted.steps[0])))
-      .rejects.toThrow('interrupted effects require reconciliation');
+      .resolves.toMatchObject({ executionStatus:'reconciliation_required', isDone:false });
     expect(h.effects()).toBe(1);
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
     expect(h.planSteps.executePlanStep.maxRetries).toBe(0);
-    expect(h.persisted.steps[0].status).toBe('failed');
-    expect(h.persisted.steps[0].result.assistant_execution.state).toBe('running');
-    expect(h.updateInstancePlanCore.mock.calls.some(([request]) => request.steps.some((step: any) => step.status === 'completed'))).toBe(false);
+    expect(h.persisted.status).toBe('paused');
+    expect(h.persisted.steps[0]).toMatchObject({ status:'in_progress', completed_at:null, result:{assistant_execution:{state:'running'}} });
+    expect(h.persisted.steps[1].status).toBe('pending');
+    expect(h.updateInstancePlanCore.mock.calls.some(([request]) => request.steps?.some((step: any) => step.status === 'completed'))).toBe(false);
   });
 
   it('refuses stale checkpoint replay if exhaustion persistence fails after effects', async () => {
@@ -352,6 +346,15 @@ describe('interactive plan exhaustion and safe resumption', () => {
     h.persisted.steps[0].result.assistant_execution = { version: 1, state: 'exhausted', messages: [] };
     await expect(h.planSteps.executePlanStep(h.context, clone(h.persisted), clone(h.persisted.steps[0])))
       .rejects.toThrow('refusing to replay');
+    expect(h.processAssistantTurn).not.toHaveBeenCalled();
+    expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an unrecognized checkpoint state as a pristine step', async () => {
+    const h = harness();
+    h.persisted.steps[0].status = 'in_progress';
+    h.persisted.steps[0].result.assistant_execution = { version:1, state:'unknown', messages:[{role:'user',content:'Earlier work'}] };
+    await expect(h.planSteps.executePlanStep(h.context, h.persisted, h.persisted.steps[0])).rejects.toThrow();
     expect(h.processAssistantTurn).not.toHaveBeenCalled();
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
   });

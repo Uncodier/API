@@ -1,34 +1,88 @@
-/** Manual starts have a broader catalog than the scheduled Records host. Only
- * a positively witnessed report-only turn, not a caught exception, is retryable.
- * The executor may prepend its current system prompt or append final prose. */
-export function manualReportOnly(step: any, before: any[], result: any, summary: string): boolean {
-  const cp = step.result?.assistant_execution;
-  if (cp) {
-    if (step.status !== 'in_progress' || cp.state !== 'exhausted' || cp.version !== 1 ||
-        cp.resultContractVersion !== 2 || !(cp.manualReportOnly === true || typeof cp.orphan_plan_claim_id === 'string') ||
-        cp.awaitingInput || cp.manualResumeOnly || cp.inFlight || cp.billingUnconfirmed ||
-        ['inFlightSince','lease_token','uncertainToolEffect'].some(key => Object.hasOwn(cp,key))) return false;
-  } else if (step.status !== 'pending' || step.started_at != null || step.completed_at != null || step.actual_output != null ||
-      step.result != null || step.error_message != null || (step.retry_count ?? 0) !== 0 || (step.artifacts != null &&
-        (!Array.isArray(step.artifacts) || step.artifacts.length))) return false;
-  if (!Array.isArray(result.messages) || !Array.isArray(result.steps)) return false;
+import { normalizeToolOperationResult } from '@/lib/services/tool-operation-result';
+import { checkpointHasUnknownToolEffect } from '@/lib/services/robot-instance/assistant-recovery-tool-effect';
+
+function parse(value: any) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return undefined; }
+}
+
+// instance_history returns a page, not a success envelope. Match the native
+// action (and log/offset for a read); never infer a read from an action name alone.
+function historyPage(args: any, page: any): boolean {
+  const request = args?.request ?? args;
+  if (!request || page?.action !== request.action || typeof page?.has_more !== 'boolean') return false;
+  if (request.action === 'list') return Array.isArray(page.logs) && (page.has_more
+    ? typeof page.next_cursor?.id === 'string' && typeof page.next_cursor.created_at === 'string'
+    : page.next_cursor === null);
+  return request.action === 'read' && typeof request.log_id === 'string' && page.id === request.log_id &&
+    page.offset === (request.offset ?? 0) && typeof page.content === 'string' && Number.isSafeInteger(page.total_chars) &&
+    page.next_offset === (page.has_more ? page.offset + page.content.length : null);
+}
+
+function deniedBeforeEffect(value: any): boolean {
+  return value?.executed === false || value?.error?.effectStarted === false;
+}
+
+function settledOperation(routed: boolean, target: string, args: any, output: any, isError: boolean): boolean {
+  if (routed) {
+    if (typeof target !== 'string' || !target || (output?.name !== undefined && output.name !== target)) return false;
+    // A router may itself reject before dispatch. That is evidence of no
+    // effect, never a substitute for a missing native success receipt.
+    if (output?.success === false && !Object.hasOwn(output, 'result')) return deniedBeforeEffect(output);
+    if (output?.name !== target || output.result == null) return false;
+  }
+  const native = routed ? parse(output.result) : output;
+  const outcome = normalizeToolOperationResult(native);
+  if (outcome.outcome === 'failed') return deniedBeforeEffect(parse(outcome.payload));
+  if (isError !== false || (routed && output.success !== true)) return false;
+  if (target === 'instance_history' && outcome.outcome === 'unknown') return historyPage(args, native);
+  if (target === 'record' && (args?.action === 'create' || args?.action === 'update')) {
+    const id = native?.data?.id;
+    return outcome.outcome === 'passed' && native.success === true && typeof id === 'string' && !!id &&
+      (args.action === 'create' || id === args.record_id);
+  }
+  return outcome.outcome === 'passed';
+}
+
+/** Check evidence, not whether the task is worth retrying. Manual plans have a
+ * broader tool catalog: don't replace the consumed checkpoint with a resumable
+ * one if the transcript lost an operation or its acknowledgement. */
+export function hasSettledReport(before: any[], result: any, report: { status: string; summary: string }): boolean {
+  if (!Array.isArray(result.messages) || !Array.isArray(result.steps) || checkpointHasUnknownToolEffect(result.messages)) return false;
   const history = before.filter(m => m?.role !== 'system');
   const after = result.messages[0]?.role === 'system' ? result.messages.slice(1) : result.messages;
-  if (after.length < history.length || !history.every((m,i) => JSON.stringify(m) === JSON.stringify(after[i]))) return false;
-  const [assistant, reply, ...tail] = after.slice(history.length);
-  if (assistant?.role !== 'assistant' || assistant.tool_calls?.length !== 1 || reply?.role !== 'tool' || reply.name !== 'plan_result' ||
-      tail.some((m: any) => m?.role !== 'assistant' || m.tool_calls?.length || m.function_call)) return false;
-  const [call] = assistant.tool_calls;
-  if (!call?.id || call.type !== 'function' || call.function?.name !== 'plan_result' || call.id !== reply.tool_call_id ||
-      history.some(m => m?.tool_call_id === call.id || m?.tool_calls?.some((c: any) => c.id === call.id))) return false;
-  const calls = result.steps.flatMap((s: any) => s?.toolCalls ?? []);
+  if (!history.every((m,i) => JSON.stringify(m) === JSON.stringify(after[i]))) return false;
+  const fresh = after.slice(history.length);
+  const calls = fresh.flatMap((m: any) => m?.role === 'assistant' ? m.tool_calls ?? [] : []);
+  const messages = fresh.filter((m: any) => m?.role === 'tool');
+  const dispatched = result.steps.flatMap((s: any) => s?.toolCalls ?? []);
   const replies = result.steps.flatMap((s: any) => s?.toolResults ?? []);
-  if (calls.length !== 1 || replies.length !== 1 || calls[0]?.toolName !== 'plan_result' || calls[0].toolCallId !== call.id ||
-      replies[0]?.toolName !== 'plan_result' || replies[0].toolCallId !== call.id || replies[0].isError !== false) return false;
-  const accepted = (r: any) => r?.success === true && r.accepted === true && r.status === 'failed';
-  try {
-    const args = JSON.parse(call.function.arguments);
-    return args?.status === 'failed' && typeof args.summary === 'string' && args.summary.trim() === summary &&
-      accepted(JSON.parse(reply.content)) && accepted(replies[0].result);
-  } catch { return false; }
+  if (!calls.length || [messages, dispatched, replies].some(list => list.length !== calls.length)) return false;
+  const used = new Set(history.flatMap(m => [m?.tool_call_id, ...(m?.tool_calls ?? []).map((c: any) => c.id)]));
+  let matched = 0;
+  for (const [i, call] of calls.entries()) {
+    const id = call?.id, name = call?.function?.name;
+    const message = messages[i], sent = dispatched[i], reply = replies[i];
+    if (!id || used.has(id) || call.type !== 'function' || !name || message?.tool_call_id !== id || message.name !== name ||
+        sent?.toolCallId !== id || sent.toolName !== name || reply?.toolCallId !== id || reply.toolName !== name) return false;
+    used.add(id);
+    const payload = reply.cleanedResult ?? reply.result;
+    if (message.content !== (typeof payload === 'string' ? payload : JSON.stringify(payload))) return false;
+    const args = parse(call.function.arguments);
+    if (!args || JSON.stringify(sent.args) !== JSON.stringify(args)) return false;
+    const routed = name === 'tools' && args?.action === 'call';
+    const target = routed ? args.name : name;
+    const intent = routed ? parse(args.args) : args;
+    // Check the native receipt, not just the executor's projection for display.
+    const output = parse(reply.result);
+    if (target === 'plan_result') {
+      const ack = routed ? output?.result : output;
+      if (reply.isError !== false || JSON.stringify(output) !== JSON.stringify(parse(payload)) ||
+          (routed && (output?.success !== true || output.name !== 'plan_result')) ||
+          intent?.status !== report.status || typeof intent.summary !== 'string' || intent.summary.trim() !== report.summary ||
+          ack?.success !== true || ack.accepted !== true || ack.reported_status !== report.status) return false;
+      matched++;
+    } else if (!settledOperation(routed, target, intent, output, reply.isError)) return false;
+  }
+  return matched === 1;
 }

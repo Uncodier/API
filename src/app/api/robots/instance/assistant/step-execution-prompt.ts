@@ -20,6 +20,8 @@ export interface StepExecutionPromptParams {
     role?: string;
     instructions?: string;
     expected_output?: string;
+    success_criteria?: string[];
+    validation_rules?: unknown[];
   };
   instanceId: string;
   siteId: string;
@@ -73,6 +75,7 @@ Title: ${step.title}
 Role: ${step.role || 'general'}
 Instructions: ${step.instructions || 'Use the available request and plan context to establish the objective.'}
 Expected Output: ${step.expected_output || 'A factual result that addresses the step, with evidence and limitations as appropriate.'}
+${step.success_criteria?.length ? `Success criteria: ${JSON.stringify(step.success_criteria)}\n` : ''}${step.validation_rules?.length ? `Validation rules: ${JSON.stringify(step.validation_rules)}\n` : ''}
 
 SCOPE AND APPROACH:
 - Work within this step's objective, expected output and user restrictions. A broad step can include planning, execution and verification without creating a separate plan or a fixed sequence of microsteps. Do not start unrelated work or rewrite other steps' history.

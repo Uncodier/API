@@ -27,7 +27,9 @@ An unavailable **initial private-history lookup** on interactive Ask is handled 
 
 ## Persistence, stale workers and deployment
 
-The tool-free preflight explanation is available only on the workflow's first freshly admitted turn, with a single user message. Once work has started, a private-history failure pauses the action before replacing its checkpoint. A resumed or settled turn cannot regain the initial fallback even if its transcript contains only user text. Tool receipts stay in the checkpoint; the failure does not invoke the model, replay any tool, or complete the operation.
+The tool-free preflight explanation normally requires the first freshly admitted turn with a single user message. One later case is safe: the only call in a live direct Ask was `tools.call(instance_history)` and its matching router receipt confirms `INVALID_TOOL_ARGUMENTS`, `fix_arguments`, `executed: false` and `effectStarted: false`. If private follow-up verification is unavailable, the assistant can answer from the submitted question and the fixed fact that the lookup did not execute. The call, receipt and any prior prose are excluded from that inference; the original checkpoint is retained and the reply appended. This does not grant access to history. If verification succeeds, the normal conversation can describe the schema and issue a corrected call within its existing turn budget.
+
+Earlier operations, ambiguous or unmatched receipts, and resumed or settled turns do not qualify for this exception. A private-history failure then pauses the action before replacing its checkpoint, without replaying the tool or completing the operation.
 
 The model and a tool are never replayed to retry a checkpoint write. Ambiguous writes are read back against the original scoped revision; the identical write may be resent once. A confirmed rejected checkpoint pauses the owned user action and retains its previous evidence. The [stale-worker watchdog](./ASSISTANT_HEURISTIC_RECOVERY.md) is separate: it must not claim a sleeping live worker or acquire private interactive authority.
 

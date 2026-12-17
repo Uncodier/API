@@ -78,7 +78,11 @@ export const instanceHistoryModelArgsSchema = z.object({
   thought_process: thoughtProcess.unwrap().describe('Brief reason for the call; use an empty string if unnecessary. Never persisted or used as authorization.'),
 }).strict();
 
-export type InstanceHistoryArgs = z.input<typeof argsSchema> | z.input<typeof instanceHistoryModelArgsSchema>;
+// Strict providers require every published property. Native router callers can
+// omit unused purpose metadata; this does not default any field of the request.
+export const instanceHistoryWireArgsSchema = instanceHistoryModelArgsSchema.partial({ thought_process: true });
+
+export type InstanceHistoryArgs = z.input<typeof argsSchema> | z.input<typeof instanceHistoryWireArgsSchema>;
 export type InstanceHistoryCursor = z.infer<typeof cursorSchema>;
 
 export interface InstanceHistoryLogContent {
@@ -302,7 +306,7 @@ export function createInstanceHistoryReader(siteId: string, instanceId: string, 
     if (isRecord(rawArgs) && Object.prototype.hasOwnProperty.call(rawArgs, 'request')) {
       // Validate the entire envelope before normalizing documented null defaults.
       // Mixed flat/enveloped calls, extra fields and scope overrides fail closed.
-      const model = instanceHistoryModelArgsSchema.safeParse(rawArgs);
+      const model = instanceHistoryWireArgsSchema.safeParse(rawArgs);
       if (!model.success) throw invalidArguments(model.error, rawArgs);
       const request = model.data.request;
       args = request.action === 'list' ? {

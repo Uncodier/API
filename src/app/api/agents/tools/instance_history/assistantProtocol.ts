@@ -4,6 +4,7 @@ import {
   createInstanceHistoryReader,
   instanceHistoryLegacyArgsSchema,
   instanceHistoryModelArgsSchema,
+  instanceHistoryWireArgsSchema,
 } from '@/lib/services/robot-instance/instance-history-reader';
 
 export function instanceHistoryTool(siteId: string, instanceId: string, userId: string | null = null) {
@@ -15,7 +16,8 @@ export function instanceHistoryTool(siteId: string, instanceId: string, userId: 
     // object for provider/router conversion; required nullable defaults survive
     // strict conversion without forcing fields from the other action.
     parameters,
-    [NATIVE_ARGUMENT_SCHEMA]: { anyOf:[parameters, zodToJsonSchema(instanceHistoryLegacyArgsSchema, {$refStrategy:'none'})] },
+    [NATIVE_ARGUMENT_SCHEMA]: { anyOf: [instanceHistoryWireArgsSchema, instanceHistoryLegacyArgsSchema]
+      .map(schema => zodToJsonSchema(schema, { $refStrategy: 'none' })) },
     execute: createInstanceHistoryReader(siteId, instanceId, userId),
   };
 }

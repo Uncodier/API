@@ -365,7 +365,7 @@ describe('assistant private execution context wiring', () => {
     expect(processTurn).toHaveBeenCalledWith(context, messages);
   });
 
-  it.each(['completed', 'failed', 'needs_input'] as const)('fences every later tool in the same batch after %s is captured', async status => {
+  it.each(['completed', 'failed', 'paused', 'needs_input'] as const)('fences every later tool in the same batch after %s is captured', async status => {
     const h = turn();
     h.context.instanceNodeId = undefined;
     const capture = createAssistantStepResult();

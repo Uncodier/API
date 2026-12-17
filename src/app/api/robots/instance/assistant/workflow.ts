@@ -410,6 +410,12 @@ export async function runAssistantWorkflow(
               message: 'Conversation completed; the requirement runner retains plan ownership',
               assistant_response: finalResult.text, output: finalResult.output, usage: finalResult.usage };
           }
+          if (stepResult.executionStatus === 'reconciliation_required') {
+            if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
+            await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+            return { instance_id: instanceId, success: false, execution_status: 'paused', code: 'PLAN_RECONCILIATION_REQUIRED',
+              plan_id: activePlan.id, plan_step_id: step.id, resumable: false };
+          }
           if (stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'failed' || stepResult.executionStatus === 'progress_report') {
             // Deliver the conversation reply, not a successful plan completion.
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;

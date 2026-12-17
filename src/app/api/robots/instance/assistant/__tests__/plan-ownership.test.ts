@@ -125,7 +125,7 @@ describe('post-conversation plan ownership', () => {
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: f.from } },
       './plan-ownership': f.ownership,
-      '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore: writes },
+      './plan-step-checkpoint': { planStepWriter: () => writes },
       './assistant-turn': { processAssistantTurn: effects },
       './step-execution-prompt': { assignedPlanSkill, buildStepExecutionPrompt, stepMessages },
       './step-result': { createAssistantStepResult },

@@ -162,6 +162,22 @@ describe('instance_history tool contract', () => {
     expect(readQuery.eq.mock.calls).toEqual([['site_id', SITE], ['instance_id', INSTANCE], ['id', LOG]]);
   });
 
+  it('reads through the router without unused purpose metadata, but still checks supplied metadata and request fields', async () => {
+    const router = routeTools([instanceHistoryTool(SITE, INSTANCE)]).find(tool => tool.name === 'tools')!;
+    const request = { action: 'read', log_id: LOG, offset: 0, limit: 12_000 };
+    const call = (args: object) => router.execute({ action: 'call', name: 'instance_history', args: JSON.stringify(args) });
+    for (const args of [{ request, thought_process: null }, { request, thought_process: 'x'.repeat(2001) },
+      { request: { ...request, query: 'wrong action' } }, { request, offset: 0 }]) {
+      expect(await call(args)).toMatchObject({ code: 'INVALID_TOOL_ARGUMENTS', executed: false, effectStarted: false });
+    }
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
+    const read = chain({ id: LOG, created_at: STAMP, log_type: 'agent_action', message: 'module information' });
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(read);
+    expect(await call({ request })).toMatchObject({ success: true, result: { action: 'read', id: LOG } });
+    expect(read.eq.mock.calls).toEqual([['site_id', SITE], ['instance_id', INSTANCE], ['id', LOG]]);
+    expect(supabaseAdmin.from).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects mixed legacy arguments and offers authorized schema discovery separately', async () => {
     const router = routeTools([instanceHistoryTool(SITE, INSTANCE)]).find(tool => tool.name === 'tools')!;
     const failed = await router.execute({ action: 'call', name: 'instance_history', args: {

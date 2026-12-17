@@ -38,6 +38,24 @@ function selectExecutionIntent(initialMessage: string, messages: any[]): string 
   }
 }
 
+// Only a single, correlated, pre-dispatch rejection qualifies. A success,
+// missing receipt, earlier operation, or mixed batch keeps the normal pause.
+function onlyRejectedHistoryCall(messages: any[]): boolean {
+  const start = messages[0]?.role === 'system' ? 1 : 0;
+  if (messages.length !== start + 3 || messages[start]?.role !== 'user') return false;
+  const request = messages[start + 1], reply = messages[start + 2];
+  if (request?.role !== 'assistant' || !Array.isArray(request.tool_calls) || request.tool_calls.length !== 1 ||
+      reply?.role !== 'tool' || reply.name !== 'tools' || typeof reply.content !== 'string' || reply.content.length > 4096) return false;
+  const call = request.tool_calls[0];
+  if (!call?.id || call.id !== reply.tool_call_id || call.function?.name !== 'tools') return false;
+  try {
+    const args = JSON.parse(call.function.arguments), receipt = JSON.parse(reply.content);
+    return args?.action === 'call' && args.name === 'instance_history' && receipt?.name === args.name &&
+      receipt.code === 'INVALID_TOOL_ARGUMENTS' && receipt.success === false && receipt.executed === false &&
+      receipt.effectStarted === false && receipt.recovery?.action === 'fix_arguments';
+  } catch { return false; }
+}
+
 export async function processAssistantTurn(
   context: AssistantContext,
   messages: any[],
@@ -129,14 +147,14 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (ownerScope && prior && 'unavailable' in prior) {
     // The lookup may have taken two attempts. Recheck cancellation before billing.
     await assertAssistantRecoveryActive(ownerScope);
-    // Only a pristine turn has no receipts to lose. The workflow handles this
-    // pause before replacing its checkpoint, without replaying a prior tool.
-    if (!context.initialPrivatePreflight || context.settledRecovery || messages.length !== 1 || messages[0]?.role !== 'user') {
+    const pristine = context.initialPrivatePreflight && messages.length === 1 && messages[0]?.role === 'user';
+    const rejectedHistory = context.interactiveRecovery && context.executionMode === 'direct' && onlyRejectedHistoryCall(messages);
+    if (context.settledRecovery || (!pristine && !rejectedHistory)) {
       return { recoveryUnavailable: true, recoveryCode: 'private_context_unavailable', isDone: false, text: '' };
     }
     const { instance_id, site_id, user_id, ai_model, ai_provider, provider } = context.executionOptions;
     const failure = context.previousRecordFailure;
-    const evidence = failure?.forAction === ownerScope.userMessageLogId
+    const evidence = rejectedHistory ? 'The current history lookup was not executed: its arguments failed validation. No source was read by that call.' : failure?.forAction === ownerScope.userMessageLogId
       ? `The previous Records bulk create had ${failure.rejected} items. Every insert was rejected by category validation.` +
         (failure.categoryOnlyOnBatch ? ' The category was supplied on the batch only; the writer requires it on each item.' : '') : '';
     const user = { role: 'user', content: context.initialMessage };
@@ -148,8 +166,11 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         system_prompt: `Answer the current question in the user's language. You could not verify private follow-up context. Use only the user's message and any confirmed operational facts below. Answer what you can; if the request needs missing information, say exactly what you cannot verify and ask for the minimum non-sensitive detail needed. Do not infer a permission denial, claim to have inspected sources, or promise or repeat an action.\n${evidence}`,
       });
       const text = report.isDone ? report.text?.trim() : '';
+      // Keep the existing tool-call ID and receipt in the checkpoint, never in
+      // the detached inference. Do not replace a failed lookup with a fresh one.
+      const checkpoint = rejectedHistory ? messages : [user];
       return { text: text || '', isDone: Boolean(text), resumable: false, usage: report.usage,
-        messages: text ? [user, { role: 'assistant', content: text }] : [user], steps: [{ finishReason: text ? 'stop' : 'length' }],
+        messages: text ? [...checkpoint, { role: 'assistant', content: text }] : checkpoint, steps: [{ finishReason: text ? 'stop' : 'length' }],
         executionStatus: text ? 'conversation_completed' : 'exhausted' };
     } catch (error) {
       // A failed explanation is not a permit to retry the original tools or use

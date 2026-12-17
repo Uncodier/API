@@ -33,7 +33,7 @@ export function argumentFailure(issue: ToolArgumentIssue) {
   const messages: Record<Rule, string> = {
     json_object: 'Supply one valid JSON object, not an array, primitive, or malformed JSON string.',
     required: `Supply the required field ${path}.`, type: `Use ${expected ?? 'the described JSON type'} for ${path}.`,
-    extra: `Remove fields not declared for ${path}.`, choice: `Use one compatible argument form described for ${path}; do not mix alternatives.`,
+    extra: `Remove fields not declared for ${path}.`, choice: `Check the required fields, types and allowed fields for one supported form of ${path}.`,
     enum: `Choose a value declared in the enum for ${path}.`, const: `Use the fixed value described for ${path}.`,
     minimum: `Use a number at least ${bound} for ${path}.`, maximum: `Use a number no greater than ${bound} for ${path}.`,
     minLength: `Use at least ${bound} characters for ${path}.`, maxLength: `Use at most ${bound} characters for ${path}.`,

@@ -25,8 +25,10 @@ These reads are not a new atomic cross-service ownership protocol.
 
 The model-facing `instance_history` contract uses a nested `request` with mutually
 exclusive list/read shapes, generated from the reader's validators. Optional
-model fields use explicit null defaults within the selected action. Valid legacy
-flat calls remain supported. Wrong-action fields get actionable, bounded errors;
+model fields use explicit null defaults within the selected action. The strict
+provider schema includes `thought_process`, but the reader and native router
+also accept its omission: this metadata does not select a record or authorize
+access. Valid legacy flat calls remain supported. Wrong-action fields get bounded errors;
 arbitrary property names/values are not echoed. Scope overrides remain forbidden.
 
 ## Research: implemented boundaries and remaining limitations

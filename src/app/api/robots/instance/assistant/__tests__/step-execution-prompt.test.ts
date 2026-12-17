@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages, type StepExecutionPromptParams } from '../step-execution-prompt';
 import { MOTION_DESIGN_INSTRUCTION } from '../motion-design-instruction';
+import { checkpointWriter } from './helpers/plan-exhaustion-runtime';
 
 const base: StepExecutionPromptParams = {
   plan: { id: 'plan-local', title: 'Research options' },
@@ -24,6 +25,14 @@ describe('buildStepExecutionPrompt (pure, offline)', () => {
     expect(prompt).not.toContain('WORKSPACE CONTEXT');
     expect(prompt).not.toContain('Cycle baseline:');
     expect(prompt).not.toContain('sandbox_push_checkpoint');
+  });
+
+  it('gives the deciding agent the actual criteria and fallback, not just the step title', () => {
+    const prompt = buildStepExecutionPrompt({ ...base, step: { ...base.step,
+      success_criteria: ['Pass the recoverable rows to the next step.'],
+      validation_rules: ['Identify gaps; do not infer recovery from a count.'] } });
+    expect(prompt).toContain('Pass the recoverable rows to the next step.');
+    expect(prompt).toContain('Identify gaps; do not infer recovery from a count.');
   });
 
   it('uses clarification and proportional planning instead of cancellation or compulsory discovery', () => {
@@ -120,9 +129,10 @@ describe('executePlanStep prompt wiring (all I/O mocked, no environment)', () =>
         instance_id: base.instanceId, site_id: base.siteId, user_id: base.userId! },
     };
     const step = { ...base.step, status: 'pending', ...stepOptions };
-    const plan = { ...base.plan, status: 'in_progress', steps: [step] };
+    const plan = { ...base.plan, status: 'in_progress', steps: [step], updated_at: 'revision-0' };
     const processAssistantTurn = jest.fn<AsyncMock>().mockResolvedValue({ text: 'Comparison delivered', isDone: true, messages: [], usage: {}, steps: [] });
-    const updateInstancePlanCore = jest.fn<AsyncMock>().mockResolvedValue({ success: true });
+    let revision = 0;
+    const updateInstancePlanCore = jest.fn<AsyncMock>().mockImplementation(async () => ({ success: true, data: { updated_at: `revision-${++revision}` } }));
     const getSkillBySlugForSite = jest.fn<AsyncMock>().mockResolvedValue({ name: 'Assigned playbook', content: 'Compare price and delivery.' });
     const query: any = { maybeSingle: async () => ({ data: plan, error: null }) };
     for (const name of ['select', 'eq']) query[name] = () => query;
@@ -132,7 +142,7 @@ describe('executePlanStep prompt wiring (all I/O mocked, no environment)', () =>
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
         '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
-        '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
+        './plan-step-checkpoint': checkpointWriter(updateInstancePlanCore),
         './assistant-turn': { processAssistantTurn },
         '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },
         '@/lib/services/skills-service': { SkillsService: { getSkillBySlugForSite } },

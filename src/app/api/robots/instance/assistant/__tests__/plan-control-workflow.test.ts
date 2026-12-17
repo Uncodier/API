@@ -16,14 +16,14 @@ function fixture() {
     expect(ctx.planControlSession).toBeUndefined();
     expect(ctx.catalogUserSession).toBeUndefined();
     expect(ctx.callerSource).toBe('background');
-    await ctx.customTools.find((t: any) => t.name === 'plan_result').execute({ status: 'completed', summary: 'Step delivered' });
-    return h.result(messages, true, 'Step delivered');
+    return h.reportTurn(ctx, messages, { status: 'completed', summary: 'Step delivered' });
   });
   return { h, id };
 }
 
 it('hands off within the same Ask run, with a fresh receipt, skips completed steps and uses the normal plan lock', async () => {
   const { h, id } = fixture();
+  const startingRevision = h.persisted.updated_at;
   h.persisted.steps[0].status = 'completed';
   h.persisted.steps[0].result.assistant_execution = { version: 1, state: 'exhausted', awaitingInput: true,
     messages: [{ role: 'assistant', content: 'Which region?' }] };
@@ -36,7 +36,7 @@ it('hands off within the same Ask run, with a fresh receipt, skips completed ste
   expect(h.updateInstancePlanCore.mock.calls[0][0].steps[0].result.assistant_execution).toMatchObject({
     state:'running', plan_control_action_id:options.userMessageLogId,
   });
-  expect(h.updateInstancePlanCore.mock.calls[0][1]).toEqual({ trustedRunner:true, expectedUpdatedAt:h.persisted.updated_at });
+  expect(h.updateInstancePlanCore.mock.calls[0][1]).toEqual({ trustedRunner:true, expectedUpdatedAt:startingRevision });
   expect(h.persisted.steps.map((s: any) => s.status)).toEqual(['completed', 'completed']);
   expect(h.persisted.steps[0]).toEqual(completedStep);
   expect(h.redis.set).toHaveBeenCalledTimes(1);

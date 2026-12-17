@@ -154,7 +154,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
     '',
     TOOL_SCHEMA_GUIDANCE,
     'Unknown tool: use action="search" with an intent query or action="list" to browse permitted names by category. Discovery does not execute a tool.',
-    'A call preflight error identifies an argument to correct. If the outcome is uncertain, verify it before any new call.',
+    'On fix_arguments with executed=false and effectStarted=false, correct the call in the same scope and continue. automatic_retry=false means do not replay unchanged, not that access was denied. If the outcome is uncertain, verify it before any new call.',
     '',
     'Core planning/sandbox/requirement tools (instance_plan, requirement_status, requirements, sandbox_*, skill_lookup) are NOT routed here — they are always directly available.',
   ].join('\n');

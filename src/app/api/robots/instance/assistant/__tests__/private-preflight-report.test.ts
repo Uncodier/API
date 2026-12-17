@@ -81,3 +81,49 @@ it('does not convert ownership errors into permission to report', async () => {
   await expect(f.run(f.context, [])).rejects.toBe(cancelled);
   expect(f.executor).not.toHaveBeenCalled();
 });
+
+function rejectedHistory() {
+  const f = incident();
+  delete f.context.initialPrivatePreflight;
+  f.context.initialMessage = '¿Cuántas licencias necesito para los módulos por separado?';
+  const args = { action: 'call', name: 'instance_history', args: JSON.stringify({ request: { action: 'read', log_id: randomUUID() } }) };
+  const call = { id: randomUUID(), function: { name: 'tools', arguments: JSON.stringify(args) } };
+  const receipt = { success: false, name: 'instance_history', executed: false, effectStarted: false,
+    automatic_retry: false, code: 'INVALID_TOOL_ARGUMENTS', recovery: { action: 'fix_arguments', message: f.secret } };
+  const messages = [{ role: 'system', content: f.secret }, { role: 'user', content: f.context.initialMessage },
+    { role: 'assistant', content: f.secret, tool_calls: [call] }, { role: 'tool', name: 'tools', tool_call_id: call.id, content: JSON.stringify(receipt) }];
+  return { f, args, call, receipt, messages };
+}
+
+it('answers the question after a rejected history lookup and failed private preflight without reusing the transcript or losing the receipt', async () => {
+  const { f, messages } = rejectedHistory();
+  const before = structuredClone(messages), text = 'No pude verificar el total. ¿Qué módulos y cuántos usuarios necesitas?';
+  f.executor.mockImplementationOnce(async (input, instance, options) => {
+    expect(input).toEqual([{ role: 'user', content: f.context.initialMessage }]);
+    expect(instance).toEqual({});
+    expect(options).toMatchObject({ custom_tools: [], use_sdk_tools: false, checkpointMediaOnly: true });
+    expect(JSON.stringify([input, options])).not.toContain(f.secret);
+    expect(options.system_prompt).toMatch(/history lookup.*not executed/i);
+    return { isDone: true, text };
+  });
+  const out = await f.run(f.context, messages);
+  expect(out).toMatchObject({ executionStatus: 'conversation_completed', text, resumable: false });
+  expect(out.messages).toEqual([...before, { role: 'assistant', content: text }]);
+  expect(f.executor).toHaveBeenCalledTimes(1);
+  expect(f.getTools).not.toHaveBeenCalled();
+  expect(f.ownerAnswers.publishOwnerConnectorAnswer).not.toHaveBeenCalled();
+});
+
+it.each(['mismatched ID', 'different target', 'uncertain effect', 'earlier receipt', 'parallel calls', 'settled recovery'])(
+  'does not treat %s as a single pre-dispatch history rejection', async mode => {
+    const { f, args, call, receipt, messages } = rejectedHistory();
+    if (mode === 'mismatched ID') messages[3].tool_call_id = randomUUID();
+    if (mode === 'different target') call.function.arguments = JSON.stringify({ ...args, name: 'record' });
+    if (mode === 'uncertain effect') messages[3].content = JSON.stringify({ ...receipt, effectStarted: true });
+    if (mode === 'earlier receipt') messages.splice(2, 0, messages[3]);
+    if (mode === 'parallel calls') messages[2].tool_calls!.push({ ...call, id: randomUUID() });
+    if (mode === 'settled recovery') f.context.settledRecovery = 'context';
+    expect(await f.run(f.context, messages)).toMatchObject({ recoveryUnavailable: true, recoveryCode: 'private_context_unavailable' });
+    expect(f.executor).not.toHaveBeenCalled();
+    expect(f.getTools).not.toHaveBeenCalled();
+  });

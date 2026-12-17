@@ -37,7 +37,7 @@ describe('assistant lifecycle SSE', () => {
     expect(text).not.toContain('event: completed');
   });
 
-  it.each(['PLAN_START_NOT_CONFIRMED', 'PLAN_CONTINUATION_UNAVAILABLE', 'PLAN_OWNERSHIP_UNAVAILABLE'])(
+  it.each(['PLAN_START_NOT_CONFIRMED', 'PLAN_CONTINUATION_UNAVAILABLE', 'PLAN_OWNERSHIP_UNAVAILABLE', 'PLAN_RECONCILIATION_REQUIRED'])(
     'reports %s as a scoped paused turn, not a completed plan step', async code => {
       const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
         returnValue: Promise.resolve({ success: false, execution_status: 'paused', code, message: 'private detail' }) }, 'instance', 'log').text();

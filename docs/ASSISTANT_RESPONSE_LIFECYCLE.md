@@ -61,7 +61,9 @@ Private Ask requires the `20261126010000_connector_ask_turn_context.sql`
 migration before deploying the matching API. The authorized context lookup
 retries once on transient connection, gateway or lock failures. It never
 retries a tool call. If verification still fails (including a missing RPC),
-the owned action is paused and SSE reports `ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE`.
+the [limited, tool-free preflight reply](./ASSISTANT_FAILURE_RECOVERY.md#when-the-initial-private-history-check-fails)
+can explain missing information without reading private sources. Outside those
+cases the owned action pauses and SSE reports `ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE`.
 Do not restart it in a background generation without its private context.
 
 The API observes the workflow status and reads its return value on completion.

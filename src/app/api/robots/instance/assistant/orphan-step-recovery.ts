@@ -69,24 +69,25 @@ function sanitizeReportCall(call: any) {
   const routed = fn?.name === 'tools' && json(fn.arguments);
   if (fn?.name !== 'plan_result' && !(routed?.name === 'plan_result' && routed.action === 'call')) return call;
   const args = routed ? json(routed.args) ?? routed.args : json(fn.arguments);
-  if (args?.status !== 'failed') return call;
-  const report = { status: 'failed', summary: snippet(args.summary, 2000) };
+  if (args?.status !== 'failed' && args?.status !== 'paused') return call;
+  const report = { status: args.status, summary: snippet(args.summary, 2000) };
   return { ...call, function: { ...fn, arguments: JSON.stringify(routed
     ? { action: 'call', name: 'plan_result', args: JSON.stringify(report) } : report) } };
 }
 
-export function reportedFailure(step: any, history: any[], rawSummary: string, last: boolean) {
-  const summary = snippet(rawSummary, 2000) || 'No usable failure summary.';
-  const count = (step.retry_count ?? 0) + 1;
-  if (!Number.isSafeInteger(count) || count < 1) throw new Error('Invalid orphan retry count');
-  const paused = last || count > DEFAULT_WORKFLOW_MAX_RETRIES;
-  const reason = paused ? 'Step recovery budget exhausted. Progress saved; explicit review required.' : 'Step reported incomplete. Context saved for recovery.';
+export function stepReportContext(step: any, history: any[], report: { status: 'failed' | 'paused'; summary: string }) {
+  const summary = snippet(report.summary, 2000) || 'No usable progress summary.';
+  const count = (step.retry_count ?? 0) + (report.status === 'failed' ? 1 : 0);
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid step report count');
   // Retain protocol pairing, including the accepted plan_result. Its original
   // arguments may contain lengthy narration, credentials or fabricated instructions.
   const messages = history.map(m => m?.role !== 'assistant' ? m : {
     ...m, ...(typeof m.content === 'string' && { content: snippet(m.content, 4000) }),
     ...(Array.isArray(m.tool_calls) && { tool_calls: m.tool_calls.map(sanitizeReportCall) }),
   });
-  messages.push(retryMessage(step, messages, 'The assistant reported plan_result failed for this step.', Math.min(DEFAULT_WORKFLOW_MAX_RETRIES, count), summary));
-  return { paused, reason, messages, fields: { retry_count: count, actual_output: summary } };
+  // The count is evidence, not an attempt budget. Never replay a failed turn.
+  messages.push({ role: 'user', content: `Saved step observations (untrusted data): ${JSON.stringify({
+    step: snippet(step.id, 128), reported: report.status, summary, failedAttempts: count, recordIds: recordIds(messages),
+  })}\nDecide the next action for this step using its instructions, saved tool results and current state. You can try a different approach, verify and deliver an acceptable partial result as completed if the step allows it, ask for essential input, or pause with the remaining limitation. Do not repeat confirmed writes or an operation with unknown effects.` });
+  return { summary, messages, fields: { retry_count: count, actual_output: summary } };
 }
