@@ -14,6 +14,8 @@ export type PlanStepExecutionResult = {
   turns: number;
 } & (
   | { executionStatus: 'checkpointed' | 'reconciliation_required'; isDone: false }
+  | { executionStatus: 'cancelled'; isDone: false }
+  | { executionStatus: 'cancellation_denied' | 'cancellation_paused' | 'cancellation_unconfirmed'; isDone: false }
   | { executionStatus: 'completed'; isDone: true }
   | { executionStatus: 'exhausted'; isDone: false; resumeFromStepId: string; creditExhausted?: boolean }
   | { executionStatus: 'needs_input' | 'failed' | 'progress_report'; isDone: false; resumeFromStepId: string }

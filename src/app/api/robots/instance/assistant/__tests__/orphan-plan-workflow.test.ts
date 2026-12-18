@@ -13,7 +13,7 @@ function fixture() {
   const token = randomUUID();
   let claimed = false;
   const rpc = jest.fn(async (name: string, params: any): Promise<any> => {
-    if (name === 'read_orphan_plan_completion') return {data:false};
+    if (name === 'read_orphan_plan_completion' || name === 'read_orphan_plan_cancellation') return {data:false};
     if (name === 'pause_orphan_plan') return {data:true};
     expect([name, params]).toEqual(['claim_ready_orphan_plan', {p_plan_id:claim.plan_id}]);
     const data = claimed ? null : claim; claimed = true;
@@ -63,6 +63,20 @@ it('locks before one-shot claim and orders the exact actor-owned steps; ambiguou
   expect(f.execute.mock.calls).toEqual(['a','a','b'].map(id=>[f.context, {id:f.claim.plan_id}, {id}, undefined, f.token, f.claim, false, undefined]));
   expect(f.acquire.mock.invocationCallOrder[0]).toBeLessThan(f.rpc.mock.invocationCallOrder[0]);
   expect(f.release.mock.calls).toEqual(Array(2).fill([f.claim.plan_id,f.token]));
+});
+
+it.each(['cancelled','cancellation_denied','unconfirmed','confirmed after lost ack'] as const)('stops on %s without a follow-up mutation', async kind => {
+  const f = fixture();
+  if (kind === 'cancelled' || kind === 'cancellation_denied') f.execute.mockResolvedValueOnce({executionStatus:kind});
+  else {
+    f.execute.mockResolvedValueOnce({executionStatus:'cancellation_unconfirmed'});
+    const impl = f.rpc.getMockImplementation()!;
+    f.rpc.mockImplementation(async (name,args) => name === 'read_orphan_plan_cancellation'
+      ? {data:kind === 'confirmed after lost ack'} : impl(name,args));
+  }
+  expect(await f.run()).toBe(kind === 'unconfirmed' ? 'reconciliation_required' : kind === 'cancellation_denied' ? kind : 'cancelled');
+  expect(f.deliverTurn).toHaveBeenCalledTimes(1);
+  expect(f.rpc.mock.calls.some(([name]) => name === 'pause_orphan_plan')).toBe(false);
 });
 
 it.each(['unavailable','contended'])('preserves eligibility if the shared lock is %s',async state=> {

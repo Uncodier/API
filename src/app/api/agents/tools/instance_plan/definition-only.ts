@@ -1,5 +1,5 @@
 /** Out-of-band host policy. Model arguments cannot grant executor authority. */
-export type PlanAuthoringPolicy = { definitionOnly?: boolean; actorId?: string; enrolledAction?: string };
+export type PlanAuthoringPolicy = { definitionOnly?: boolean; actorId?: string; enrolledAction?: string; birthAction?: string };
 
 const definitionFields = new Set(['id', 'order', 'title', 'description', 'instructions', 'type', 'expected_output',
   'success_criteria', 'validation_rules', 'role', 'skill', 'requires_sandbox', 'requires_browser',

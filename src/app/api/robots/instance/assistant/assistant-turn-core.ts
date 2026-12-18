@@ -103,6 +103,8 @@ export async function processAssistantTurn(
 
 async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
   const orphanTools = orphanStepHost(context);
+  const cancelTrace = context.executionOptions.plan_id && context.executionOptions.step_id
+    ? (await import('./cancellation-trace')).readCancellationTrace(context) : undefined;
   const requirementHost = readRequirementAssistantHost(context);
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
@@ -374,6 +376,14 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (requirementHost) {
     options.system_prompt += `\n\nCURRENT REQUIREMENT EXECUTION CONTEXT\n${await requirementHost.refreshContext()}`;
   }
+  if (cancelTrace) {
+    if (requirementHost || privateTurn || linked || binding || context.instanceNodeId || context.expectedResultsAmount !== 1) {
+      throw new Error('Unverified standalone execution host');
+    }
+    options.executionBoundary = cancelTrace.wrap(options.executionBoundary);
+    options.use_sdk_tools = false;
+    options.enforceSingleTurn = true;
+  }
   if (requestCanvas) options.system_prompt += `\nFor Makinari Canvas compositions, including finding one by title, reading its existing transcript or editing timeline text, use the native tools router: call canvas with {}. The original user request supplies the task. Do not ask for a transcript before checking Canvas or substitute cloud HTML, generated video or a sandbox. The makinari-canvas skill explains this capability. A handoff is not a save.${context.canvasBound ? ' The current editor selection is available for references to this composition.' : ''}`;
   if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
     options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
@@ -434,7 +444,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     // Only an exact site-admission denial qualifies for the manual credit stop.
     if (orphanTools) {
       const { consumeAdmissionDenial } = await import('@/lib/services/robot-instance/assistant-inference-admission');
-      consumeAdmissionDenial(orphanTools.boundary, error, context);
+      consumeAdmissionDenial(options.executionBoundary ?? orphanTools.boundary, error, context);
       throw error;
     }
     if (isInsufficientCreditsError(error)) return {creditExhausted:true,isDone:false,text:'',messages:privateTurn ? [] : messages};

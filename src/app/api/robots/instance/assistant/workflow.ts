@@ -1,6 +1,6 @@
 'use workflow';
 import { sleep } from 'workflow';
-import { exhaustedPlanOutcome } from './workflow-outcomes';
+import { exhaustedPlanOutcome, planLockOutcome } from './workflow-outcomes';
 import { PLAN_WORK_TURNS } from './plan-turn-budget';
 import { privateAskInstruction } from './private-ask-instruction';
 
@@ -368,15 +368,7 @@ export async function runAssistantWorkflow(
         if (userMessageLogId) await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
         if (controlActionId) return { ...blockedResult, execution_status: 'paused', code: 'PLAN_START_NOT_CONFIRMED',
           message: 'A start was requested, but no plan step was confirmed.' };
-        return {
-          instance_id: instanceId,
-          status: context.instance.status,
-          success: false,
-          message: `Plan execution skipped because the lock is ${lock.state}`,
-          assistant_response: lock.state === 'contended'
-            ? 'Plan execution skipped (already running)'
-            : 'Plan execution temporarily unavailable',
-        };
+        return planLockOutcome(instanceId,context.instance.status,lock.state);
       }
       
       try {
@@ -410,20 +402,21 @@ export async function runAssistantWorkflow(
               message: 'Conversation completed; the requirement runner retains plan ownership',
               assistant_response: finalResult.text, output: finalResult.output, usage: finalResult.usage };
           }
-          if (stepResult.executionStatus === 'reconciliation_required') {
+          if (stepResult.executionStatus === 'reconciliation_required' || stepResult.executionStatus === 'cancellation_unconfirmed' ||
+              stepResult.executionStatus === 'cancellation_paused' || stepResult.executionStatus === 'cancellation_denied') {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
-            return { instance_id: instanceId, success: false, execution_status: 'paused', code: 'PLAN_RECONCILIATION_REQUIRED',
+            return { instance_id: instanceId, success: false, execution_status: 'paused', code: stepResult.executionStatus === 'cancellation_denied' ? 'PLAN_CANCELLATION_DENIED' : 'PLAN_RECONCILIATION_REQUIRED',
               plan_id: activePlan.id, plan_step_id: step.id, resumable: false };
           }
-          if (stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'failed' || stepResult.executionStatus === 'progress_report') {
+          if (stepResult.executionStatus === 'cancelled' || stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'failed' || stepResult.executionStatus === 'progress_report') {
             // Deliver the conversation reply, not a successful plan completion.
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0,
               stepResult.executionStatus === 'needs_input' ? activePlan.id : undefined);
             return { instance_id: instanceId, success: false, execution_status: stepResult.executionStatus,
-              assistant_response: stepResult.text, plan_id: activePlan.id, plan_step_id: stepResult.resumeFromStepId,
-              usage: stepResult.usage, resumable: stepResult.executionStatus !== 'failed' };
+              assistant_response: stepResult.text, plan_id: activePlan.id, plan_step_id: stepResult.executionStatus === 'cancelled' ? step.id : stepResult.resumeFromStepId,
+              usage: stepResult.usage, resumable: stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'progress_report' };
           }
           if (stepResult.executionStatus === 'exhausted' && stepResult.creditExhausted) {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;

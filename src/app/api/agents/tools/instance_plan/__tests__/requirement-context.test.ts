@@ -46,9 +46,12 @@ describe('instance plan requirement context', () => {
 
   it('binds list authorization to the host actor and tenant, not model params', async () => {
     (getInstancePlansCore as jest.Mock).mockResolvedValue({ success: true, data: { plans: [] } });
-    await instancePlanTool('site-1', 'instance-1', 'user-1').execute({
+    const tool = instancePlanTool('site-1', 'instance-1', 'user-1');
+    await expect(tool.execute({
       action: 'list', site_id: 'other-site', instance_id: 'other-instance', user_id: 'privileged-user',
-    });
+    })).rejects.toThrow('current Robot');
+    expect(getInstancePlansCore).not.toHaveBeenCalled();
+    await tool.execute({action:'list'});
     expect(getInstancePlansCore).toHaveBeenCalledWith(
       expect.objectContaining({ site_id: 'site-1', instance_id: 'instance-1' }),
       { userId: 'user-1', internal: false },
@@ -82,7 +85,8 @@ describe('instance plan requirement context', () => {
 
   it('routes direct plan authoring with a fixed server restriction, not an alternative lifecycle update', async () => {
     const site = randomUUID(), instance = randomUUID(), actor = randomUUID(), id = randomUUID();
-    const tool = instancePlanTool(site, instance, actor, undefined, true);
+    const tool = instancePlanTool(site, instance, actor);
+    mockedUpdateInstancePlanCore.mockResolvedValue({ success:true, data:{ steps:[{result:{private:true}}] } } as any);
     expect(tool.parameters.properties.action.enum).not.toContain('execute_step');
     await expect(tool.execute({ action: 'execute_step', plan_id: id } as any)).rejects.toThrow('execution state');
     await expect(tool.execute({ action: 'update', plan_id: id, status: 'in_progress' } as any)).rejects.toThrow('execution state');
@@ -93,7 +97,7 @@ describe('instance plan requirement context', () => {
     await tool.execute({ action: 'create', title: 'Ready', [orphanEnrollmentAction]: id });
     expect(mockedCreateInstancePlanCore).toHaveBeenLastCalledWith({ site_id: site, user_id: actor, instance_id: instance, title: 'Ready' },
       { definitionOnly: true, enrolledAction: id });
-    await tool.execute({ action: 'update', plan_id: id, steps: [{ title: 'Review design' }] } as any);
+    expect(await tool.execute({ action: 'update', plan_id: id, steps: [{ title: 'Review design' }] } as any)).toEqual({success:true,data:{id}});
     expect(mockedUpdateInstancePlanCore).toHaveBeenCalledWith(expect.objectContaining({ site_id: site, instance_id: instance,
       plan_id: id, steps: [{ title: 'Review design' }] }), { definitionOnly: true, actorId: actor });
   });
@@ -155,10 +159,11 @@ describe('instance plan requirement context', () => {
 
     expect(mockedCreateInstancePlanCore).toHaveBeenCalledWith(
       expect.not.objectContaining({ requirement_id: expect.anything() }),
+      {definitionOnly:true},
     );
   });
 
-  it('blocks terminal plan updates only in requirement context', async () => {
+  it('does not grant standalone cancellation through a legacy tool host', async () => {
     const requirementTool = instancePlanTool(
       'site-1',
       'instance-1',
@@ -180,8 +185,8 @@ describe('instance plan requirement context', () => {
       instance_id: 'instance-1',
       plan_id: 'plan-1',
       status: 'cancelled',
-    } as any)).resolves.toEqual({ success: true });
-    expect(mockedUpdateInstancePlanCore).toHaveBeenCalledTimes(1);
+    } as any)).rejects.toThrow('execution state');
+    expect(mockedUpdateInstancePlanCore).not.toHaveBeenCalled();
   });
 
   it('does not let the interactive assistant bypass requirement step gates', async () => {

@@ -29,6 +29,7 @@ export function turn(creditExhausted = false, failure?: Error) {
     publishOwnerConnectorAnswer:jest.fn(async (_scope:unknown,_claims:string[],_text:string) => 'Open your owner answer')};
   const run = loadRuntimeModule<typeof import('../assistant-turn-core')>(
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
+      './cancellation-trace': require('../cancellation-trace'),
       './orphan-step-host': orphanHost, '@/lib/services/robot-instance/assistant-inference-admission': admission,
     'node:crypto': { createHash },
     '@/lib/services/ai/customer-routing': { withCustomerOperation },

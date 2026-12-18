@@ -1,6 +1,7 @@
-import { exhaustedPlanOutcome } from '../../workflow-outcomes';
+import { exhaustedPlanOutcome, planLockOutcome } from '../../workflow-outcomes';
 import { PLAN_WORK_TURNS } from '../../plan-turn-budget';
 import * as manualReport from '../../manual-step-report';
+import * as cancelTrace from '../../cancellation-trace';
 import * as orphanRecovery from '../../orphan-step-recovery';
 import * as orphanScope from '@/app/api/cron/orphan-plans/scope';
 import { saveDeniedOrphanTurn, unconfirmedOrphanBilling } from '../../orphan-credit-stop';
@@ -23,15 +24,16 @@ import { privateAskInstruction } from '../../private-ask-instruction';
 type AsyncMock = (...args: any[]) => Promise<any>;
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
-export function checkpointWriter(updateInstancePlanCore: AsyncMock, gateReadback?: typeof import('../../orphan-gate-readback')) {
+export function checkpointWriter(updateInstancePlanCore: AsyncMock, gateReadback?: typeof import('../../orphan-gate-readback'), cancellation?: typeof import('../../standalone-cancellation')) {
   return loadRuntimeModule<typeof import('../../plan-step-checkpoint')>('src/app/api/robots/instance/assistant/plan-step-checkpoint.ts', {
     '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
     '@/app/api/cron/orphan-plans/scope': orphanScope,
     './orphan-gate-readback': gateReadback,
+    './standalone-cancellation': cancellation,
   });
 }
 
-export function harness() {
+export function harness(cancellation?: typeof import('../../standalone-cancellation')) {
   const context: AssistantContext = {
     instance: { status: 'active' }, systemPrompt: 'Main assistant', customTools: [],
     initialMessage: 'Implement the plan', imageAssets: [], hasLinkedRequirement: false,
@@ -85,9 +87,10 @@ export function harness() {
   });
   const planSteps: typeof import('../../plan-steps') = loadRuntimeModule<typeof import('../../plan-steps')>(
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
+      './cancellation-trace':cancelTrace,
       './manual-step-report': manualReport, './orphan-step-recovery': orphanRecovery, '@/app/api/cron/orphan-plans/scope': orphanScope,
       './orphan-credit-stop': { saveDeniedOrphanTurn, unconfirmedOrphanBilling }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
-      './plan-control-store': { confirmedPlanControlStart }, './plan-step-checkpoint': checkpointWriter(updateInstancePlanCore, gateReadback),
+      './plan-control-store': { confirmedPlanControlStart }, './plan-step-checkpoint': checkpointWriter(updateInstancePlanCore, gateReadback, cancellation),
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
@@ -118,7 +121,7 @@ export function harness() {
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
-      './workflow-outcomes': { exhaustedPlanOutcome },
+      './workflow-outcomes': { exhaustedPlanOutcome, planLockOutcome },
       './plan-turn-budget': { PLAN_WORK_TURNS },
     './private-ask-instruction': { privateAskInstruction },
       './host-screen': { userMessageWithHostScreen },

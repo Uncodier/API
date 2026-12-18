@@ -73,6 +73,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
   const getTools = jest.fn(catalog().getInstanceAssistantTools);
   const run = loadRuntimeModule<typeof import('../assistant-turn-core')>(
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
+      './cancellation-trace': { readCancellationTrace: () => undefined },
       './orphan-step-host': orphanHost,
       'node:crypto': { createHash },
       '@/lib/services/ai/customer-routing': { withCustomerOperation },

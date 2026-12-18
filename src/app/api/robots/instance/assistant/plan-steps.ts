@@ -154,10 +154,10 @@ export async function executePlanStep(
   }
   const executionRouting = await getPlanRouting(plan.id, context.executionOptions.site_id);
   return withAssistantRouting(context.executionOptions.site_id, executionRouting,
-    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, Boolean(lockToken), controlActionId, orphan, check, closingTurn, feedback));
+    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, lockToken, controlActionId, orphan, check, closingTurn, feedback));
 }
 
-async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, durableTurn: boolean, controlActionId?: string,
+async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, durableTurn: string | undefined, controlActionId?: string,
   orphan?: OrphanClaim, check?: () => Promise<void>, closingTurn: false | 'step' | 'workflow' = false, feedback?: OrphanTurnFeedback): Promise<PlanStepExecutionResult> {
   // Workflow inputs are snapshots. Never reuse their checkpoint after another
   // execution has consumed it or changed the step's lifecycle/definition.
@@ -270,7 +270,11 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     } : undefined,
   });
 
-  const resultCapture = explicitResult ? createAssistantStepResult() : undefined;
+  const cancellable = !!(durableTurn && (orphan || controlActionId) && (orphan || plan.metadata?.assistant_cancel_protocol === 2) && !resuming && !closingTurn && !feedback &&
+    context.expectedResultsAmount === 1 && !context.instanceNodeId && !context.toolOverrides && !context.imageAssets?.length &&
+    !context.customTools.length && !context.executionOptions.use_sdk_tools && !context.executionOptions.requirement_id &&
+    plan.steps.every((s: any) => s.status === 'pending' && s.result == null && s.started_at == null && s.actual_output == null));
+  const resultCapture = explicitResult ? createAssistantStepResult(cancellable) : undefined;
   const closingInstruction = '\nFINAL REPORTING TURN: The work budget for this batch has been reached. Do not start new work. Use the saved observations. If the step objective is already met, call plan_result completed with the deliverable. If essential input is missing, call plan_result needs_input. Otherwise report paused or reply directly in the user’s language with confirmed progress, what remains and a useful next action. A progress report leaves the step resumable; the turn limit is not a failure.';
   const modifiedContext: AssistantContext = {
     ...context,
@@ -289,6 +293,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     },
   };
   if (resultCapture) attachAssistantStepResult(modifiedContext, resultCapture.getResult);
+  const trace = cancellable ? (await import('./cancellation-trace')).attachCancellationTrace(modifiedContext) : undefined;
 
   const orphanHost = check && orphanTurn && (await import('./orphan-step-host')).attachOrphanStepHost(modifiedContext, check, orphanTurn.beforeWrite, currentMessages, Boolean(feedback) || (step.retry_count ?? 0) > 0);
 
@@ -368,6 +373,13 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   }
 
   const reported = resultCapture?.getResult();
+  if (reported?.status === 'cancelled') {
+    const outcome = await save.cancel({ planId:plan.id, siteId:site_id, instanceId:instance_id, userId:user_id, controlActionId }, trace,
+      durableTurn && controlActionId ? async () => { if (!await renewPlanLock(plan.id,durableTurn) ||
+        !await confirmedStart(instance_id,site_id,user_id,plan.id,controlActionId)) throw new Error('Plan start no longer confirmed'); } : undefined);
+    return { text: outcome === 'cancelled' ? 'Plan cancelled before any step operation.' : '', messages:[], steps:[], usage:{},
+      isDone:false, turns, executionStatus: outcome === 'cancelled' ? 'cancelled' : outcome === 'denied' ? 'cancellation_denied' : outcome === 'conflict' ? 'cancellation_paused' : 'cancellation_unconfirmed' };
+  }
   if (!isStepDone) {
     const observation = reported?.status === 'failed' || reported?.status === 'paused' ? reported : undefined;
     if (observation && !orphan && (!preManualTurn || !(await import('./manual-step-report')).hasSettledReport(preManualTurn, stepResult, observation))) {

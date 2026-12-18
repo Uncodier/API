@@ -1,5 +1,5 @@
 import { sleep } from 'workflow';
-import { inspectOrphanTurn } from './turn-recovery';
+import { inspectOrphanCancellation, inspectOrphanTurn } from './turn-recovery';
 import { acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from '@/app/api/robots/instance/assistant/plan-steps';
 import { PLAN_WORK_TURNS } from '@/app/api/robots/instance/assistant/plan-turn-budget';
 import { claimOrphan, prepareOrphan, orphanTurn, pauseOrphan, type PauseReason } from './steps';
@@ -33,12 +33,14 @@ async function runClaim(claim: OrphanClaim, token: string) {
         if (status && typeof status === 'object') {
           failureReason = 'reconciliation_required';
           const lastStep = stepId === stepIds[stepIds.length - 1];
-          let saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
+          let saved = await inspectOrphanTurn(claim, token, stepId, lastStep, lostReply);
+          if (saved === 'cancelled') return saved;
           if (saved === 'wait_for_completion' || (lostReply && saved === 'read_safe')) {
             // A lost worker reply can race its completion CAS. Observe once;
             // never turn a running gate, elapsed time, or a reset into a retry.
             await sleep(1000);
-            saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
+            saved = await inspectOrphanTurn(claim, token, stepId, lastStep, lostReply);
+            if (saved === 'cancelled') return saved;
             if (saved !== 'completed' && saved !== 'insufficient_credits') {
               stop = { reason:'reconciliation_required', outcome:'reconciliation_required' }; break steps;
             }
@@ -60,6 +62,10 @@ async function runClaim(claim: OrphanClaim, token: string) {
           await sleep(delay);
           continue;
         }
+        if (status === 'cancellation_unconfirmed') {
+          try { return await inspectOrphanCancellation(claim,stepId); } catch { return 'reconciliation_required'; }
+        }
+        if (status === 'cancelled' || status === 'cancellation_denied' || status === 'cancellation_paused') return status;
         if (status === 'completed') break;
         // The worker already paused by CAS and saved the reply in step.actual_output.
         if (status === 'progress_report') return status;

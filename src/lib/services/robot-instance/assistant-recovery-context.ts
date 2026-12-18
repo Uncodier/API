@@ -154,7 +154,10 @@ export function summarizeRecoveryTool(input: {
   const outcome = ownValue(input, 'outcome');
   const result = ownValue(input, 'result');
   const name = ownValue(input,'name'), args = ownValue(input,'args');
-  const observation = connectorObservation(name, args, result);
+  // A native report is an intent, never an execution receipt. Don't copy
+  // its arguments or return payload to public recovery diagnostics.
+  const report = name === 'plan_result' || (name === 'tools' && ownValue(args,'name') === 'plan_result');
+  const observation = report ? {report:'plan_result'} : connectorObservation(name, args, result);
   return {
     name: summarize(typeof name === 'string' ? observedToolName(name) : name, NAME_BYTES),
     args: summarize(observation ?? args),
