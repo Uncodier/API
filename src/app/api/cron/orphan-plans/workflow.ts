@@ -52,10 +52,12 @@ async function runClaim(claim: OrphanClaim, token: string) {
           failureReason = 'reconciliation_required';
           const lastStep = stepId === stepIds[stepIds.length - 1];
           let saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
+          if (saved === 'cancelled') return saved;
           if (saved === 'wait_for_completion') {
             // Never turn a running gate, elapsed time, or a reset into a retry.
             await sleep(1000);
             saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
+            if (saved === 'cancelled') return saved;
             if (saved !== 'completed' && saved !== 'insufficient_credits') {
               stop = { reason:'reconciliation_required', outcome:'reconciliation_required' }; break steps;
             }
@@ -88,7 +90,8 @@ async function runClaim(claim: OrphanClaim, token: string) {
         }
         // These outcomes were already persisted by the worker. In particular,
         // cancellation must not start another step or issue a follow-up pause.
-        if (status === 'cancelled' || status === 'failed' || status === 'needs_input' || status === 'progress_report' || status === 'context_overflow') return status;
+        if (status === 'cancelled' || status === 'cancellation_denied' || status === 'cancellation_paused' ||
+            status === 'failed' || status === 'needs_input' || status === 'progress_report' || status === 'context_overflow') return status;
         // An unknown/missing payload does not confirm a worker failure either.
         return 'reconciliation_required';
       }

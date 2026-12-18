@@ -333,13 +333,14 @@ describe('assistant private execution context wiring', () => {
   it.each(['completed', 'failed', 'paused', 'needs_input', 'cancelled'] as const)('fences every later tool in the same batch after %s is captured', async status => {
     const h = turn();
     h.context.instanceNodeId = undefined;
-    const capture = createAssistantStepResult();
+    const capture = createAssistantStepResult(status === 'cancelled');
     attachAssistantStepResult(h.context, capture.getResult);
     const execute = jest.fn(async () => ({ success: true }));
     h.getTools.mockResolvedValue([capture.tool, { name: 'tools', execute }, { name: 'sandbox_execute', execute }]);
     h.executor.mockImplementation(async (_messages, _instance, options) => {
       const resultTool = options.custom_tools.find((tool: any) => tool.name === 'plan_result');
-      await resultTool.execute(status === 'needs_input' ? { status, question: 'Which account?' } : { status, summary: 'Actual result.' });
+      const intent = status === 'needs_input' ? {status, question:'Which account?'} : status === 'cancelled' ? {status} : {status, summary:'Actual result.'};
+      expect(await resultTool.execute(intent)).toMatchObject({success:true, accepted:true, reported_status:status});
       for (const tool of options.custom_tools) {
         expect(await tool.execute({ action: 'call', name: 'sendEmail', args: '{}' })).toMatchObject({
           success: false, executed: false, error: { code: 'STEP_RESULT_ALREADY_REPORTED', effectStarted: false },

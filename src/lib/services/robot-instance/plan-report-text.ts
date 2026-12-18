@@ -14,7 +14,8 @@ export function safePlanReportText(value: unknown, limit: number, singleLine = f
  * invalid shapes and extra model keys instead of trying to sanitize them. */
 export function projectPlanReportArgs(args: any): Record<string, string> {
   switch (args?.status) {
-    case 'completed': case 'failed': case 'paused': case 'cancelled':
+    case 'cancelled': return { status:'cancelled' };
+    case 'completed': case 'failed': case 'paused':
       return { status:args.status, summary:safePlanReportText(args.summary, 16_000) };
     case 'needs_input': return { status:args.status, question:safePlanReportText(args.question, 4_000) };
     default: return { status:'invalid' };

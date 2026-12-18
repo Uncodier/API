@@ -1,6 +1,8 @@
 import { jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { harness } from './helpers/plan-exhaustion-runtime';
+import { cancellationFixture, harness } from './helpers/plan-exhaustion-runtime';
+
+jest.mock('../workspace-tools', () => ({ createAssistantWorkspaceTools: () => [] }));
 
 describe('manual plan report evidence', () => {
   beforeEach(() => {
@@ -175,39 +177,47 @@ describe('manual plan report evidence', () => {
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 
-  it.each(['cancelled', 'denied', 'unconfirmed', 'missing receipt'])('handles a cancellation decision only on settled evidence and a scoped acknowledgement: %s', async outcome => {
-    const h = harness(), action = randomUUID(), secret = randomUUID();
-    const planId = h.persisted.id = randomUUID();
-    h.context.instance.user_id = 'user';
-    if (outcome === 'unconfirmed') h.cancelStandaloneExecution.mockRejectedValue(new Error('Lost acknowledgement'));
-    else h.cancelStandaloneExecution.mockResolvedValue(outcome);
-    h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => ({...h.result(messages), requestedPlanId:planId}))
-      .mockImplementationOnce((ctx, messages) => h.reportTurn(ctx, messages, { status:'paused', summary:'Missing source' }))
-      .mockImplementationOnce(async (ctx, messages) => {
-        expect(messages.at(-1).content).toContain('Continue the plan');
-        const result = await h.reportTurn(ctx, messages, { status:'cancelled', summary:`Official source permanently withdrawn. Bearer ${secret}` });
-        if (outcome === 'missing receipt') result.steps[0].toolResults.pop();
-        return result;
-      });
-    const result = await h.run({ executionMode:'direct', planControlSession:true, catalogUserSession:true,
-      callerSource:'interactive', userMessageLogId:action });
-    expect(h.processAssistantTurn.mock.calls.map(([ctx]) => ctx.executionOptions.step_id)).toEqual([undefined,'step-1','step-1']);
-    expect(h.cancelStandaloneExecution).toHaveBeenCalledTimes(outcome === 'missing receipt' ? 0 : 1);
-    expect(JSON.stringify([h.cancelStandaloneExecution.mock.calls, result])).not.toContain(secret);
-    if (outcome === 'missing receipt') expect(result).toMatchObject({code:'PLAN_RECONCILIATION_REQUIRED',resumable:false});
-    else {
-      expect(h.cancelStandaloneExecution.mock.calls[0]).toEqual([{ planId, controlActionId:action, userId:'user',
-        siteId:'site', instanceId:'instance', summary:expect.stringContaining('Official source permanently withdrawn') },
-        'step-1', expect.any(String), undefined]);
-      if (outcome === 'cancelled') expect(result).toMatchObject({execution_status:'cancelled', success:false, resumable:false});
-      if (outcome === 'denied') {
-        expect(result).toMatchObject({execution_status:'progress_report', resumable:true, assistant_response:h.cancelStandaloneExecution.mock.calls[0][0].summary});
-        expect(h.persisted.steps[0].actual_output).toBe(result.assistant_response);
-        expect(h.persisted.steps[0].error_message).toContain('not cancelled');
-      }
-      if (outcome === 'unconfirmed') expect(result).toMatchObject({success:false, execution_status:'paused', code:'PLAN_RECONCILIATION_REQUIRED', resumable:false});
-      if (outcome !== 'denied') expect(h.updateInstancePlanCore.mock.calls.at(-1)?.[0].steps[0].result.assistant_execution.state).toBe('running');
+  it.each(['approved', 'denied', 'lost', 'unfinished', 'sibling', 'resumed'])('settles a manual stop only on first-turn host evidence and the exact v2 acknowledgement: %s', async mode => {
+    const { h, actor, rpc, claim, actionId, detail, reportArgs } = cancellationFixture(false, mode);
+    const secret = randomUUID(), label = 'Official source permanently withdrawn';
+    reportArgs.summary = `${label}. Bearer ${secret}`;
+    h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => ({...h.result(messages), requestedPlanId:claim.plan_id}));
+    if (mode === 'resumed') {
+      h.processAssistantTurn.mockImplementationOnce((ctx, messages) => h.reportTurn(ctx, messages, {status:'paused', summary:'Missing source'}))
+        .mockImplementationOnce(async (ctx, messages) => {
+          expect(messages.at(-1).content).toContain('Continue the plan');
+          expect(messages.at(-1).content).toContain('Missing source');
+          const report = ctx.customTools.find((t: any) => t.name === 'plan_result');
+          expect(report.parameters.properties.status.enum).not.toContain('cancelled');
+          return actor.run(ctx, messages);
+        });
     }
+    const result = await h.run({ executionMode:'direct', planControlSession:true, catalogUserSession:true,
+      callerSource:'interactive', userMessageLogId:actionId });
+    expect(h.processAssistantTurn.mock.calls.map(([ctx]) => ctx.executionOptions.step_id))
+      .toEqual(mode === 'resumed' ? [undefined,'step-1','step-1'] : [undefined,'step-1']);
+    expect(actor.executor).toHaveBeenCalledTimes(1);
+    expect(h.persisted.steps[1].status).toBe('pending');
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+
+    const write = h.updateInstancePlanCore.mock.results[0];
+    if (write?.type !== 'return') throw new Error('Expected a returned start checkpoint');
+    const start = await write.value;
+    const args = { p_plan_id:claim.plan_id, p_instance_id:claim.instance_id, p_site_id:claim.site_id, p_user_id:claim.user_id,
+      p_step_id:'step-1', p_action_id:actionId, p_claim_id:null, p_expected_updated_at:start.data.updated_at };
+    expect(rpc.mock.calls).toEqual(['approved','denied','lost'].includes(mode) ? [['cancel_assistant_plan_execution_v2', args]] : []);
+    const pause = ['denied','unfinished','sibling'].includes(mode);
+    expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(mode === 'resumed' ? 3 : pause ? 2 : 1);
+    if (pause) {
+      expect(h.updateInstancePlanCore.mock.calls[1]).toEqual([{ plan_id:claim.plan_id, instance_id:claim.instance_id,
+        site_id:claim.site_id, status:'paused' }, { trustedRunner:true, expectedUpdatedAt:start.data.updated_at }]);
+      expect(h.persisted.status).toBe('paused');
+    }
+    expect(h.persisted.steps[0].result.assistant_execution.state).toBe('running');
+    expect(result).toMatchObject({success:false, resumable:false, plan_id:claim.plan_id, plan_step_id:'step-1',
+      ...(mode === 'approved' ? {execution_status:'cancelled', assistant_response:'Plan cancelled before any step operation.'}
+        : {execution_status:'paused', code:mode === 'denied' ? 'PLAN_CANCELLATION_DENIED' : 'PLAN_RECONCILIATION_REQUIRED'})});
+    for (const value of [label, secret, detail]) expect(JSON.stringify([rpc.mock.calls, h.updateInstancePlanCore.mock.calls, result])).not.toContain(value);
   });
 
   describe.each(['manual start', 'legacy harness'])('%s report evidence', host => {

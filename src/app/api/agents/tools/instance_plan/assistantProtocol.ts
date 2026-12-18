@@ -4,7 +4,7 @@
  */
 
 import { slimListResponse } from './plan-list-projection';
-import { orphanEnrollmentAction } from './orphan-enrollment';
+import { orphanEnrollmentAction, standaloneBirthAction } from './orphan-enrollment';
 import { getInstancePlansCore } from '@/app/api/agents/tools/instance_plan/get/core';
 import { createInstancePlanCore } from '@/app/api/agents/tools/instance_plan/create/core';
 import { updateInstancePlanCore } from '@/app/api/agents/tools/instance_plan/update/core';
@@ -17,6 +17,7 @@ import {
 
 export interface InstancePlanToolParams {
   [orphanEnrollmentAction]?: string;
+  [standaloneBirthAction]?: string;
   action: 'create' | 'list' | 'update' | 'execute_step';
   
   // Common/Create/Update params
@@ -57,6 +58,8 @@ export function instancePlanTool(
   requirement_id?: string,
   definitionOnly = false,
 ) {
+  // No generic execution authority for unbound/legacy standalone hosts.
+  definitionOnly ||= !requirement_id;
   return {
     name: 'instance_plan',
     description:
@@ -178,7 +181,7 @@ export function instancePlanTool(
       required: ['action'],
     },
     execute: async (args: InstancePlanToolParams) => {
-      const { action, [orphanEnrollmentAction]: enrolledAction, ...params } = args;
+      const { action, [orphanEnrollmentAction]: enrolledAction, [standaloneBirthAction]: birthAction, ...params } = args;
       if (definitionOnly) {
         if (!site_id || !instance_id || !user_id || (params.site_id !== undefined && params.site_id !== site_id) ||
             (params.instance_id !== undefined && params.instance_id !== instance_id) || (params.user_id !== undefined && params.user_id !== user_id) ||
@@ -232,7 +235,7 @@ export function instancePlanTool(
           ...(requirement_id ? { requirement_id } : {}),
         };
         
-        return definitionOnly ? createInstancePlanCore(body, { definitionOnly: true, ...(enrolledAction && { enrolledAction }) }) : createInstancePlanCore(body);
+        return definitionOnly ? createInstancePlanCore(body, { definitionOnly: true, ...(enrolledAction && { enrolledAction }), ...(birthAction && { birthAction }) }) : createInstancePlanCore(body);
       }
 
       if (action === 'execute_step') {
@@ -347,7 +350,9 @@ export function instancePlanTool(
           requirement_id,
         };
         
-        return definitionOnly ? updateInstancePlanCore(body, { definitionOnly: true, actorId: user_id }) : updateInstancePlanCore(body);
+        if (!definitionOnly) return updateInstancePlanCore(body);
+        const saved = await updateInstancePlanCore(body, { definitionOnly:true, actorId:user_id });
+        return { success:saved.success, data:{ id:params.plan_id } };
       }
 
       if (action === 'list') {

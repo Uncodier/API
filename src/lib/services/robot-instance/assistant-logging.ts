@@ -56,10 +56,19 @@ export function createAssistantOnStepHandler(
     try {
     // Redact a detached serialized copy before deriving any console or database payload.
     if (options?.redact) step = JSON.parse(options.redact(JSON.stringify(step)));
+    // A cancellation request (even a rejected call) carries no publishable
+    // text. Siblings, narration, result envelopes and IDs can echo it. Do not
+    // mutate the transcript used by the native executor/evidence checker.
+    const stopBatch = plan_id && step_id && !requirement_id && step.toolCalls?.some((c: any) => {
+      if (c.toolName === 'plan_result') return c.args?.status === 'cancelled';
+      if (c.toolName !== 'tools' || c.args?.name !== 'plan_result') return false;
+      try { return (typeof c.args.args === 'string' ? JSON.parse(c.args.args) : c.args.args)?.status === 'cancelled'; }
+      catch { return true; }
+    });
     const calls = ((step.toolCalls ?? []) as any[]).map(call => {
       const id = call.id ?? call.toolCallId;
       const result = id == null ? undefined : step.toolResults?.find((tr: any) => tr.toolCallId === id);
-      const reportCall = options?.standalonePlanStep && (call.toolName === 'plan_result' ||
+      const reportCall = !stopBatch && options?.standalonePlanStep && (call.toolName === 'plan_result' ||
         (call.toolName === 'tools' && call.args?.action === 'call' && call.args.name === 'plan_result'));
       let reportArgs;
       if (reportCall) {
@@ -69,14 +78,14 @@ export function createAssistantOnStepHandler(
         reportArgs = ack?.accepted === true && ack.success === true && ack.reported_status === args?.status
           ? projectPlanReportArgs(args) : { report:'not_accepted' };
       }
-      return { call, result, reportArgs, observation: connectorObservation(call.toolName, call.args,
+      return { call, result, reportArgs, observation: stopBatch ? {private_arguments:true} : connectorObservation(call.toolName, call.args,
         result?.result ?? result?.content ?? result?.cleanedResult) };
     });
     // Prose and sibling calls in this same model message may repeat HR inputs.
     // Streaming before tool identification is NOT a private input channel.
-    const hrStep = calls.some(({ observation }) => observation?.tool_origin === 'hr');
+    const hrStep = calls.some(({ observation }) => observation && 'tool_origin' in observation && observation.tool_origin === 'hr');
     const reportStep = calls.some(c => c.reportArgs !== undefined);
-    const text = hrStep ? 'Private tool step.' : reportStep ? safePlanReportText(step.text, 16_000) : step.text;
+    const text = stopBatch ? 'Plan stop requested; settlement not confirmed.' : hrStep ? 'Private tool step.' : reportStep ? safePlanReportText(step.text, 16_000) : step.text;
     // Log step information
     console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Text: ${text?.substring(0, 100) || 'No text'}...`);
     if (step.toolCalls?.length > 0) {
@@ -202,7 +211,7 @@ export function createAssistantOnStepHandler(
           level: 'info',
           message: `${toolName}: ${loggedArgs ? Object.entries(loggedArgs).map(([k, v]) => `${k}=${v}`).join(', ') : 'no args'}`,
           tool_name: toolName,
-          tool_call_id: toolCall.id || toolCall.toolCallId,
+          tool_call_id: stopBatch ? undefined : toolCall.id || toolCall.toolCallId,
           tool_args: loggedArgs || {},
           tool_result: toolResult ? {
             success: toolOperationOutcomeToSuccess(operation?.outcome),

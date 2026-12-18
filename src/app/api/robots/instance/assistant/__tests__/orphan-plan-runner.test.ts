@@ -2,10 +2,11 @@ import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhausti
 import { checkSiteInferenceAdmission } from '@/lib/services/robot-instance/assistant-inference-admission';
 import { turn } from './assistant-turn-fixture';
 import { randomUUID } from 'node:crypto';
-import { harness, clone } from './helpers/plan-exhaustion-runtime';
+import { cancellationFixture, harness, clone } from './helpers/plan-exhaustion-runtime';
 import { orphanToolPolicy, orphanStepHost } from '../orphan-step-host';
 
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
+jest.mock('../workspace-tools', () => ({ createAssistantWorkspaceTools: () => [] }));
 
 function fixture() {
   const h = harness();
@@ -575,27 +576,63 @@ it('never uses a failed report to release a write whose receipt was dropped', as
   expect(write).toHaveBeenCalledTimes(1);
 });
 
-it.each(['cancelled', 'denied', 'lost acknowledgement', 'missing report receipt'])('settles an orphan cancellation decision without a repeated inference: %s', async outcome => {
-  const {h,run,claim} = fixture();
-  if (outcome === 'lost acknowledgement') h.cancelStandaloneExecution.mockRejectedValue(new Error('Lost write reply'));
-  else h.cancelStandaloneExecution.mockResolvedValue(outcome);
-  h.processAssistantTurn.mockImplementationOnce(async (ctx,messages) => {
-    const result = await h.reportTurn(ctx, messages, {status:'cancelled',summary:'The only authorized source no longer exists.'});
-    if (outcome === 'missing report receipt') result.steps[0].toolResults.pop();
-    return result;
-  });
-  const decision = await run();
-  expect(decision.executionStatus).toBe(outcome === 'cancelled' ? 'cancelled' : outcome === 'denied' ? 'progress_report' :
-    outcome === 'lost acknowledgement' ? 'cancellation_unconfirmed' : 'reconciliation_required');
-  if (outcome === 'denied') {
-    expect(decision.text).toBe('The only authorized source no longer exists.');
-    expect(h.persisted.status).toBe('paused');
-    expect(h.persisted.steps[0]).toMatchObject({actual_output:decision.text, error_message:expect.stringContaining('lacks cancellation authority')});
+const missingWitness = ['beforeModel', 'onModelMessage', 'executeTool', 'afterTurn', 'report receipt'] as const;
+it.each(['approved', 'denied', 'lost', ...missingWitness] as const)('settles only a witnessed native stop bound to the exact orphan claim: %s', async mode => {
+  const {h,actor,run,claim,rpc,reportArgs,detail} = cancellationFixture(true, mode);
+  const label = 'The only authorized source no longer exists.';
+  reportArgs.summary = label;
+  const incomplete = mode !== 'approved' && mode !== 'denied' && mode !== 'lost';
+  if (incomplete) {
+    // Execute the same report, withholding just one part of the host witness.
+    // Neither a valid-looking transcript nor the captured intent can substitute for it.
+    const transport = actor.executor.getMockImplementation()!;
+    actor.executor.mockImplementationOnce((messages, instance, opts) => {
+      const boundary = { ...opts.executionBoundary };
+      if (mode === 'report receipt') boundary.executeTool = (call: any, dispatch: () => Promise<unknown>) =>
+        opts.executionBoundary.executeTool(call, async () => { await dispatch(); return {}; });
+      else if (mode === 'executeTool') boundary.executeTool = (_call: unknown, dispatch: () => Promise<unknown>) => dispatch();
+      else boundary[mode] = async () => {};
+      return transport(messages, instance, {...opts, executionBoundary:boundary});
+    });
   }
+  const decision = await run();
+  expect(decision).toMatchObject({ isDone:false, messages:[], steps:[], executionStatus:mode === 'approved' ? 'cancelled' : mode === 'denied' ? 'cancellation_denied' :
+    mode === 'lost' ? 'cancellation_unconfirmed' : 'cancellation_paused' });
+  const write = h.updateInstancePlanCore.mock.results[0];
+  if (write?.type !== 'return') throw new Error('Expected a returned start checkpoint');
+  const start = await write.value;
+  expect(rpc.mock.calls).toEqual(incomplete ? [] : [['cancel_assistant_plan_execution_v2', {
+    p_plan_id:claim.plan_id, p_site_id:claim.site_id, p_instance_id:claim.instance_id, p_user_id:claim.user_id,
+    p_claim_id:claim.claim_id, p_action_id:null, p_step_id:'step-1', p_expected_updated_at:start.data.updated_at,
+  }]]);
+  const paused = mode === 'denied' || incomplete;
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(paused ? 2 : 1);
+  if (paused) {
+    expect(h.persisted.status).toBe('paused');
+    expect(h.updateInstancePlanCore.mock.calls[1]).toEqual([{plan_id:claim.plan_id, site_id:claim.site_id, instance_id:claim.instance_id, status:'paused'},
+      {expectedUpdatedAt:start.data.updated_at, trustedRunner:true, orphanActorId:claim.user_id}]);
+  }
+  expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({state:'exhausted', turns:0, orphan_plan_claim_id:claim.claim_id});
+  for (const value of [label, detail]) expect(JSON.stringify([rpc.mock.calls, decision, h.updateInstancePlanCore.mock.calls])).not.toContain(value);
   expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
-  expect(h.cancelStandaloneExecution).toHaveBeenCalledTimes(outcome === 'missing report receipt' ? 0 : 1);
-  if (outcome !== 'missing report receipt') expect(h.cancelStandaloneExecution.mock.calls[0][3]).toEqual(claim);
-  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(outcome === 'denied' ? 2 : 1);
+});
+
+it('a saved Records receipt supports continuation, not permission to cancel on the next orphan turn', async () => {
+  const { h, run, rpc, detail } = cancellationFixture(true);
+  const write = jest.fn(async () => ({success:true, data:{id:randomUUID()}}));
+  h.processAssistantTurn.mockImplementationOnce(recordTurn(h, write));
+  expect((await run()).executionStatus).toBe('checkpointed');
+  const saved = clone(h.persisted.steps[0].result.assistant_execution);
+  expect(saved.messages.at(-1).name).toBe('record');
+  h.updateInstancePlanCore.mockClear();
+  expect(await run()).toMatchObject({executionStatus:'cancellation_unconfirmed', isDone:false, text:'', messages:[]});
+  expect(h.persisted.steps[0].result.assistant_execution).toEqual(saved);
+  expect(h.persisted.steps[1].status).toBe('pending');
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(1); // pre-dispatch checkpoint, no stop transcript or fallback
+  expect(JSON.stringify(h.updateInstancePlanCore.mock.calls)).not.toContain(detail);
+  expect(rpc).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
 });
 
 it('does not send an unrecognized host diagnostic to inference', async () => {

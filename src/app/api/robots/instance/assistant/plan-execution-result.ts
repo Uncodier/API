@@ -13,7 +13,8 @@ export type PlanStepExecutionResult = {
   steps: any[];
   turns: number;
 } & (
-  | { executionStatus: 'checkpointed' | 'reconciliation_required' | 'cancellation_unconfirmed' | 'context_overflow'; isDone: false }
+  | { executionStatus: 'checkpointed' | 'reconciliation_required' | 'context_overflow'; isDone: false }
+  | { executionStatus: 'cancellation_denied' | 'cancellation_paused' | 'cancellation_unconfirmed'; isDone: false }
   | { executionStatus: 'completed'; isDone: true }
   | { executionStatus: 'cancelled'; isDone: false }
   | { executionStatus: 'insufficient_credits'; isDone: false; resumeFromStepId: string }

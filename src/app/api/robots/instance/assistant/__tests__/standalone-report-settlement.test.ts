@@ -2,40 +2,40 @@ import { randomUUID } from 'node:crypto';
 import { loadExecutorRuntime } from '@/lib/custom-automation/test-helpers/load-executor-runtime';
 import { hasSettledReport } from '../manual-step-report';
 import { createAssistantStepResult } from '../step-result';
-import { harness } from './helpers/plan-exhaustion-runtime';
+import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
+import { cancellationFixture } from './helpers/plan-exhaustion-runtime';
+
+jest.mock('../workspace-tools', () => ({ createAssistantWorkspaceTools:() => [] }));
 
 const { AIAgentExecutor } = loadExecutorRuntime();
-const report = { status:'cancelled', summary:'None of the authorized sources has the required rows.' } as const;
+const report = { status:'paused', summary:'None of the checked sources has the required rows.' } as const;
 
 // Run the actual executor, including its predispatch skip and normalization of native results.
 async function batch(enforceSingleTurn: boolean, history: any[] = [{role:'user',content:'Verify the inventory.'}],
-  tool = createAssistantStepResult().tool) {
+  tool = createAssistantStepResult().tool, executionBoundary?: AssistantExecutionBoundary, first: {status:string;summary:string} = report) {
   const agent = new AIAgentExecutor({ provider:'openai', model:'openai/test-model' });
-  const calls = [report, {...report, summary:'Another proposal in the same batch.'}].map(args => ({
+  const calls = [first, {...first, summary:'Another proposal in the same batch.'}].map(args => ({
     id: randomUUID(), type:'function', function:{name:'plan_result',arguments:JSON.stringify(args)},
   }));
   (agent as any).client.chat.completions.create = jest.fn(async () => ({ choices:[{message:{role:'assistant', content:'', tool_calls:calls},
     finish_reason:'tool_calls'}], usage:{prompt_tokens:10,completion_tokens:10,total_tokens:20} }));
-  const result = await agent.act({ messages:history, tools:[tool], maxIterations:1, enforceSingleTurn });
+  const result = await agent.act({ messages:history, tools:[tool], maxIterations:1, enforceSingleTurn, executionBoundary });
   return {history,result};
 }
 
 describe('standalone report settlement', () => {
-  it('an accepted cancellation followed by a nonexecuted duplicate finishes the manual run exactly once', async () => {
-    const h = harness(), action = randomUUID();
-    const planId = h.persisted.id = randomUUID();
-    h.context.instance.user_id = 'user';
-    h.cancelStandaloneExecution.mockResolvedValue('cancelled');
-    h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => ({...h.result(messages),requestedPlanId:planId}))
-      .mockImplementationOnce(async (ctx, messages) => {
-        const {result} = await batch(false, messages, ctx.customTools.find((t: any) => t.name === 'plan_result'));
-        return { ...result, isDone:false };
-      });
-    await expect(h.run({ executionMode:'direct', planControlSession:true, catalogUserSession:true, callerSource:'interactive',
-      userMessageLogId:action })).resolves.toMatchObject({execution_status:'cancelled', resumable:false, plan_step_id:'step-1'});
-    expect(h.cancelStandaloneExecution).toHaveBeenCalledTimes(1);
-    expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
-    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+  it('a nonexecuted duplicate prevents the manual host from settling a cancellation', async () => {
+    const f = cancellationFixture(false);
+    f.actor.executor.mockImplementation(async (messages, _instance, opts) => {
+      const tool = opts.custom_tools.find((t: any) => t.name === 'plan_result');
+      const {result} = await batch(true, messages, tool, opts.executionBoundary, {status:'cancelled',summary:f.detail});
+      expect(result.steps[0].toolResults?.[1]).toMatchObject({isError:true, result:{executed:false}});
+      return { ...result, isDone:false };
+    });
+    await expect(f.run()).resolves.toMatchObject({executionStatus:'cancellation_paused', messages:[]});
+    expect(f.rpc).not.toHaveBeenCalled();
+    expect(JSON.stringify(f.h.updateInstancePlanCore.mock.calls)).not.toContain(f.detail);
+    expect(f.h.processAssistantTurn).toHaveBeenCalledTimes(1);
   });
   it.each([false,true])('honors the sole accepted report with a later nonexecuted report (single-turn=%s)', async singleTurn => {
     const {history,result} = await batch(singleTurn);
@@ -58,7 +58,7 @@ describe('standalone report settlement', () => {
     expect(hasSettledReport(history,result,report)).toBe(false);
   });
 
-  it.each(['instance_history','record','webSearch'])('only an exact orphan history read failure can precede cancellation: %s', async target => {
+  it.each(['instance_history','record','webSearch'])('only an exact orphan history read failure can precede an ordinary settled report: %s', async target => {
     const id = randomUUID();
     const history = [{role:'user', content:'Review prior evidence'}, {role:'assistant',content:null,tool_calls:[{
       id,type:'function',function:{name:'tools',arguments:JSON.stringify({action:'call', name:target, args:'{}'})},

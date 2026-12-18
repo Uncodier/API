@@ -1,4 +1,4 @@
-import { orphanEnrollmentAction } from '@/app/api/agents/tools/instance_plan/orphan-enrollment';
+import { orphanEnrollmentAction, standaloneBirthAction } from '@/app/api/agents/tools/instance_plan/orphan-enrollment';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import type { RequirementCommandSource } from '@/lib/services/requirement-command';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
@@ -14,7 +14,8 @@ export function offerOrphanPlanEnrollment(plan: RoutedTool, source: RequirementC
     if (ready_for_execution === true && (args.action !== 'create' || args.is_template || args.triggers?.length)) {
       throw new Error('Only a new one-off plan without triggers can be marked ready.');
     }
-    const saved = await author(ready_for_execution === true ? { ...args, [orphanEnrollmentAction]: source.actionId } : args, ...context);
+    const saved = await author(args.action === 'create' && !args.is_template && !args.triggers?.length
+      ? { ...args, [ready_for_execution === true ? orphanEnrollmentAction : standaloneBirthAction]: source.actionId } : args, ...context);
     if (ready_for_execution !== true || saved?.success !== true) return saved;
     const row = saved.data;
     if (row?.status !== 'pending' || !row.id || row.metadata?.workflow_run || row.metadata?.workflow_template || row.metadata?.requirement_id) {

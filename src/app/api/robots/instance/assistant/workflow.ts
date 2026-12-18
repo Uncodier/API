@@ -432,7 +432,8 @@ export async function runAssistantWorkflow(
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
             return { instance_id: instanceId, success: false, execution_status: 'paused',
-              code: stepResult.executionStatus === 'context_overflow' ? 'PLAN_CONTEXT_OVERFLOW' : 'PLAN_RECONCILIATION_REQUIRED',
+              code: stepResult.executionStatus === 'context_overflow' ? 'PLAN_CONTEXT_OVERFLOW'
+                : stepResult.executionStatus === 'cancellation_denied' ? 'PLAN_CANCELLATION_DENIED' : 'PLAN_RECONCILIATION_REQUIRED',
               plan_id: activePlan.id, plan_step_id: step.id, resumable: false };
           }
           finalResult = stepResult;

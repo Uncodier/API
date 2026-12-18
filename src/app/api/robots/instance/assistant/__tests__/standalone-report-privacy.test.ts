@@ -4,7 +4,6 @@ import { createAssistantOnStepHandler } from '@/lib/services/robot-instance/assi
 import { summarizeRecoveryTool } from '@/lib/services/robot-instance/assistant-recovery-context';
 import { serializeInstanceHistoryLog } from '@/lib/services/robot-instance/instance-history-reader';
 import { stepReportContext } from '../orphan-step-recovery';
-import { cancelStandaloneExecution } from '../standalone-cancellation';
 
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin:{ from:jest.fn(), rpc:jest.fn() } }));
 afterEach(() => jest.restoreAllMocks());
@@ -32,10 +31,14 @@ it.each([false,true])('projects a cancellation and a skipped report before histo
   expect(writes.map(row => row.log_type)).toEqual(['agent_action','tool_call','tool_call']);
   const history = writes.map(serializeInstanceHistoryLog);
   for (const value of values) expect(JSON.stringify([writes,history,log.mock.calls])).not.toContain(value);
-  expect(writes[1].tool_args).toMatchObject({status:'cancelled',summary:expect.stringContaining('Source unavailable')});
-  expect(writes[1].tool_result.output).toEqual(accepted);
-  expect(writes[2].tool_args).toEqual({report:'not_accepted'});
-  expect(writes[2].tool_result.output).toEqual(skipped);
+  expect(writes[0].message).toBe('Plan stop requested; settlement not confirmed.');
+  for (const row of writes.slice(1)) {
+    expect(row.tool_args).toEqual({private_arguments:true});
+    expect(row.tool_call_id).toBeUndefined();
+    expect(row.tool_result).not.toHaveProperty('output');
+  }
+  expect(writes[1].tool_result.operation_outcome).toBe('passed');
+  expect(writes[2].tool_result.operation_outcome).toBe('failed');
   expect(args.summary).toBe(summary); // The evidence checker sees the actual (unmodified) intent.
   for (const outcome of ['unknown','returned'] as const) {
     const observation = summarizeRecoveryTool({name:toolName,args:input,result:receipt,outcome,observedAt:'now'});
@@ -55,13 +58,10 @@ it('retains an accepted non-sensitive report for paged history, including data a
   expect(JSON.parse(serializeInstanceHistoryLog(writes[1])).tool_args.summary).toBe(summary);
 });
 
-it('sends a well-formed RPC reason when the UTF-16 limit falls inside an emoji', async () => {
+it('retains a well-formed progress summary when the UTF-16 limit falls inside an emoji', () => {
   const raw = 'a'.repeat(1999) + '😀 end';
-  const progress = stepReportContext({id:'s'},[],{status:'cancelled',summary:raw});
+  const progress = stepReportContext({id:'s'},[],{status:'paused',summary:raw});
   expect(progress.summary).toBe('a'.repeat(1999));
-  const input = { planId:randomUUID(),siteId:randomUUID(),instanceId:randomUUID(),userId:randomUUID(),controlActionId:randomUUID(),summary:raw };
-  const reply = {data:{outcome:'cancelled',plan_id:input.planId,step_id:'s',execution_id:input.controlActionId},error:null};
-  jest.mocked(supabaseAdmin.rpc).mockImplementation(() => ({abortSignal:async () => reply}) as any);
-  await expect(cancelStandaloneExecution(input,'s','revision')).resolves.toBe('cancelled');
-  expect(supabaseAdmin.rpc).toHaveBeenCalledWith('cancel_assistant_plan_execution',expect.objectContaining({p_summary:progress.summary}));
+  expect(progress.fields.actual_output).toBe(progress.summary);
+  expect(progress.messages.at(-1)?.content).toContain(progress.summary);
 });

@@ -202,7 +202,7 @@ test('only a confirmed scoped start receipt signals the workflow; pause/cancel a
 });
 
 
-test.each(['direct','harness'] as const)('background %s catalogs enforce ordinary Ask authoring without changing harness planning', async executionMode => {
+test.each(['direct','harness'] as const)('background %s without a bound requirement can author but cannot set execution state', async executionMode => {
   const h = turn(), update = jest.fn(async () => ({ success: true }));
   const native = loadRuntimeModule<typeof import('@/app/api/agents/tools/instance_plan/assistantProtocol')>(
     'src/app/api/agents/tools/instance_plan/assistantProtocol.ts', {
@@ -220,17 +220,11 @@ test.each(['direct','harness'] as const)('background %s catalogs enforce ordinar
   h.executor.mockImplementation(async (_messages, _instance, { custom_tools }) => {
     const plan = custom_tools.find((t: any) => t.name === 'instance_plan');
     const args = { action: 'update', plan_id: planId, status: 'in_progress' };
-    if (executionMode === 'direct') {
-      expect(plan.parameters.properties.action.enum).not.toContain('execute_step');
-      await expect(plan.execute(args)).rejects.toThrow('cannot set execution state');
-      expect(update).not.toHaveBeenCalled();
-      await plan.execute({ action: 'update', plan_id: planId, title: 'Revised definition' });
-      expect(update).toHaveBeenCalledWith(expect.objectContaining({ title: 'Revised definition' }), { definitionOnly: true, actorId: userId });
-    } else {
-      expect(plan.parameters.properties.action.enum).toContain('execute_step');
-      await plan.execute(args);
-      expect(update).toHaveBeenCalledWith(expect.objectContaining({ status: 'in_progress' }));
-    }
+    expect(plan.parameters.properties.action.enum).not.toContain('execute_step');
+    await expect(plan.execute(args)).rejects.toThrow('cannot set execution state');
+    expect(update).not.toHaveBeenCalled();
+    await plan.execute({ action:'update', plan_id:planId, title:'Revised definition' });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({title:'Revised definition'}), {definitionOnly:true,actorId:userId});
     return { messages: [] };
   });
   await h.run(h.context, []);

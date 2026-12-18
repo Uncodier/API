@@ -13,7 +13,7 @@ import type { AssistantContext } from './types';
 import { SkillsService } from '@/lib/services/skills-service';
 import { requiredSkillsPrompt } from './skill-selection';
 import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from './step-execution-prompt';
-import { createAssistantStepResult, type AssistantStepResult } from './step-result';
+import { createAssistantStepResult, isPlanStopCall, type AssistantStepResult } from './step-result';
 import { attachAssistantStepResult } from './requirement-host';
 import { SandboxService } from '@/lib/services/sandbox-service';
 import { getRedisClient } from '@/lib/utils/redis-client';
@@ -121,8 +121,8 @@ export async function executePlanStep(
   controlActionId?: string,
   lockToken?: string,
   orphan?: OrphanClaim,
-  // Historical durable invocations may still supply this slot. It never changes the turn's tools or contract.
-  _legacyReportingFlag?: false | 'step' | 'workflow',
+  // A historical closing-turn input is not authority to cancel or to restrict ordinary work.
+  legacyReportingFlag?: false | 'step' | 'workflow',
   feedback?: OrphanTurnFeedback,
 ): Promise<PlanStepExecutionResult> {
   'use step';
@@ -158,10 +158,10 @@ export async function executePlanStep(
   }
   const executionRouting = await getPlanRouting(plan.id, context.executionOptions.site_id);
   return withAssistantRouting(context.executionOptions.site_id, executionRouting,
-    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, lockToken, controlActionId, orphan, check, feedback));
+    () => executeRoutedPlanStep({ ...context, executionRouting }, plan, step, legacyReportingFlag ? undefined : lockToken, controlActionId, orphan, check, feedback));
 }
 
-async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, lockToken?: string, controlActionId?: string,
+async function executeRoutedPlanStep(context: AssistantContext, plan: any, step: any, cancelLock?: string, controlActionId?: string,
   orphan?: OrphanClaim, check?: () => Promise<void>, feedback?: OrphanTurnFeedback): Promise<PlanStepExecutionResult> {
   // Workflow inputs are snapshots. Never reuse their checkpoint after another
   // execution has consumed it or changed the step's lifecycle/definition.
@@ -171,7 +171,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     .eq('id', plan.id)
     .eq('instance_id', context.executionOptions.instance_id)
     .eq('site_id', context.executionOptions.site_id);
-  if (orphan) lookup = lookup.eq('user_id', orphan.user_id).eq('status', 'in_progress');
+  if (orphan || controlActionId) lookup = lookup.eq('user_id', context.executionOptions.user_id).eq('status', 'in_progress');
   const { data: currentPlan, error: readError } = await lookup.maybeSingle();
   if (readError || typeof currentPlan?.updated_at !== 'string' || !currentPlan.updated_at) {
     if (orphan) throw new (await import('@/app/api/cron/orphan-plans/scope')).OrphanCheckpointError();
@@ -275,14 +275,22 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     } : undefined,
   });
 
-  const resultCapture = explicitResult ? createAssistantStepResult() : undefined;
+  // This is only permission to offer the report on the first pristine turn. The
+  // invocation's witness, live start/claim and exact DB revision settle it.
+  const cancellable = Boolean(cancelLock && (orphan || (controlActionId && plan.metadata?.assistant_cancel_protocol === 2)) &&
+    !resuming && !feedback && context.expectedResultsAmount === 1 && !context.instanceNodeId && !context.toolOverrides &&
+    !context.imageAssets?.length && !context.customTools.length && !context.executionOptions.use_sdk_tools && !context.executionOptions.requirement_id &&
+    plan.steps.every((s: any) => s.status === 'pending' && s.result == null && s.started_at == null && s.actual_output == null &&
+      s.completed_at == null && s.error_message == null && (s.retry_count ?? 0) === 0 && (s.artifacts == null || (Array.isArray(s.artifacts) && !s.artifacts.length))));
+  const resultCapture = explicitResult ? createAssistantStepResult(cancellable) : undefined;
   const modifiedContext: AssistantContext = {
     ...context,
     // A plan is a new, unattended actor even when its parent is a verified Ask turn.
     // Rebuild routed tools for that host; never reuse an interactive capability or selection.
     callerSource: 'background', catalogUserSession: undefined, leadBulkUserSession: undefined, planControlSession: undefined,
     connectorIdHint: undefined, connectorAgentId: undefined, approvedImport: undefined,
-    systemPrompt: stepSystemPrompt + (resultCapture ? '\nSTEP RESULT PROTOCOL: Continue the approved plan without waiting for a routine resume. When blocked, assess the objective against the criteria and tool receipts; use an authorized alternative or recover missing evidence. A paused or failed report carries observations into the next inference on this same step, not a retry. Use plan_result completed with the deliverable in summary when the criteria are met (document gaps if allowed), needs_input only for indispensable user input, or cancelled with evidence that no viable path to the plan objective remains. Only completed advances. Never replay a confirmed or uncertain external effect.' : ''),
+    systemPrompt: stepSystemPrompt + (resultCapture ? '\nSTEP RESULT PROTOCOL: Continue the approved plan without waiting for a routine resume. When blocked, assess the objective against the criteria and tool receipts; use an authorized alternative or recover missing evidence. A paused or failed report carries observations into the next inference on this same step, not a retry. Use plan_result completed with the deliverable in summary when the criteria are met (document gaps if allowed), or needs_input only for indispensable user input. Only completed advances. Never replay a confirmed or uncertain external effect.' : '') +
+      (cancellable ? ' Before any operation, if no authorized approach can meet the plan objective, you may request cancelled alone, without a summary or other calls. Only the host can confirm cancellation.' : ''),
     customTools: resultCapture ? [...context.customTools.filter(tool => tool?.name !== 'plan_result'), resultCapture.tool] : context.customTools,
     executionOptions: {
       ...context.executionOptions,
@@ -292,6 +300,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     },
   };
   if (resultCapture) attachAssistantStepResult(modifiedContext, resultCapture.getResult);
+  const trace = cancellable ? (await import('./cancellation-trace')).attachCancellationTrace(modifiedContext) : undefined;
 
   const orphanHost = check && orphanTurn && (await import('./orphan-step-host')).attachOrphanStepHost(modifiedContext, check, orphanTurn.beforeWrite, currentMessages, Boolean(feedback) || resuming);
 
@@ -303,6 +312,11 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
   let reported: AssistantStepResult | undefined;
   let isStepDone: boolean;
   const turns = 1;
+  function stopResult(outcome: 'cancelled' | 'denied' | 'conflict' | 'unconfirmed'): PlanStepExecutionResult {
+    // Never copy stop-batch prose, arguments, IDs, sibling results or usage to the workflow.
+    return { text: outcome === 'cancelled' ? 'Plan cancelled before any step operation.' : '', messages: [], steps: [], usage: {}, isDone: false, turns,
+      executionStatus: outcome === 'cancelled' ? 'cancelled' : outcome === 'denied' ? 'cancellation_denied' : outcome === 'conflict' ? 'cancellation_paused' : 'cancellation_unconfirmed' };
+  }
 
   function insufficientCredits(): PlanStepExecutionResult {
     // Leave the consumed checkpoint fenced. A billing stop is not evidence
@@ -323,6 +337,14 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     if (check) await check();
     if (resultCapture) beforeReportTurn = currentMessages;
     stepResult = await processAssistantTurn(modifiedContext, structuredClone(currentMessages));
+    reported = resultCapture?.getResult();
+    // A rejected or skipped stop can share its batch's narration with sibling
+    // calls. Transcript evidence can veto persistence, never authorize the RPC.
+    if (resultCapture && reported?.status !== 'cancelled' && (resultCapture.wasCancelRequested() ||
+        stepResult.steps?.some((s: any) => s.toolCalls?.some((c: any) => isPlanStopCall(c.toolName, c.args))) ||
+        stepResult.messages?.findLast((m: any) => m?.role === 'assistant')?.tool_calls?.some((c: any) => isPlanStopCall(c.function?.name, c.function?.arguments)))) {
+      return stopResult('unconfirmed');
+    }
     if (stepResult.planContextOverflow === true && !orphanTurn?.gateAttempted()) {
       // A first request build rejected the mandatory input, before admission.
       // Save the original (never hydrated/projected) rows and preserve prior
@@ -347,7 +369,6 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
       if (orphanTurn) return (await import('./orphan-credit-stop')).unconfirmedOrphanBilling(orphanTurn.markBillingUnconfirmed);
       return insufficientCredits();
     }
-    reported = resultCapture?.getResult();
     isStepDone = resultCapture ? reported?.status === 'completed' : stepResult.isDone;
     if (!isStepDone && (!Array.isArray(stepResult.messages) || !stepResult.messages.length)) {
       throw new Error('Missing plan continuation history');
@@ -355,6 +376,7 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     orphanHost?.assertHistory(stepResult.messages, currentMessages);
     currentMessages = stepResult.messages;
   } catch (error: any) {
+    if (resultCapture?.wasCancelRequested()) return stopResult('unconfirmed');
     if (orphan && orphanTurn) {
       // We already have a model decision. A missing gate acknowledgement
       // isn't a read-only model failure, even if the pre-gate checkpoint survived.
@@ -370,46 +392,35 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
     return pauseForReconciliation();
   }
 
+  if (reported?.status === 'cancelled') {
+    if (!trace) return stopResult('unconfirmed');
+    const recheck = cancelLock && controlActionId ? async () => {
+      if (!await renewPlanLock(plan.id, cancelLock) || !await confirmedStart(instance_id, site_id, user_id, plan.id, controlActionId)) {
+        throw new Error('Plan start no longer confirmed');
+      }
+    } : undefined;
+    return stopResult(await save.cancel({ planId: plan.id, siteId: site_id, instanceId: instance_id, userId: user_id, controlActionId }, trace, recheck));
+  }
   if (!isStepDone) {
     if (resultCapture && !reported && stepResult.isDone) currentMessages.push({ role: 'user', content:
-      'Continue the plan from the saved evidence. Work on the remaining objective, report completed if the criteria are met, ask for indispensable input, or report cancelled with evidence if the plan is unreachable.' });
-    const observation = reported?.status === 'failed' || reported?.status === 'paused' || reported?.status === 'cancelled' ? reported : undefined;
-    if (observation && (!orphan || observation.status === 'cancelled') && (!beforeReportTurn || !(await import('./manual-step-report')).hasSettledReport(beforeReportTurn, stepResult, observation, Boolean(orphan)))) {
-      if (!orphan) return pauseForReconciliation();
-      return { text: '', messages: [], steps: [], usage: {}, executionStatus: 'reconciliation_required', isDone: false, turns };
+      'Continue the plan from the saved evidence. Work on the remaining objective, report completed if the criteria are met, or ask for indispensable input.' });
+    const observation = reported?.status === 'failed' || reported?.status === 'paused' ? reported : undefined;
+    if (observation && !orphan && (!beforeReportTurn || !(await import('./manual-step-report')).hasSettledReport(beforeReportTurn, stepResult, observation))) {
+      return pauseForReconciliation();
     }
     const continuation = observation && (recovery ?? await import('./orphan-step-recovery')).stepReportContext(step, currentMessages, observation);
-    let deniedSummary: string | undefined;
-    if (observation?.status === 'cancelled' && continuation) {
-      let outcome;
-      try {
-        // save.cancel rechecks an orphan's claim and lock before the terminal RPC.
-        if (controlActionId && (!lockToken || !await renewPlanLock(plan.id, lockToken))) throw new Error('Cancellation lock unavailable');
-        outcome = await save.cancel({ siteId: site_id, instanceId: instance_id, userId: user_id,
-          planId: plan.id, controlActionId, summary: continuation.summary });
-      } catch {
-        // The RPC may have committed. Neither a new model turn nor an outer
-        // claim-only pause is allowed, including when the plan is still active.
-        return { text: '', messages: [], steps: [], usage: {}, executionStatus: 'cancellation_unconfirmed', isDone: false, turns };
-      }
-      if (outcome === 'cancelled') return { text: continuation.summary, messages: [], steps: [], usage: stepResult.usage,
-        executionStatus: 'cancelled', isDone: false, turns };
-      deniedSummary = continuation.summary;
-    }
     const question = reported?.status === 'needs_input' ? reported.question : undefined;
-    const reason = deniedSummary !== undefined ? 'Plan not cancelled: this execution lacks cancellation authority.'
-      : question || continuation?.summary || null;
-    const checkpointWrite = save({
+    await save({
       plan_id: plan.id,
       instance_id: context.executionOptions.instance_id,
       site_id: context.executionOptions.site_id,
       requirement_id: context.executionOptions.requirement_id,
-      ...((deniedSummary !== undefined || (orphan && question)) && { status: 'paused' }),
+      ...(orphan && question && { status: 'paused' }),
       steps: [{
         id: step.id,
         status: 'in_progress',
         completed_at: null,
-        error_message: reason,
+        error_message: question || continuation?.summary || null,
         ...continuation?.fields,
         result: {
           ...step.result,
@@ -426,17 +437,6 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
         },
       }],
     }, 'continuation checkpoint');
-    if (deniedSummary !== undefined) {
-      // A scoped denial allowed THIS revision-checked pause, not a second
-      // attempt via orphan failure recovery if the pause races another writer.
-      try { await checkpointWrite; } catch {
-        return { text: '', messages: [], steps: [], usage: {}, executionStatus: 'cancellation_unconfirmed', isDone: false, turns };
-      }
-      // The denial is host state (error_message), not part of the model's reply.
-      return { text: deniedSummary, messages: [], steps: [], usage: stepResult.usage,
-        executionStatus: 'progress_report', isDone: false, turns, resumeFromStepId: step.id };
-    }
-    await checkpointWrite;
     // The acknowledged DB checkpoint owns the history. Do not duplicate
     // growing transcripts in the workflow's durable return values.
     if (question) return { text: question, messages: [], steps: [], usage: stepResult.usage,

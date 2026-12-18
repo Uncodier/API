@@ -1,18 +1,16 @@
 import { updateInstancePlanCore } from '@/app/api/agents/tools/instance_plan/update/core';
 import { OrphanCheckpointError, type OrphanClaim } from '@/app/api/cron/orphan-plans/scope';
-import { cancelStandaloneExecution, type StandaloneCancellation } from './standalone-cancellation';
+import type { CancelInput } from './standalone-cancellation';
+import type { cancellationTrace } from './cancellation-trace';
 
 /** Every write, including a reconciliation pause, must still own the revision
  * that selected this step or was acknowledged by this invocation's last write. */
 export function planStepWriter(version: string, stepId: string, orphan?: OrphanClaim, check?: () => Promise<void>) {
-  let cancellation: 'attempted' | 'denied' | undefined;
+  let closed = false;
   async function save(params: any, phase: string, gateId?: string) {
-    if (cancellation) {
-      if (cancellation !== 'denied' || params.status !== 'paused') throw new Error('Plan cancellation already attempted');
-      cancellation = 'attempted'; // Consume the one permitted pause before dispatch, even on rejection.
-    }
-    if (params.status === 'cancelled' || (Array.isArray(params.steps) && params.steps.some((s: any) => s.status === 'cancelled'))) {
-      throw new Error('Plan cancellation requires a scoped execution receipt');
+    if (closed) throw new Error('Plan cancellation already attempted');
+    if (params.status === 'cancelled' || params.steps?.some((s: any) => s.status === 'cancelled')) {
+      throw new Error('Cancellation requires the one-shot execution receipt');
     }
     if (check) await check();
     try {
@@ -42,17 +40,24 @@ export function planStepWriter(version: string, stepId: string, orphan?: OrphanC
       throw error;
     }
   }
-  return Object.assign(save, {
-    async cancel(input: StandaloneCancellation) {
-      if (cancellation) throw new Error('Plan cancellation already attempted');
-      cancellation = 'attempted';
-      if (orphan && !check) throw new Error('Missing orphan cancellation guard');
-      if (check) await check();
-      const outcome = await cancelStandaloneExecution(input, stepId, version, orphan);
-      // Only a definite denial permits the caller's ordinary resumable pause.
-      // It still must pass the original revision, claim and lock checks.
-      if (outcome === 'denied') cancellation = 'denied';
-      return outcome;
-    },
-  });
+  return Object.assign(save, { async cancel(input: CancelInput, trace: ReturnType<typeof cancellationTrace> | undefined,
+    recheck: (() => Promise<void>) | undefined) {
+    if (closed) throw new Error('Cancellation already attempted');
+    closed = true;
+    const guard = orphan ? check : recheck;
+    if (!guard || (orphan && (input.controlActionId !== undefined || input.planId !== orphan.plan_id || input.userId !== orphan.user_id ||
+      input.siteId !== orphan.site_id || input.instanceId !== orphan.instance_id))) return 'unconfirmed';
+    try {
+      const result = await (await import('./standalone-cancellation')).cancelStandaloneExecution(input, stepId, version, trace, guard, orphan);
+      if (result !== 'denied' && result !== 'conflict') return result;
+      // Definite no-write only: pause under the SAME revision, after rechecking
+      // scope. Keep all old evidence. No new checkpoint, model turn or retry.
+      await guard();
+      const reply = await updateInstancePlanCore({plan_id:input.planId, site_id:input.siteId, instance_id:input.instanceId, status:'paused'},
+        {trustedRunner:true,expectedUpdatedAt:version,...(orphan && {orphanActorId:orphan.user_id})});
+      if (reply?.success !== true || reply.data?.id !== input.planId || reply.data?.status !== 'paused' ||
+          typeof reply.data.updated_at !== 'string' || !reply.data.updated_at || reply.data.updated_at === version) return 'unconfirmed';
+      return result;
+    } catch { return 'unconfirmed'; }
+  } });
 }

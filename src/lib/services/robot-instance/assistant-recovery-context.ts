@@ -154,16 +154,15 @@ export function summarizeRecoveryTool(input: {
   const outcome = ownValue(input, 'outcome');
   const result = ownValue(input, 'result');
   const name = ownValue(input,'name'), args = ownValue(input,'args');
-  const observation = connectorObservation(name, args, result);
-  // Recovery observations are diagnostic, not the plan deliverable. Keep no
-  // model-authored report fields in the pre/post-dispatch observation ring.
-  const reportObservation = name === 'plan_result' || (name === 'tools' && ownValue(args,'action') === 'call' &&
-    ownValue(args,'name') === 'plan_result') ? {report:'plan_result'} : undefined;
+  // A native report is an intent, never an execution receipt. Don't copy
+  // its arguments or return payload to public recovery diagnostics.
+  const report = name === 'plan_result' || (name === 'tools' && ownValue(args,'name') === 'plan_result');
+  const observation = report ? {report:'plan_result'} : connectorObservation(name, args, result);
   return {
     name: summarize(typeof name === 'string' ? observedToolName(name) : name, NAME_BYTES),
-    args: summarize(observation ?? reportObservation ?? args),
+    args: summarize(observation ?? args),
     outcome: outcome === 'returned' || outcome === 'threw' ? outcome : 'unknown',
-    ...(result === undefined || observation || reportObservation ? {} : { result: summarize(result) }),
+    ...(result === undefined || observation ? {} : { result: summarize(result) }),
     observedAt: summarize(ownValue(input, 'observedAt'), 64),
   };
 }

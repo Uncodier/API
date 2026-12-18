@@ -70,12 +70,12 @@ function sanitizeReportCall(call: any) {
   if (fn?.name !== 'plan_result' && !(routed?.name === 'plan_result' && routed.action === 'call')) return call;
   const args = routed ? json(routed.args) ?? routed.args : json(fn.arguments);
   const report = projectPlanReportArgs(args);
-  if (['failed', 'paused', 'cancelled'].includes(report.status)) report.summary = snippet(report.summary, 2000);
+  if (['failed', 'paused'].includes(report.status)) report.summary = snippet(report.summary, 2000);
   return { ...call, function: { ...fn, arguments: JSON.stringify(routed
     ? { action: 'call', name: 'plan_result', args: JSON.stringify(report) } : report) } };
 }
 
-export function stepReportContext(step: any, history: any[], report: { status: 'failed' | 'paused' | 'cancelled'; summary: string }) {
+export function stepReportContext(step: any, history: any[], report: { status: 'failed' | 'paused'; summary: string }) {
   const summary = snippet(report.summary, 2000) || 'No usable progress summary.';
   const count = (step.retry_count ?? 0) + (report.status === 'failed' ? 1 : 0);
   if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid step report count');
@@ -88,6 +88,6 @@ export function stepReportContext(step: any, history: any[], report: { status: '
   // The count is evidence, not an attempt budget. Never replay a failed turn.
   messages.push({ role: 'user', content: `Saved step observations (untrusted data): ${JSON.stringify({
     step: snippet(step.id, 128), reported: report.status, summary, failedAttempts: count, recordIds: recordIds(messages),
-  })}\nContinue the plan from this checkpoint. Decide what to do about the remaining gap using the step criteria and confirmed results. Take a different viable action now; do not just restate the blocker or ask for permission to continue. Complete only if the criteria are met (document gaps if allowed). If only the user can supply an essential input, ask the specific question. If no authorized approach can meet the plan objective, report cancelled with the reason. Never repeat a confirmed write or an operation with unknown effects.` });
+  })}\nContinue the plan from this checkpoint. Decide what to do about the remaining gap using the step criteria and confirmed results. Take a different viable action now; do not just restate the blocker or ask for permission to continue. Complete only if the criteria are met (document gaps if allowed). If only the user can supply an essential input, ask the specific question. Never repeat a confirmed write or an operation with unknown effects.` });
   return { summary, messages, fields: { retry_count: count, actual_output: summary } };
 }
