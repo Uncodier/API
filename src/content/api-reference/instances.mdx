@@ -18,6 +18,10 @@ Scrapybara / assistant VMs. MCP tool: `instance` (`create` | `read` | `update`).
 
 Use `update` with `name` for an explicit rename. A generic title alone does not require a tool call. Related HTTP: `GET/POST /api/instances`, `/api/instances/{id}/logs`, `/api/instances/{id}/plans`. Workflows: `startRobot`, `stopRobot`, `promptRobot`.
 
+Plan list responses contain the plan definition and progress, not the executor's raw step results, transcripts, or private cancellation evidence. Use the signed-in plan controls for lifecycle changes. The legacy raw plan create/update tool endpoints are internal service adapters, not member write APIs.
+
+Record-backed summaries on `POST /api/ai/summary` require a verified, non-anonymous user session and current access to the original Record. The response is not cached. A shared preview or a site API key alone does not grant access to the underlying Record or its related entities.
+
 For a new signed-in direct Ask conversation, the API can replace the initial “Assistant Session” title after the response, using a local topic label or a timestamp rather than quoting the message. This is best effort: if the row has changed, the update is skipped. Existing conversations and explicit renames are not retitled.
 
 <ApiTester

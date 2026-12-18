@@ -6,10 +6,13 @@ import {
 } from '@/lib/security/request-rate-limit';
 import { authorizeInferenceRequest, withHttpExecutionRouting } from '@/lib/services/ai/customer-routing-http';
 import { withCustomerCapability } from '@/lib/services/ai/customer-routing';
+import { z } from 'zod';
+import { BodyTooLargeError, readBoundedText } from '@/lib/security/request-body';
+import { summarizeSessionRecord } from '@/lib/services/summary/session-record-summary';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = JSON.parse(await readBoundedText(request, 512 * 1024));
     const { principal, routing } = await authorizeInferenceRequest(request, body?.site_id);
     const limited = await enforceRequestRateLimit(request, {
       namespace: 'ai-summary-principal',
@@ -46,9 +49,14 @@ export async function POST(request: NextRequest) {
         { status: 413 },
       );
     }
-    const summarize = () => withCustomerCapability('summary', () => hasSource
+    if (source !== undefined && (!hasSource || !z.string().uuid().safeParse(source.id).success ||
+        !['records','catalog_items'].includes(source.collection))) {
+      return NextResponse.json({error:'Invalid summary source'}, {status:400});
+    }
+    const summarize = () => withCustomerCapability('summary', () => hasSource && source.collection === 'records'
+      ? summarizeSessionRecord(request, principal, site_id, source.id.toLowerCase()) : hasSource
       ? SummaryGenerationService.summarizeSource({
-          collection: source.collection,
+          collection: 'catalog_items',
           id: source.id,
           site_id,
         })
@@ -68,8 +76,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       summary: result.summary,
-    });
+    }, { headers:{ 'Cache-Control':'private, no-store' } });
   } catch (error: any) {
+    if (error instanceof BodyTooLargeError) return NextResponse.json({error:'Request too large'}, {status:413});
     console.error('[ai/summary] API error');
     return NextResponse.json(
       { error: 'Failed to process summary request' },

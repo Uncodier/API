@@ -15,6 +15,8 @@ export default {
     '<rootDir>/src/app/api/agents/tools/instance_plan/__tests__/requirement-plan-lock.test.ts',
     '<rootDir>/src/app/api/agents/tools/instance_plan/__tests__/create-requirement-lock.test.ts',
     '<rootDir>/src/app/api/agents/tools/instance_plan/__tests__/update-step-contract.test.ts',
+    '<rootDir>/src/app/api/agents/tools/instance_plan/__tests__/plan-http-boundaries.test.ts',
+    '<rootDir>/src/app/api/agents/tools/instance_plan/get/__tests__/procurement-read.test.ts',
     '<rootDir>/src/lib/services/__tests__/requirement-execution-visibility.test.ts',
     '<rootDir>/src/app/api/agents/tools/activate_coding_agents/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/requirement-*.test.ts',

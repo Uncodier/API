@@ -1,89 +1,47 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { canAccessSite } from '@/lib/security/site-access';
-import { authorizeProcurementWorkflowInstanceRead } from '@/lib/services/workflow-robot/procurement-access';
+import { resolveToolRequestPrincipal, canToolPrincipalAccessSite } from '@/lib/security/tool-request-principal';
+import { assistantInstanceAccess, assistantUserDatabase } from '@/lib/security/assistant-instance-access';
+import { planReaderColumns, planReaderView } from '@/app/api/agents/tools/instance_plan/reader-view';
 import { createPlan } from './create';
 
-// ------------------------------------------------------------------------------------
-// GET /api/instances/[id]/plans
-// Retrieves plans for a specific instance
-// ------------------------------------------------------------------------------------
+const filters = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+  status: z.enum(['pending','active','in_progress','paused','blocked','completed','cancelled','failed']).optional(),
+  plan_type: z.enum(['objective','task']).optional() }).strict();
+const reply = (body: unknown, status: number) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
+type Context = { params: Promise<{ id: string }> };
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function GET(request: Request, { params }: Context) {
   try {
+    const principal = await resolveToolRequestPrincipal(request);
+    if (!principal) return reply({ error: 'Authentication required' }, 401);
     const { id } = await params;
-
-    if (!id) {
-      return NextResponse.json(
-        { error: 'El parámetro id es requerido' },
-        { status: 400 }
-      );
+    const search = new URL(request.url).searchParams;
+    const parsed = filters.safeParse(Object.fromEntries(search));
+    if (!z.string().uuid().safeParse(id).success || !parsed.success || [...search.keys()].some(k => search.getAll(k).length !== 1)) {
+      return reply({ error: 'Invalid instance plan filters' }, 400);
     }
-
-    const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '50', 10);
-    const offset = parseInt(searchParams.get('offset') || '0', 10);
-    const status = searchParams.get('status');
-    const planType = searchParams.get('plan_type');
-
-    // Verify instance exists
-    const { data: instance, error: instanceError } = await supabaseAdmin
-      .from('remote_instances')
-      .select('id, site_id')
-      .eq('id', id)
-      .single();
-
-    if (instanceError || !instance) {
-      return NextResponse.json(
-        { error: 'Instancia no encontrada' },
-        { status: 404 }
-      );
-    }
-
-    if (!await canAccessSite(request, instance.site_id)
-      || !await authorizeProcurementWorkflowInstanceRead(request, id, instance.site_id)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-    }
-
-    // Query plans
-    let query = supabaseAdmin
-      .from('instance_plans')
-      .select('*')
-      .eq('instance_id', id)
-      .order('created_at', { ascending: false });
-
+    // A browser token reads both rows through RLS. For a site key, the access
+    // helper also checks the verified key actor owns the instance.
+    const db = principal.userSession ? assistantUserDatabase(request) : supabaseAdmin;
+    const { data: instance, error } = await db.from('remote_instances').select('id,site_id,user_id').eq('id',id).maybeSingle();
+    if (error) return reply({ error: 'Plan list unavailable' }, 503);
+    if (!instance || !await canToolPrincipalAccessSite(principal, instance.site_id)) return reply({ error: 'Instance unavailable' }, 404);
+    const access = await assistantInstanceAccess(request, principal, instance);
+    if (access !== 200) return reply({ error: 'Instance unavailable' }, access);
+    const { limit, offset, status, plan_type } = parsed.data;
+    let query = db.from('instance_plans').select(planReaderColumns).eq('site_id', instance.site_id).eq('instance_id', id);
+    if (!principal.internal && !principal.userSession) query = query.eq('user_id', principal.userId!);
     if (status) query = query.eq('status', status);
-    if (planType) query = query.eq('plan_type', planType);
-
-    const { data: plans, error: plansError } = await query
-      .range(offset, offset + limit - 1);
-
-    if (plansError) {
-      console.error('Error fetching plans:', plansError.message);
-      return NextResponse.json(
-        { error: 'Error al obtener los planes' },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({ plans, limit, offset }, { status: 200 });
-  } catch (err: any) {
-    console.error('Error in GET /api/instances/[id]/plans:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
-  }
+    if (plan_type) query = query.eq('plan_type', plan_type);
+    const result = await query.order('created_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + limit - 1);
+    if (result.error) return reply({ error: 'Plan list unavailable' }, 503);
+    return reply({ plans: result.data.map(planReaderView), limit, offset }, 200);
+  } catch { return reply({ error: 'Plan list unavailable' }, 503); }
 }
 
-// ------------------------------------------------------------------------------------
-// POST /api/instances/[id]/plans
-// Creates a new plan for the instance
-// ------------------------------------------------------------------------------------
-
-export async function POST(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function POST(request: Request, { params }: Context) {
   return createPlan(request, (await params).id);
 }

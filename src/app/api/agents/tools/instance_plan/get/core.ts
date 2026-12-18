@@ -1,5 +1,7 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { z } from 'zod';
+import { planReaderColumns, planReaderView } from '../reader-view';
+import type { assistantUserDatabase } from '@/lib/security/assistant-instance-access';
 import {
   canReadProcurementWorkflowInstanceAsActor,
   filterAccessibleProcurementWorkflowInstances,
@@ -22,9 +24,10 @@ export class InstancePlansReadForbiddenError extends Error {
 /** Scope is supplied by the authenticated route or host closure, never tool filters. */
 export async function getInstancePlansCore(
   filters: Record<string, unknown>,
-  scope?: { userId: string | null; internal: boolean },
+  scope?: { userId: string | null; internal: boolean; sessionDb?: ReturnType<typeof assistantUserDatabase>; ownPlansOnly?: boolean },
 ) {
   const validatedFilters = GetInstancePlansSchema.parse(filters);
+  const db = scope?.sessionDb ?? supabaseAdmin;
 
   let accessibleInstanceIds: string[] | undefined;
   if (!scope?.internal) {
@@ -38,9 +41,9 @@ export async function getInstancePlansCore(
       // Page the candidates so the database's default row cap cannot hide accessible plans.
       const instanceIds: string[] = [];
       for (let offset = 0; ; offset += 1000) {
-        const { data: instances, error } = await supabaseAdmin.from('remote_instances')
-          .select('id').eq('site_id', validatedFilters.site_id)
-          .order('id', { ascending: true }).range(offset, offset + 999);
+        let candidates = db.from('remote_instances').select('id').eq('site_id', validatedFilters.site_id);
+        if (scope?.ownPlansOnly) candidates = candidates.eq('user_id', userId!);
+        const { data: instances, error } = await candidates.order('id', { ascending: true }).range(offset, offset + 999);
         if (error) throw new Error('Cannot verify instance plan access');
         instanceIds.push(...(instances || []).map(instance => instance.id));
         if (!instances || instances.length < 1000) break;
@@ -62,9 +65,9 @@ export async function getInstancePlansCore(
     }
   }
 
-  let query = supabaseAdmin
+  let query = db
     .from('instance_plans')
-    .select('*', { count: 'exact' });
+    .select(planReaderColumns, { count: 'exact' });
 
   if (validatedFilters.instance_id) {
     query = query.eq('instance_id', validatedFilters.instance_id);
@@ -78,6 +81,7 @@ export async function getInstancePlansCore(
   if (validatedFilters.user_id) {
     query = query.eq('user_id', validatedFilters.user_id);
   }
+  if (scope?.ownPlansOnly) query = query.eq('user_id', scope.userId!);
   if (validatedFilters.agent_id) {
     query = query.eq('agent_id', validatedFilters.agent_id);
   }
@@ -99,7 +103,7 @@ export async function getInstancePlansCore(
   return {
     success: true,
     data: {
-      plans: data,
+      plans: data.map(planReaderView),
       pagination: {
         total: count,
         count: data.length,
