@@ -20,7 +20,7 @@ function fixture() {
     expect(options).toEqual({ trustedRunner: true, expectedUpdatedAt: h.persisted.updated_at, orphanActorId: claim.user_id });
     return write(patch, options);
   });
-  const run = (last: false | 'step' | 'workflow' = false) => h.planSteps.executePlanStep(h.context, { id: claim.plan_id }, { id: 'step-1' }, undefined, token, claim, last);
+  const run = (legacyFlag?: false | 'step' | 'workflow') => h.planSteps.executePlanStep(h.context, { id: claim.plan_id }, { id: 'step-1' }, undefined, token, claim, legacyFlag);
   const startManually = () => {
     // The explicit start receipt has reactivated this same plan. Do not replace
     // the persisted step or its checkpoint when switching execution hosts.
@@ -38,6 +38,27 @@ function fixture() {
 
 const call = (id = randomUUID()) => ({id, name:'record', args:{}});
 const modelInput = { system:'', messages:[], tools:[], maxOutputTokens:1 };
+
+it.each(['manual', 'orphan'])('preserves the complete pre-dispatch checkpoint and reports a measured overflow for %s', async host => {
+  const { h, run, claim, startManually } = fixture();
+  const history = [{ role: 'system', content: 'Original step rules' }, { role: 'user', content: 'Original step task' },
+    { role: 'assistant', tool_calls: [{ id: 'r', function: { name: 'read', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'r', content: 'Confirmed observation from a prior turn' }];
+  Object.assign(h.persisted.steps[0], { status: 'in_progress', result: { assistant_execution: { state: 'exhausted', version: 1,
+    resultContractVersion: 2, orphan_plan_claim_id: claim.claim_id, messages: history, turns: 42 } } });
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, input) => {
+    expect(ctx.executionOptions).toMatchObject({ plan_id: claim.plan_id, step_id: 'step-1' });
+    input[1].content = 'hydrated runtime-only value';
+    return { isDone: false, planContextOverflow: true, messages: [], text: '' };
+  });
+  const outcome = await (host === 'manual' ? startManually()() : run());
+  expect(outcome).toMatchObject({ executionStatus: 'context_overflow', isDone: false, messages: [], text: '', turns: 0 });
+  expect(h.persisted.status).toBe('paused');
+  expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({ state: 'exhausted', messages: history, turns: 42 });
+  expect(h.persisted.steps[0].error_message).toContain('No turn was dispatched');
+  expect(h.persisted.steps[1].status).toBe('pending');
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+});
 function nativeRecord(policy: ReturnType<typeof orphanToolPolicy>, action: string, execute: () => Promise<any>) {
   const id = randomUUID();
   const [record] = policy.decorate([{name:'record',description:'',parameters:{},execute:async () => {
@@ -101,58 +122,59 @@ it.each(['claim', 'redis', 'cas'])('never overwrites or replays an unconfirmed e
   expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
 });
 
-it.each(['needs_input', 'progress_report', 'failed', 'paused'])('saves closing %s truthfully without starting the next step', async status => {
+it.each(['needs_input', 'plain text', 'failed', 'paused'])('ignores a legacy reporting flag and saves %s without starting the next step', async status => {
   const { h, run } = fixture();
   const secret = randomUUID(), progress = 'Inventory collected; verification remains';
   h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
-    if (status === 'progress_report') return h.result(messages, true, 'Plain text is not completion');
+    if (status === 'plain text') return h.result(messages, true, 'Plain text is not completion');
     return h.reportTurn(ctx, messages, status === 'needs_input' ? { status, question:'Which inventory?' }
       : { status, summary: `${progress}. Bearer ${secret}` });
   });
   const outcome = await run('step');
-  expect(outcome).toMatchObject({ executionStatus: status === 'needs_input' ? status : 'progress_report',
-    isDone: false, resumeFromStepId:'step-1' });
+  expect(outcome).toMatchObject({ executionStatus: status === 'needs_input' ? status : 'checkpointed',
+    isDone: false, turns: 1, text: status === 'needs_input' ? 'Which inventory?' : '', messages: [] });
   if (status === 'failed' || status === 'paused') {
-    expect(outcome.text).toContain(progress);
     expect(JSON.stringify(outcome)).not.toContain(secret);
-    expect(h.persisted.steps[0].actual_output).toBe(outcome.text);
+    expect(h.persisted.steps[0].actual_output).toContain(progress);
     expect(JSON.stringify(h.persisted)).not.toContain(secret);
   }
-  expect(h.persisted.status).toBe('paused');
+  expect(h.persisted.status).toBe(status === 'needs_input' ? 'paused' : 'in_progress');
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
   expect(h.persisted.steps[0]).toMatchObject({ status: 'in_progress', completed_at: null, result: { assistant_execution: { state: 'exhausted' } } });
   expect(h.persisted.steps[1].status).toBe('pending');
 });
 
-it.each(['answer', 'completed', 'truncated'] as const)('uses one report-only inference on confirmed evidence: %s', async outcome => {
+it.each(['answer', 'completed', 'truncated'] as const)('runs an ordinary inference with the authorized tools on saved evidence even with a legacy workflow flag: %s', async outcome => {
   const { h, run } = fixture();
   const receipt = { role: 'tool', name: 'instance_history', tool_call_id: randomUUID(), content: 'Confirmed inventory' };
   h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => h.result([...messages, receipt]));
   expect((await run()).executionStatus).toBe('checkpointed');
   const t = turn();
   const text = 'Inventario verificado. Falta contrastar los candidatos.';
+  t.getTools.mockImplementationOnce(async (...args) => args[11]([...args[3],
+    {name:'instance_history', description:'Read earlier observations', parameters:{}, execute:async () => ({})}]));
   t.executor.mockImplementationOnce(async (messages, _instance, options) => {
     expect(messages).toContainEqual(receipt);
-    expect(options.system_prompt).toContain('FINAL REPORTING TURN');
+    expect(options.system_prompt).not.toContain('FINAL REPORTING TURN');
     expect(options.use_sdk_tools).toBe(false);
-    expect(options.custom_tools.map((tool: any) => tool.name)).toEqual(['plan_result']);
+    expect(options.custom_tools.map((tool: any) => tool.name)).toEqual(['plan_result','instance_history']);
     await options.executionBoundary.beforeModel(modelInput);
     if (outcome === 'completed') await options.custom_tools[0].execute({ status: 'completed', summary: 'Inventory delivered.' });
     return h.result([...messages, {role:'assistant', content:text}], outcome !== 'truncated', text);
   });
   h.processAssistantTurn.mockImplementationOnce(t.run);
-  const result = await run('step');
-  expect(t.getTools).not.toHaveBeenCalled();
+  const result = await run('workflow');
+  expect(t.getTools).toHaveBeenCalledTimes(1);
   expect(t.executor).toHaveBeenCalledTimes(1);
+  expect(h.persisted.status).toBe('in_progress');
+  expect(h.persisted.steps[1].status).toBe('pending');
   if (outcome === 'completed') {
     expect(result).toMatchObject({executionStatus:'completed', isDone:true});
     expect(h.persisted.steps[0]).toMatchObject({status:'completed', actual_output:'Inventory delivered.'});
   } else {
-    expect(result).toMatchObject({executionStatus:'progress_report', isDone:false, resumeFromStepId:'step-1'});
-    if (outcome === 'answer') expect(result.text).toBe(text);
-    else expect(result.text).toMatch(/incomplete/i);
-    expect(h.persisted.status).toBe('paused');
-    expect(h.persisted.steps[0]).toMatchObject({status:'in_progress', actual_output:result.text, completed_at:null,
-      result:{assistant_execution:{state:'exhausted', turns:2, messages:expect.arrayContaining([receipt])}}});
+    expect(result).toMatchObject({executionStatus:'checkpointed', isDone:false, text:'', messages:[], turns:1});
+    expect(h.persisted.steps[0]).toMatchObject({status:'in_progress', completed_at:null,
+      result:{assistant_execution:{state:'exhausted', turns:2, messages:expect.arrayContaining([receipt,{role:'assistant',content:text}])}}});
   }
 });
 
@@ -169,7 +191,7 @@ it.each([false,true])('saves only pre-effect history on site admission denial (r
     await checkSiteInferenceAdmission(options.executionBoundary, async () => {throw new InsufficientCreditsError('Site admission denied');});
   });
   h.processAssistantTurn.mockImplementationOnce(t.run);
-  expect(await run()).toMatchObject({ executionStatus:'exhausted', creditExhausted:true, turns:0 });
+  expect(await run()).toMatchObject({ executionStatus:'insufficient_credits', turns:0, text:'', messages:[] });
   const cp = h.persisted.steps[0].result.assistant_execution;
   expect(cp).toMatchObject({ version:1, state:'exhausted', manualResumeOnly:true, orphan_plan_claim_id:claim.claim_id,
     resultContractVersion:2, turns:resuming ? 1 : 0 });
@@ -415,18 +437,18 @@ function recordTurn(h: ReturnType<typeof harness>, write: () => Promise<any>) {
   };
 }
 
-it('continues the failed step with its actual receipt and bounded report, then hands the result to the next step', async () => {
+it.each(['failed', 'paused'])('continues the %s step with its actual receipt and bounded report, then hands the result to the next step', async status => {
   const {h,run,claim,token} = fixture(), id = randomUUID(), secret = randomUUID();
   const write = jest.fn(async () => ({success:true,data:{id}}));
   h.processAssistantTurn.mockImplementationOnce(recordTurn(h, write));
   expect((await run()).executionStatus).toBe('checkpointed');
   h.processAssistantTurn.mockImplementationOnce((ctx, messages) => h.reportTurn(ctx, messages,
-    { status:'failed', summary:`Need review\nBearer ${secret}\u0000 ${'a'.repeat(4500)}` }));
+    { status, summary:`Need review\nBearer ${secret}\u0000 ${'a'.repeat(4500)}` }));
   const partial = await run();
   expect(partial.executionStatus).toBe('checkpointed');
   expect(JSON.stringify(partial)).not.toContain(secret);
   const saved = h.persisted.steps[0];
-  expect(saved).toMatchObject({status:'in_progress',retry_count:1,completed_at:null});
+  expect(saved).toMatchObject({status:'in_progress',retry_count:status === 'failed' ? 1 : 0,completed_at:null});
   const prior = clone(saved.result.assistant_execution.messages);
   expect(JSON.stringify(saved)).not.toContain(secret);
   expect(saved.actual_output).toHaveLength(2000);
@@ -439,14 +461,14 @@ it('continues the failed step with its actual receipt and bounded report, then h
     return recordTurn(h, write)(ctx, messages);
   }).mockImplementationOnce(async (ctx, messages) => {
     expect(JSON.parse(messages.at(-1).content).orphan_effect_receipt.reused).toBe(true);
-    return h.reportTurn(ctx, messages, {status:'completed',summary:'Verified inventory'});
+    return h.reportTurn(ctx, messages, {status:'completed',summary:'Verified inventory. ' + 'row;'.repeat(300)});
   });
   expect((await run()).executionStatus).toBe('checkpointed');
   expect((await run()).executionStatus).toBe('completed'); expect(write).toHaveBeenCalledTimes(1);
   h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
     const evidence = messages.at(-1);
     expect(evidence).toMatchObject({role:'user'});
-    for (const value of ['Prior completed steps', 'Verified inventory', id]) expect(evidence.content).toContain(value);
+    for (const value of ['Prior completed steps', 'Verified inventory', id, '"output_is_preview":true', 'history in pages']) expect(evidence.content).toContain(value);
     expect(ctx.systemPrompt).not.toContain(id);
     return h.reportTurn(ctx, messages, {status:'completed',summary:'Review delivered'});
   });
@@ -500,11 +522,13 @@ it.each(['completed', 'needs_input', 'paused'])('manually resumes the saved orph
   expect((await run()).executionStatus).toBe('checkpointed');
   const observation = clone(h.persisted.steps[0].result.assistant_execution.messages.at(-1));
   h.processAssistantTurn.mockImplementationOnce((ctx, messages) => h.reportTurn(ctx, messages, { status:'failed', summary:'Review remains.' }));
-  expect((await run('step')).executionStatus).toBe('progress_report');
+  expect((await run('step')).executionStatus).toBe('checkpointed');
   const step = h.persisted.steps[0];
   expect(step.result.assistant_execution).toMatchObject({ orphan_plan_claim_id:claim.claim_id, state:'exhausted', turns:2 });
-  expect(h.persisted.status).toBe('paused');
+  expect(h.persisted.status).toBe('in_progress');
 
+  // A user pause, not an arbitrary turn count, can end the scheduler's claim.
+  h.persisted.status = 'paused';
   const resume = startManually();
   for (let attempt = 1; attempt <= 3; attempt++) {
     const history = clone(step.result.assistant_execution.messages), summary = `Remaining limitation ${attempt}`;
@@ -524,14 +548,14 @@ it.each(['completed', 'needs_input', 'paused'])('manually resumes the saved orph
   h.processAssistantTurn.mockImplementationOnce((ctx, messages) => h.reportTurn(ctx, messages,
     status === 'needs_input' ? { status, question } : { status, summary }));
   const decision = await resume();
-  expect(decision).toMatchObject({ executionStatus:status === 'paused' ? 'progress_report' : status,
-    isDone:status === 'completed', text:status === 'needs_input' ? question : summary });
+  expect(decision).toMatchObject({ executionStatus:status === 'paused' ? 'checkpointed' : status,
+    isDone:status === 'completed', text:status === 'needs_input' ? question : status === 'paused' ? '' : summary });
   if (status === 'completed') {
     expect(step).toMatchObject({ status:'completed', actual_output:summary, result:{assistant_execution:null} });
   } else {
     expect(step).toMatchObject({ status:'in_progress', completed_at:null, result:{assistant_execution:{ state:'exhausted',
       messages:expect.arrayContaining([observation]), ...(status === 'needs_input' && {awaitingInput:true}) }} });
-    if (status === 'paused') expect(h.persisted.status).toBe('paused');
+    if (status === 'paused') expect(h.persisted.status).toBe('in_progress');
   }
   expect(h.persisted.steps[1].status).toBe('pending');
   expect(h.confirmedPlanControlStart).toHaveBeenCalledTimes(4);
@@ -549,6 +573,29 @@ it('never uses a failed report to release a write whose receipt was dropped', as
   expect(h.persisted.steps[0].retry_count).toBeUndefined();
   await expect(run()).rejects.toThrow('uncertain');
   expect(write).toHaveBeenCalledTimes(1);
+});
+
+it.each(['cancelled', 'denied', 'lost acknowledgement', 'missing report receipt'])('settles an orphan cancellation decision without a repeated inference: %s', async outcome => {
+  const {h,run,claim} = fixture();
+  if (outcome === 'lost acknowledgement') h.cancelStandaloneExecution.mockRejectedValue(new Error('Lost write reply'));
+  else h.cancelStandaloneExecution.mockResolvedValue(outcome);
+  h.processAssistantTurn.mockImplementationOnce(async (ctx,messages) => {
+    const result = await h.reportTurn(ctx, messages, {status:'cancelled',summary:'The only authorized source no longer exists.'});
+    if (outcome === 'missing report receipt') result.steps[0].toolResults.pop();
+    return result;
+  });
+  const decision = await run();
+  expect(decision.executionStatus).toBe(outcome === 'cancelled' ? 'cancelled' : outcome === 'denied' ? 'progress_report' :
+    outcome === 'lost acknowledgement' ? 'cancellation_unconfirmed' : 'reconciliation_required');
+  if (outcome === 'denied') {
+    expect(decision.text).toBe('The only authorized source no longer exists.');
+    expect(h.persisted.status).toBe('paused');
+    expect(h.persisted.steps[0]).toMatchObject({actual_output:decision.text, error_message:expect.stringContaining('lacks cancellation authority')});
+  }
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+  expect(h.cancelStandaloneExecution).toHaveBeenCalledTimes(outcome === 'missing report receipt' ? 0 : 1);
+  if (outcome !== 'missing report receipt') expect(h.cancelStandaloneExecution.mock.calls[0][3]).toEqual(claim);
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(outcome === 'denied' ? 2 : 1);
 });
 
 it('does not send an unrecognized host diagnostic to inference', async () => {

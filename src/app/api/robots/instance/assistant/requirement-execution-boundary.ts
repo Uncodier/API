@@ -22,7 +22,10 @@ type AssistantSession = HarnessSession & { assistantAuditCursor?: number; assist
 
 const callSchema = z.object({ id: z.string().min(1).max(200), name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
   arguments: z.string().max(100000) });
-const finishSchema = z.object({ summary: z.string().min(1).max(24000), outcome: z.enum(['implemented', 'partial', 'unable']) }).strict();
+const finishSchema = z.object({
+  summary: z.string().max(24000).refine(text => text.trim().length > 0, 'A final answer is required.'),
+  outcome: z.enum(['implemented', 'partial', 'unable']),
+}).strict();
 const historySchema = z.object({ offset: z.number().int().min(0).safe(),
   limit: z.number().int().min(1).max(10).optional(), contentOffset: z.number().int().min(0).safe().optional() }).strict()
   .transform(page => ({ ...page, limit: page.limit ?? (page.contentOffset === undefined ? 5 : 1) }))
@@ -53,7 +56,7 @@ export function createRequirementExecutionBoundary(input: Input): {
   let firstBoundaryFailure: Error | undefined;
   let awaitingModel = false;
   let executing: { call: ToolCall; args: Record<string, unknown>; adapterUsed: boolean } | undefined;
-  let finishOutcome: string | undefined;
+  let acceptedFinish: { id: string; answer: z.infer<typeof finishSchema> } | undefined;
   let checkpointAttempted = false;
   const tools = new Map(input.tools.map(tool => [tool.name, tool]));
   // Retired name stays reserved only to absorb historical calls without dispatch.
@@ -159,6 +162,20 @@ export function createRequirementExecutionBoundary(input: Input): {
     await active();
   };
 
+  const completeFinish = async (id: string, answer: z.infer<typeof finishSchema>) => {
+    await checkpoint();
+    await active();
+    // The finish receipt is already durable. Retry only delivery with the same
+    // session/call key, never inference or the operations reported by the model.
+    try {
+      await input.writeLog({ key: `finish-answer:${id}`, log_type: 'agent_action', message: input.redact(answer.summary),
+        details: { response_type: 'assistant_response', source: 'finish_task', outcome: answer.outcome } });
+    } catch { throw new AssistantExecutionBoundaryError('canonical_audit_unavailable'); }
+    session.status = 'completed'; session.reason = answer.outcome;
+    await save();
+    acceptedFinish = undefined;
+  };
+
   const recoverCanonicalCalls = async () => {
     const pending = session.pending;
     const calls = outstanding();
@@ -244,14 +261,12 @@ export function createRequirementExecutionBoundary(input: Input): {
       const finishCall = last?.role === 'tool' && session.messages.flatMap(message => message.toolCalls || [])
         .find(call => call.id === last.toolCallId && call.name === 'finish_task');
       if (finishCall && !session.pending && !outstanding().length) {
-        let accepted = false;
-        try { accepted = JSON.parse(last!.content).ok === true; } catch { /* Not a success receipt. */ }
-        if (accepted) {
-          finishOutcome = finishSchema.parse(effectArgs(JSON.parse(finishCall.arguments))).outcome;
-          await checkpoint();
-          session.status = 'completed'; session.reason = finishOutcome;
-          await save();
-          finishOutcome = undefined;
+        const receipt = JSON.parse(last!.content);
+        if (receipt.ok === true) {
+          const answer = effectArgs(JSON.parse(finishCall.arguments));
+          // A wrapper's generic success is not an accepted finish_task result.
+          if (!sameJson(receipt.output, answer)) return fatal();
+          await completeFinish(finishCall.id, finishSchema.parse(answer));
         }
       }
     }
@@ -280,7 +295,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (outstanding().length !== 1) {
         return { ok: false, error: { code: 'OUTSTANDING_OPERATIONS', message: 'Finish only after outstanding operations are resolved.' } };
       }
-      finishOutcome = finish.outcome;
+      acceptedFinish = { id: executing.call.id, answer: finish };
       return { ok: true, output: finish };
     }
     if (name === 'read_session_history') {
@@ -297,7 +312,7 @@ export function createRequirementExecutionBoundary(input: Input): {
   };
 
   const controlTools = [
-    { name: 'finish_task', description: 'Finish honestly after all operations return. Prose alone does not complete the task.',
+    { name: 'finish_task', description: 'Finish after all operations return. The summary is your final answer to the user: use their language and report the actual results and limitations. Prose alone does not complete the task.',
       parameters: { type: 'object', properties: { summary: { type: 'string' }, outcome: { type: 'string', enum: ['implemented', 'partial', 'unable'] } }, required: ['summary', 'outcome'], additionalProperties: false } },
     { name: 'read_session_history', description: 'Read bounded durable history by zero-based message offset. No raw reasoning; tool calls show identity only. History results are messages-index references, never expanded. Oversized content is an excerpt: nextOffset advances messages; to continue content use the same index as offset, limit 1 and nextContentOffset as contentOffset (UTF-16 units of redacted content). Artifact references still use read_result_artifact.',
       parameters: { type: 'object', properties: { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 10 },
@@ -307,11 +322,12 @@ export function createRequirementExecutionBoundary(input: Input): {
   ].map(tool => ({ ...tool, execute: (args: any) => executeControl(tool.name, args) }));
 
   const boundary: AssistantExecutionBoundary & { redact: (text: string) => string } = {
+    requirementRun: { session_id: session.id, run_id: input.run.runId },
     signal: input.signal,
     redact: input.redact,
     beforeModel: request => guard(async () => {
       await ready();
-      if (executing || session.pending || outstanding().length || finishOutcome) return fatal();
+      if (executing || session.pending || outstanding().length || acceptedFinish) return fatal();
       if (serializedBytes(session) > 2400000) return pause('transcript_storage_budget_exhausted');
       if (!Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens < 1) return fatal();
       // Historical counters are telemetry, not a second consumption budget.
@@ -395,6 +411,8 @@ export function createRequirementExecutionBoundary(input: Input): {
       // Detach wrapper results before redaction; never mutate the canonical tool's object.
       const safeOutput = redactData(JSON.parse(JSON.stringify(output ?? null)), input.redact);
       const result = requirementOperationResult(safeOutput, diagnosticRead);
+      if (call.name === 'finish_task' && result.ok &&
+          (!acceptedFinish || acceptedFinish.id !== call.id || !sameJson(result.output, acceptedFinish.answer))) return fatal();
       const completedLocalCommand = tools.has(call.name) && isCompletedLocalCommand(call.name, safeOutput);
       if (!result.ok && effect === 'write' && result.error?.effectStarted !== false && !completedLocalCommand) {
         result.error = { code: result.error?.code || 'TOOL_ERROR', message: result.error?.message || 'Tool reported failure; inspect its effects under the recovery policy.', ...result.error, ambiguous: true };
@@ -410,7 +428,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       session.messages.push(receipt);
       delete session.pending;
       session.assistantAuditCursor = session.messages.length;
-      if (call.name === 'finish_task' && !result.ok) finishOutcome = undefined;
+      if (call.name === 'finish_task' && !result.ok) acceptedFinish = undefined;
       await save();
       return diagnosticRead ? result : safeOutput;
     }),
@@ -419,12 +437,8 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (session.status === 'completed') return;
       // Incremental assistant batches and bounded durable receipts are authoritative.
       // Do not replace them with provider context compaction or unbounded wrapper output.
-      if (finishOutcome) {
-        await checkpoint();
-        session.status = 'completed'; session.reason = finishOutcome;
-      }
+      if (acceptedFinish) return completeFinish(acceptedFinish.id, acceptedFinish.answer);
       await save();
-      finishOutcome = undefined;
     }),
     onStepError: error => guard(async () => {
       // This is the secondary canonical timeline, not the dispatch/result journal.

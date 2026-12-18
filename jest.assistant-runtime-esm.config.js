@@ -21,6 +21,8 @@ export default {
     '<rootDir>/src/lib/services/workflow-robot/__tests__/procurement-access.test.ts',
     '<rootDir>/src/lib/services/workflow-robot/__tests__/procurement-history-access.test.ts',
     '<rootDir>/src/lib/services/workflow-robot/__tests__/dispatch-idempotency.test.ts',
-    '<rootDir>/src/app/api/workflows/[instanceId]/runs/__tests__/route.test.ts',
+    '<rootDir>/src/lib/services/workflow-robot/__tests__/route-access.test.ts',
+    '<rootDir>/src/app/api/workflows/*/{test,runs}/__tests__/route.test.ts',
+    '<rootDir>/src/app/api/workflows/triggers/dispatch/__tests__/route.test.ts',
   ],
 };

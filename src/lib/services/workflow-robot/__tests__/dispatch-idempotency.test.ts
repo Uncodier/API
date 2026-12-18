@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto';
 
 const from = jest.fn();
 const materializeRunFromGraph = jest.fn();
-const runWorkflowPlan = jest.fn();
+const enqueueWorkflowPlan = jest.fn();
+const after = jest.fn();
+jest.unstable_mockModule('next/server', () => ({ after }));
 const assertProcurementWorkflowActorAccess = jest.fn();
 jest.unstable_mockModule('../procurement-access', () => ({
   assertProcurementWorkflowActorAccess,
@@ -12,8 +14,8 @@ jest.unstable_mockModule('../procurement-access', () => ({
 }));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
 jest.unstable_mockModule('../materialize', () => ({ materializeRunFromGraph }));
-jest.unstable_mockModule('../run-plan', () => ({ runWorkflowPlan }));
-const { dispatchWorkflowEvent } = await import('../dispatch');
+jest.unstable_mockModule('../enqueue', () => ({ enqueueWorkflowPlan }));
+const { dispatchWorkflowEvent, fireWorkflowDispatch } = await import('../dispatch');
 
 const trigger = {
   id: 'trigger-1', instance_id: 'instance-1', template_plan_id: 'template-1',
@@ -35,7 +37,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   queryFor();
   materializeRunFromGraph.mockResolvedValue({ run_plan_id: 'run-1', steps: [{ id: 'step-1' }] });
-  runWorkflowPlan.mockResolvedValue(undefined);
+  enqueueWorkflowPlan.mockResolvedValue(undefined);
   assertProcurementWorkflowActorAccess.mockResolvedValue(undefined);
 });
 
@@ -84,7 +86,7 @@ it('skips an already materialized retry rather than launching it again', async (
   });
   expect(await dispatchWorkflowEvent(event)).toEqual({ started: 1, skipped: 0 });
   expect(await dispatchWorkflowEvent(event)).toEqual({ started: 0, skipped: 1 });
-  expect(runWorkflowPlan).toHaveBeenCalledTimes(1);
+  expect(enqueueWorkflowPlan.mock.calls).toEqual([['run-1']]);
 });
 
 it('checks the canonical instance actor before materializing a procurement event', async () => {
@@ -109,5 +111,19 @@ it('checks the canonical instance actor before materializing a procurement event
 it('preserves materializer-directed resume on a retry with the same identity', async () => {
   materializeRunFromGraph.mockResolvedValue({ run_plan_id: 'run-1', steps: [], resume_existing_run: true });
   expect(await dispatchWorkflowEvent(event)).toEqual({ started: 1, skipped: 0 });
-  expect(runWorkflowPlan).toHaveBeenCalledWith('run-1');
+  expect(enqueueWorkflowPlan.mock.calls).toEqual([['run-1']]);
+});
+
+it('does not count unacknowledged enqueue or submit a replacement', async () => {
+  enqueueWorkflowPlan.mockRejectedValueOnce(new Error('unconfirmed'));
+  expect(await dispatchWorkflowEvent(event)).toEqual({ started: 0, skipped: 0, unconfirmed: 1 });
+  expect(enqueueWorkflowPlan.mock.calls).toEqual([['run-1']]);
+});
+
+it.each([true, false])('registers a single admission promise without redispatch (request context: %s)', async inRequest => {
+  if (!inRequest) after.mockImplementationOnce(() => { throw new Error('No Next request'); });
+  fireWorkflowDispatch(event);
+  expect(after).toHaveBeenCalledTimes(1);
+  await expect(after.mock.calls[0][0]).resolves.toEqual({ started: 1, skipped: 0 });
+  expect(enqueueWorkflowPlan.mock.calls).toEqual([['run-1']]);
 });

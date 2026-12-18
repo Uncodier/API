@@ -320,10 +320,55 @@ describe('canonical requirement execution durability boundary (offline)', () => 
     expect(await f.control('finish_task', 'finish-early', args)).toMatchObject({ ok: false });
     expect(f.adapter.getSession().status).toBe('running');
     await f.execute('read', 'read', {}, async () => ({ ok: true })); await f.adapter.boundary.afterTurn([]);
+    expect(f.logs.some(log => log.details?.response_type === 'assistant_response')).toBe(false);
     await f.model([{ id: 'finish', name: 'finish_task', args }]); await f.control('finish_task', 'finish', args);
     expect(f.adapter.getSession().status).toBe('running');
     await f.adapter.finish();
     expect(f.adapter.getSession()).toMatchObject({ status: 'completed', reason: 'partial' });
+    expect(f.logs.at(-1)).toMatchObject({ log_type: 'agent_action', message: args.summary,
+      details: { source: 'finish_task', response_type: 'assistant_response', outcome: 'partial' } });
+  });
+
+  test('blank finish summary is not a delivered reply or a completed task', async () => {
+    const f = fixture(); await f.adapter.initialize();
+    const args = { summary: ' \n ', outcome: 'implemented' };
+    await f.model([{ id: 'blank', name: 'finish_task', args }]);
+    expect(await f.control('finish_task', 'blank', args)).toMatchObject({ ok: false });
+    await f.adapter.finish();
+    expect(f.adapter.getSession().status).toBe('running');
+    expect(f.logs.some(log => log.details?.response_type === 'assistant_response')).toBe(false);
+  });
+
+  test('a success from a different wrapper cannot publish a proposed finish, even on recovery', async () => {
+    const f = fixture(); await f.adapter.initialize();
+    const args = { summary: 'This proposal was not accepted.', outcome: 'implemented' };
+    await f.model([{ id: 'proposed', name: 'finish_task', args }]);
+    await expect(f.execute('finish_task', 'proposed', args, async () => ({ success: true })))
+      .rejects.toBeInstanceOf(AssistantExecutionBoundaryError);
+    const session = f.adapter.getSession();
+    delete session.pending;
+    session.messages.push({ role: 'tool', toolCallId: 'proposed', content: JSON.stringify({ ok: true, output: { success: true } }) });
+    const next = createRequirementExecutionBoundary({ ...f.input, session });
+    await expect(next.initialize()).rejects.toBeInstanceOf(AssistantExecutionBoundaryError);
+    expect(f.logs.some(log => log.details?.response_type === 'assistant_response')).toBe(false);
+  });
+
+  test('lost finish-answer acknowledgement redelivers the same model reply without another turn', async () => {
+    const f = fixture(); await f.adapter.initialize();
+    const args = { summary: 'Guardé una referencia de mercado; las demás están pendientes.', outcome: 'partial' };
+    await f.model([{ id: 'reply', name: 'finish_task', args }]);
+    await f.control('finish_task', 'reply', args);
+    f.writeLog.mockRejectedValueOnce(new Error('Lost acknowledgement'));
+    await expect(f.adapter.finish()).rejects.toMatchObject({ code: 'canonical_audit_unavailable' });
+    const attempted = f.writeLog.mock.calls.at(-1)![0];
+    const saved = f.adapter.getSession();
+    expect(saved).toMatchObject({ status: 'running', turns: 1 });
+    const resumed = createRequirementExecutionBoundary({ ...f.input, session: saved });
+    await resumed.initialize(); await resumed.finish();
+    expect(resumed.getSession()).toMatchObject({ status: 'completed', reason: 'partial', turns: 1, messages: saved.messages });
+    const replies = f.logs.filter(log => log.details?.response_type === 'assistant_response');
+    expect(replies).toEqual([attempted]);
+    expect(replies[0].message).toBe(args.summary);
   });
 
   test('retired reconciliation is not advertised, never calls callbacks, and cannot unblock an uncertain write', async () => {

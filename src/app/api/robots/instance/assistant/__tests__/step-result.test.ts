@@ -6,6 +6,7 @@ describe('standalone step result intent', () => {
     { status: 'completed', summary: 'Delivered the analysis.' },
     { status: 'failed', summary: 'Could not obtain required input.' },
     { status: 'paused', summary: 'Collected the inventory; verification is still pending.' },
+    { status: 'cancelled', summary: 'No authorized source can supply the mandatory evidence.' },
     { status: 'needs_input', question: 'Which project should be examined?' },
   ])('records explicit %s intent without external effects', async payload => {
     const capture = createAssistantStepResult();
@@ -24,6 +25,7 @@ describe('standalone step result intent', () => {
 
   it.each([{}, null, { status: 'completed' }, { status: 'paused', summary: ' ' }, { status: 'paused', question: 'Which?' },
     { status: 'needs_input', summary: 'not a question' },
+    { status: 'cancelled', summary: ' ' }, { status: 'cancelled', question: 'Cancel?' },
     { status: 'completed', summary: '', question: 'Which?' }, { status: 'done', summary: 'Done' }])(
     'rejects an invalid result without consuming the result slot: %j', async payload => {
       const capture = createAssistantStepResult();

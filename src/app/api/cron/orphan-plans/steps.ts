@@ -35,11 +35,13 @@ export async function prepareOrphan(claim: OrphanClaim, token: string) {
 prepareOrphan.maxRetries = 0;
 
 /** Keep messages in the acknowledged DB checkpoint, not in workflow control data. */
-export async function orphanTurn(context: AssistantContext, claim: OrphanClaim, token: string, stepId: string, lastTurn: false | 'step' | 'workflow', feedback?: OrphanTurnFeedback) {
+export async function orphanTurn(context: AssistantContext, claim: OrphanClaim, token: string, stepId: string,
+  // Retain the argument position for serialized steps; the old flag grants no authority to stop work.
+  _legacyReportingFlag?: false | 'step' | 'workflow', feedback?: OrphanTurnFeedback) {
   'use step';
   try {
-    const result = await executePlanStep(context, { id: claim.plan_id }, { id: stepId }, undefined, token, claim, lastTurn, feedback);
-    return result.executionStatus === 'exhausted' && result.creditExhausted ? 'insufficient_credits' : result.executionStatus;
+    const result = await executePlanStep(context, { id: claim.plan_id }, { id: stepId }, undefined, token, claim, undefined, feedback);
+    return result.executionStatus;
   } catch (error) {
     return orphanTurnFailure(error);
   }
@@ -47,7 +49,7 @@ export async function orphanTurn(context: AssistantContext, claim: OrphanClaim, 
 orphanTurn.maxRetries = 0;
 
 export type PauseReason = 'interrupted' | 'insufficient_credits' | 'reconciliation_required';
-/** This is the only retryable orphan operation. A retired token is a no-op,
+/** This stop is retryable. A retired token is a no-op,
  * not evidence that our requested stop committed. Never replay the turn. */
 export async function pauseOrphan(claim: OrphanClaim, reason: PauseReason) {
   'use step';

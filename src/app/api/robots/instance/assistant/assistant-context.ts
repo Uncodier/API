@@ -426,7 +426,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     progressContext,
     backlogContext,
     requirementExecution
-      ? 'This turn is executing the host-claimed requirement on its sole runner. Use requirement_plan and requirement_progress for this requirement; do not start another runner. Preserve all user restrictions. Finish with finish_task only after returning the actual result and limitations. A conversational reply is not requirement completion.'
+      ? 'This turn is executing the host-claimed requirement on its sole runner. Use requirement_plan and requirement_progress for this requirement; do not start another runner. Preserve all user restrictions. Finish with finish_task: write the answer to the user in its summary, in their language, distinguishing confirmed results from pending or unverified work. A conversational reply alone is not requirement completion.'
       : directExecution ? DIRECT_EXECUTION_INSTRUCTION : getRequirementWorkflowInstruction(hasLinkedRequirement),
     assets.text,
     ICP_CATEGORY_IDS_INSTRUCTION,

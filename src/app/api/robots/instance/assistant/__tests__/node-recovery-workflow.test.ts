@@ -1,5 +1,3 @@
-import { exhaustedPlanOutcome } from '../workflow-outcomes';
-import { PLAN_WORK_TURNS } from '../plan-turn-budget';
 import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
@@ -38,8 +36,6 @@ function setup() {
     messages, text, isDone, continuation: { responseNodeIds: ['response'] }, steps: [], usage: {}, output: null,
   });
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
-    './workflow-outcomes': { exhaustedPlanOutcome },
-    './plan-turn-budget': { PLAN_WORK_TURNS },
     './private-ask-instruction': { privateAskInstruction },
     './host-screen': { userMessageWithHostScreen },
     workflow: { sleep },

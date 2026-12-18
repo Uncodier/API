@@ -2,473 +2,241 @@ import { isConnectorWorkflow } from '@/app/api/cron/workflows/connector-admissio
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { withAssistantRouting } from '@/app/api/robots/instance/assistant/execution-routing';
 import { getPlanRouting } from './plan-routing';
-import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
-import { updateInstancePlanCore } from '@/app/api/agents/tools/instance_plan/update/core';
-import { processAssistantTurn } from '@/app/api/robots/instance/assistant/assistant-turn';
-import { prepareAssistantContext } from '@/app/api/robots/instance/assistant/steps';
-import { fetchStepLogHistoryText } from '@/app/api/cron/shared/step-history-builder';
-import { ensureWorkflowSandbox, stopWorkflowSandbox } from './sandbox-workspace';
-import {
-  buildWorkflowRetryContext,
-  canRetryStep,
-  interpolateWorkflowText,
-  resolveMaxRetries,
-} from './retry';
-import {
-  claimWorkflowRunExecution,
-  finishWorkflowRunExecution,
-  renewWorkflowRunExecutionClaim,
-} from './execution-claim';
-import {
-  createWorkflowPlanResultCapture,
-  type WorkflowPlanResult,
-  type WorkflowPlanResultCapture,
-} from './plan-result';
-import { workflowStepRequiresBrowser } from './browser';
-import { createWorkflowToolExecutionTracker } from './execution-tracker';
-import { workflowStepStringList } from './step-config';
-import { parseWorkflowExpectedOutputContract } from './result-shape';
-import { shouldRunWorkflowStep, workflowRelationPrompt } from './relation-routing';
-import { buildWorkflowStepPrompt } from './step-prompt';
-import { readWorkflowResultContractVersion } from './result-contract';
+import { claimWorkflowRunExecution, renewWorkflowRunExecutionClaim, finishWorkflowRunExecution } from './execution-claim';
+import { beginWorkflowTurn, clearWorkflowTurn, patchWorkflowPlan, readActiveWorkflowTurn, settleWorkflowTurn,
+  type WorkflowPlanPatch, type WorkflowTurnCheckpoint } from './turn-checkpoint';
 import { assertProcurementWorkflowActorAccess, isProcurementWorkflowTable } from './procurement-access';
+import { shouldRunWorkflowStep } from './relation-routing';
+import { canRetryStep, resolveMaxRetries } from './retry';
+import { hasReportedPatch, previousStepOutputs, reportedPatch, workflowTurnBinding } from './turn-binding';
+import { runStepTurn } from './run-step-turn';
+import { stopWorkflowSandbox } from './sandbox-workspace';
 
-const MAX_WORKFLOW_STEP_TURNS = 10;
-class WorkflowStepResultError extends Error {
-  readonly lastText: string;
-  readonly planResult?: WorkflowPlanResult;
-
-  constructor(message: string, lastText: string, planResult?: WorkflowPlanResult) {
-    super(message);
-    this.name = 'WorkflowStepResultError';
-    this.lastText = lastText;
-    this.planResult = planResult;
-  }
+async function loadPlan(id: string) {
+  const { data, error } = await supabaseAdmin.from('instance_plans').select('*').eq('id', id).single();
+  if (error || !data || data.id !== id) throw new Error('Run plan not found');
+  return data;
 }
 
-async function runStepTurns(
-  context: any,
-  userContent: string,
-  capture: WorkflowPlanResultCapture,
-  deadline?: number,
-): Promise<{ result: WorkflowPlanResult; lastText: string; turns: number }> {
-  let messages: any[] = [{ role: 'user', content: userContent }];
-  let lastText = '';
-  let turns = 0;
-  try {
-    while (turns < MAX_WORKFLOW_STEP_TURNS) {
-      if (deadline && Date.now() >= deadline) {
-        throw new Error('Pre-response workflow time budget exceeded');
-      }
-      turns++;
-      const turn = await processAssistantTurn(context, messages);
-      messages = turn.messages;
-      lastText = turn.text || lastText;
-      const submitted = capture.getResult();
-      if (submitted) {
-        return { result: submitted, lastText, turns };
-      }
-      if (turn.isDone) {
-        messages = [
-          ...messages,
-          {
-            role: 'user',
-            content:
-              'The step has no accepted plan_result. Call plan_result now with the factual terminal status and structured evidence.',
-          },
-        ];
-      }
-    }
-    throw new WorkflowStepResultError(
-      `Workflow step exhausted ${MAX_WORKFLOW_STEP_TURNS} turns without an accepted plan_result.`,
-      lastText,
-    );
-  } catch (err: any) {
-    if (err && typeof err === 'object' && !('lastText' in err)) {
-      err.lastText = lastText;
-    }
-    throw err;
-  }
-}
-
-async function persistStepPatch(plan: any, patch: Record<string, unknown>) {
-  await updateInstancePlanCore({
-    plan_id: plan.id,
-    instance_id: plan.instance_id,
-    site_id: plan.site_id,
-    status: 'in_progress',
-    steps: [patch],
-  });
-}
-
-function parseLegacyStepOutput(value: unknown): unknown {
-  if (typeof value !== 'string') return value ?? null;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-}
-
-function recordPreviousStepOutput(
-  previousOutputs: Record<string, unknown>,
-  step: Record<string, any>,
-): void {
-  const result =
-    step.result && typeof step.result === 'object'
-      ? step.result as Record<string, any>
-      : null;
-  const output = result?.data ?? parseLegacyStepOutput(step.actual_output);
-  previousOutputs[String(step.order)] = {
-    output,
-    summary: result?.summary || step.actual_output || '',
-    status: result?.status || step.status,
-    evidence: Array.isArray(result?.evidence) ? result.evidence : [],
-    title: step.title,
-    ...(step.error_message ? { error: step.error_message } : {}),
-  };
-  previousOutputs[`step_${step.order}`] = output;
-}
-
-export async function runWorkflowPlan(runPlanId: string, options?: { deadline?: number }): Promise<{
-  run_plan_id: string;
-  status: string;
-  steps_completed: number;
-}> {
-  const { data: plan, error } = await supabaseAdmin
-    .from('instance_plans')
-    .select('*')
-    .eq('id', runPlanId)
-    .single();
-  if (error || !plan) throw new Error('Run plan not found');
-  if (!(plan.metadata as any)?.workflow_run) {
-    throw new Error('Plan is not a workflow run');
-  }
-  // Pre-response runs must use advanceBoundedChannelMessageRun. The ordinary
-  // workflow runner loops over steps/retries and its provider fallback is not
-  // abortable; invoking it in an API request can exceed serverless deadlines.
-  if ((plan.metadata as any)?.pre_response_only === true) {
-    throw new Error('Channel message runs require bounded execution');
-  }
+async function admit(plan: any) {
+  if (plan.metadata?.workflow_run !== true) throw new Error('Plan is not a workflow run');
+  if (plan.metadata.pre_response_only === true) throw new Error('Channel message runs require bounded execution');
   if (await isConnectorWorkflow(plan.instance_id)) throw new Error('Scheduled connector runs cannot use the ordinary runner.');
-  const routing = await getPlanRouting(plan.id, plan.site_id);
-  return withAssistantRouting(plan.site_id, routing, () => runRoutedWorkflowPlan(runPlanId, plan, options));
+  if (isProcurementWorkflowTable(plan.metadata.trigger_payload?.table)) {
+    const { data, error } = await supabaseAdmin.from('remote_instances').select('site_id, user_id').eq('id', plan.instance_id).maybeSingle();
+    if (error || !data || data.site_id !== plan.site_id || data.user_id !== plan.user_id) throw new Error('Procurement workflow instance is not accessible');
+    await assertProcurementWorkflowActorAccess(data.site_id, data.user_id);
+  }
 }
 
-async function runRoutedWorkflowPlan(runPlanId: string, plan: any, options?: { deadline?: number }) {
-  const resultContractVersion = readWorkflowResultContractVersion(plan.metadata);
-
-  if (isProcurementWorkflowTable(plan.metadata?.trigger_payload?.table)) {
-    const { data: instance, error: instanceError } = await supabaseAdmin.from('remote_instances')
-      .select('site_id, user_id').eq('id', plan.instance_id).maybeSingle();
-    if (instanceError || !instance || instance.site_id !== plan.site_id || instance.user_id !== plan.user_id) {
-      throw new Error('Procurement workflow instance is not accessible');
+/** Select from acknowledged public results only. Failed steps have an attempt
+ * policy; a healthy step can accumulate arbitrarily many ready turns. */
+function selectStep(steps: any[]): { step: any; skip?: true } | { final: 'failed' | 'completed' } {
+  for (const step of steps) {
+    if (['completed','cancelled'].includes(step.status)) continue;
+    if (!shouldRunWorkflowStep(step, steps)) return { step, skip: true };
+    if (step.status !== 'failed') return { step };
+    // A historical transport exception does not authorize a new attempt or a
+    // downstream error handler (which might itself repeat the uncertain write).
+    if (step.result?.status !== 'failed' || typeof step.result.error?.retryable !== 'boolean') throw new UnsafeWorkflowState();
+    if (step.result.error.retryable && canRetryStep(step.retry_count ?? 0, resolveMaxRetries(step.max_retries))) {
+      return { step };
     }
-    await assertProcurementWorkflowActorAccess(instance.site_id, instance.user_id);
+    if (!steps.some(child => step.metadata?.node_id && child !== step && child.metadata?.parent_node_id === step.metadata.node_id && shouldRunWorkflowStep(child, steps))) {
+      return { final: 'failed' };
+    }
   }
+  return { final: 'completed' };
+}
 
-  const claimed = await claimWorkflowRunExecution(runPlanId);
-  if (!claimed) {
-    return {
-      run_plan_id: runPlanId,
-      status: 'already_running',
-      steps_completed: plan.steps_completed || 0,
+type Result = { run_plan_id: string; status: string; steps_completed: number };
+class LostClaim extends Error {}
+class UnsafeWorkflowState extends Error {}
+const stops = ['credit_exhausted', 'plan_context_overflow', 'provider_rejected', 'no_progress', 'reconciliation_required'];
+function pausedStatus(plan: any): string {
+  const reason = plan.metadata?.workflow_stop_reason;
+  return stops.includes(reason) ? reason : 'paused';
+}
+const active = (status: string) => status === 'pending' || status === 'in_progress';
+const terminal = (s: string): s is 'completed' | 'cancelled' | 'failed' => ['completed','cancelled','failed'].includes(s);
+
+/** Exactly one authorized model turn at most. Only `checkpointed` instructs a
+ * durable caller to enqueue another slice. Do not retry throws or other stops. */
+export async function advanceWorkflowPlan(runPlanId: string, options?: { deadline?: number }): Promise<Result> {
+  const candidate = await loadPlan(runPlanId);
+  await admit(candidate);
+  const stopped = (status: string) => ({ run_plan_id: runPlanId, steps_completed: candidate.steps_completed || 0, status });
+  if (!active(candidate.status) && !terminal(candidate.status)) return stopped(candidate.status === 'paused' ? pausedStatus(candidate) : 'not_runnable');
+  if (options?.deadline !== undefined && Date.now() >= options.deadline) return stopped('deadline_reached');
+  const routing = await getPlanRouting(runPlanId, candidate.site_id);
+  return withAssistantRouting(candidate.site_id, routing, async () => {
+    const claim = await claimWorkflowRunExecution(runPlanId);
+    if (!claim) return { run_plan_id: runPlanId, steps_completed: candidate.steps_completed || 0,
+      status: terminal(candidate.status) || candidate.status === 'paused' ? candidate.status : 'already_running' };
+
+    // Nothing selected from the pre-claim row is executable. It may refer to
+    // the previous step/attempt, before another worker's final acknowledgement.
+    const plan = await loadPlan(runPlanId);
+    const result = (status: string): Result => ({ run_plan_id: runPlanId, status, steps_completed: plan.steps_completed || 0 });
+    if (plan.site_id !== candidate.site_id || plan.instance_id !== candidate.instance_id || plan.user_id !== candidate.user_id) return result('ownership_lost');
+    try { await admit(plan); } catch { return result('admission_denied'); }
+    const token = claim.token;
+    const patch = async (changes: WorkflowPlanPatch) => {
+      plan.updated_at = await patchWorkflowPlan(runPlanId, token, plan.updated_at, changes);
+      const { active_sandbox_id, stop_reason, ...fields } = changes;
+      Object.assign(plan, fields);
+      if (active_sandbox_id) plan.metadata.active_sandbox_id = active_sandbox_id;
+      if (stop_reason) plan.metadata.workflow_stop_reason = stop_reason;
     };
-  }
+    const assertClaim = async () => {
+      if (!await renewWorkflowRunExecutionClaim(runPlanId, token)) throw new LostClaim();
+    };
+    const finish = async (status: 'pending' | 'completed' | 'failed' | 'cancelled', exposed: string = status) => {
+      if (!await finishWorkflowRunExecution(runPlanId, token, status)) return result('ownership_lost');
+      return result(exposed);
+    };
+    const stopSandbox = async () => {
+      if (!plan.metadata.active_sandbox_id) return;
+      await assertClaim(); // never stop a new owner's attached workspace
+      await stopWorkflowSandbox(plan.metadata.active_sandbox_id, { planId: plan.id, siteId: plan.site_id });
+    };
+    const park = async (reason: 'credit_exhausted' | 'plan_context_overflow' | 'provider_rejected' | 'no_progress' | 'reconciliation_required', safe = false) => {
+      if (!active(plan.status)) return result(reason);
+      await patch({ status: 'paused', stop_reason: reason });
+      await stopSandbox();
+      // Only a ready, acknowledged private cursor permits release to pending.
+      // Ambiguous work stays fenced even if someone manually changes the plan.
+      return safe ? await finish('pending', reason) : result(reason);
+    };
 
-  const dryRun = Boolean((plan.metadata as any)?.dry_run);
-  const preResponseOnly = (plan.metadata as any)?.pre_response_only === true;
-  const triggerPayload = ((plan.metadata as any)?.trigger_payload || {}) as Record<string, unknown>;
-  const steps = Array.isArray(plan.steps) ? [...plan.steps] : [];
-  steps.sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
-
-  const previousOutputs: Record<string, unknown> = {};
-  let sandboxId: string | null = null;
-  let sandboxTools: unknown[] = [];
-  let sandboxEnvironmentKeys: string[] = [];
-  let browserReady = false;
-  let anyFailed = false;
-  let completed = 0;
-
-  try {
-    const { error: startError } = await supabaseAdmin
-      .from('instance_plans')
-      .update({
-        status: 'in_progress',
-        started_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', runPlanId);
-    if (startError) {
-      throw new Error(`Failed to mark workflow plan in progress: ${startError.message}`);
-    }
-
-    for (const step of steps) {
-      if (options?.deadline && Date.now() >= options.deadline) {
-        throw new Error('Pre-response workflow time budget exceeded');
+    try {
+      // A different open step is not an absent checkpoint. Check the journal
+      // even if all public steps look complete or a legacy step was reordered.
+      let cp = await readActiveWorkflowTurn(runPlanId, token);
+      if (plan.status === 'cancelled') {
+        // Cancellation stops execution; it is not a receipt for an in-flight
+        // business effect. Keep the private evidence for reconciliation.
+        await stopSandbox();
+        return await finish('cancelled');
       }
-      if (step.status === 'completed' || step.status === 'cancelled') {
-        recordPreviousStepOutput(previousOutputs, step);
-        if (step.status === 'completed') completed++;
-        continue;
+      if (!active(plan.status) && !terminal(plan.status)) {
+        const status = plan.status === 'paused' ? pausedStatus(plan) : 'not_runnable';
+        if (plan.status === 'paused') await stopSandbox();
+        return cp?.phase === 'ready' ? await finish('pending', status) : result(status);
       }
-      if (!shouldRunWorkflowStep(step, steps)) {
-        await persistStepPatch(plan, { id: step.id, status: 'cancelled', completed_at: new Date().toISOString() });
-        step.status = 'cancelled';
-        continue;
+      if (cp?.phase === 'running') return await park('reconciliation_required');
+      if (!Array.isArray(plan.steps)) return await park('reconciliation_required');
+      const steps = [...plan.steps].sort((a, b) => a.order - b.order);
+      if (new Set(steps.map(s => s.id)).size !== steps.length || steps.some(s => typeof s.id !== 'string' || !s.id ||
+        !['pending','in_progress','failed','cancelled','completed'].includes(s.status) ||
+        !Number.isSafeInteger(s.retry_count ?? 0) || (s.retry_count ?? 0) < 0 || (s.status === 'in_progress' && s.id !== cp?.stepId))) {
+        return await park('reconciliation_required');
       }
-      if (!await renewWorkflowRunExecutionClaim(runPlanId, claimed.token)) {
-        throw new Error('Workflow run claim was lost before step execution');
-      }
-
-      const maxRetries = resolveMaxRetries(step.max_retries);
-      if (step.status === 'failed' && !canRetryStep(step.retry_count || 0, maxRetries)) {
-        recordPreviousStepOutput(previousOutputs, step);
-        if (!steps.some((candidate) => step.metadata?.node_id && candidate !== step &&
-          candidate.metadata?.parent_node_id === step.metadata.node_id &&
-          shouldRunWorkflowStep(candidate, steps))) {
-          anyFailed = true;
-          break;
+      const progress = () => {
+        const count = steps.filter(s => s.status === 'completed').length;
+        return { steps_completed: count, progress_percentage: steps.length ? Math.round(count / steps.length * 100) : 100 };
+      };
+      const projectStep = async (step: any, fields: Record<string, unknown>) => {
+        const updated = { ...step, ...fields };
+        const all = plan.steps.map((s: any) => s.id === step.id ? updated : s);
+        steps[steps.indexOf(step)] = updated;
+        await patch({ steps: all, ...progress(), status: 'in_progress',
+          ...(!plan.started_at && { started_at: new Date().toISOString() }) });
+      };
+      const applyReport = async (report: WorkflowTurnCheckpoint) => {
+        const pos = steps.findIndex(s => s.id === report.stepId);
+        const step = steps[pos];
+        if (!step || !report.payload?.result) throw new UnsafeWorkflowState();
+        const payload = report.payload, attempt = step.retry_count ?? 0;
+        const prev = previousStepOutputs(steps, pos);
+        const originalAttempt = step.status === 'failed' ? attempt - 1 : attempt;
+        const alreadyApplied = originalAttempt >= 0 && workflowTurnBinding(plan, step, prev, originalAttempt) === report.binding &&
+          hasReportedPatch(step, payload, originalAttempt);
+        if (!alreadyApplied) {
+          if (!active(plan.status) || step.status !== 'in_progress' || workflowTurnBinding(plan, step, prev) !== report.binding ||
+              !shouldRunWorkflowStep(step, steps)) throw new UnsafeWorkflowState();
+          await projectStep(step, reportedPatch(payload, attempt));
         }
-        continue;
+        // Never clear before the public CAS acknowledgement or an exact readback.
+        await clearWorkflowTurn(runPlanId, token, report.stepId, report.version);
+      };
+
+      let consumed = false;
+      if (cp?.phase === 'reported') {
+        await applyReport(cp);
+        cp = null;
+        consumed = true; // Recovery is a projection-only slice, not a retry.
+      }
+      if (terminal(plan.status)) {
+        if (cp) return result('reconciliation_required');
+        await stopSandbox();
+        return await finish(plan.status);
       }
 
-      const needsBrowser = workflowStepRequiresBrowser(step);
-      const needsSandbox = Boolean(
-        needsBrowser ||
-        step.requires_sandbox ||
-        step.metadata?.requires_sandbox,
-      );
-      if (preResponseOnly && needsSandbox) {
-        // Sandbox and browser tools can make outbound requests and send messages.
-        // Never provision them for a customer pre-response run.
-        throw new Error('Sandbox/browser steps cannot run before a customer response');
-      }
-      const browserAllowedDomains = workflowStepStringList(step, 'browser_allowed_domains');
-      const browserSecretNames = workflowStepStringList(step, 'browser_secret_names');
-      if (needsSandbox) {
-        const ensured = await ensureWorkflowSandbox({
-          runPlanId: plan.id,
-          title: plan.title,
-          requiresBrowser: needsBrowser,
-          browserAllowedDomains,
-          browserSecretNames,
-          instanceId: plan.instance_id,
-          siteId: plan.site_id,
-        });
-        sandboxId = ensured.sandboxId;
-        sandboxTools = ensured.tools;
-        sandboxEnvironmentKeys = ensured.environmentKeys;
-        browserReady = ensured.browserReady;
-      }
-
-      let stepSucceeded = false;
-      while (!stepSucceeded) {
-        await persistStepPatch(plan, {
-          id: step.id,
-          status: 'in_progress',
-          started_at: step.started_at || new Date().toISOString(),
-        });
-
-        const isRetry = (step.retry_count || 0) > 0;
-        let retryContext = '';
-        if (isRetry) {
-          const interpCtx = { trigger: triggerPayload, steps: previousOutputs };
-          const recoveryRaw = typeof step.recovery_plan === 'string' ? step.recovery_plan : '';
-          const historyText = await fetchStepLogHistoryText(plan.instance_id, plan.id, step.id, plan.site_id);
-          retryContext = buildWorkflowRetryContext({
-            errorMessage: step.error_message || 'Unknown error',
-            retryCount: step.retry_count || 0,
-            maxRetries,
-            lastOutput: step.actual_output,
-            step: { id: step.id, order: step.order, title: step.title },
-            triggerSnippet: JSON.stringify(triggerPayload || {}, null, 2),
-            historyText,
-            recoveryPlan: recoveryRaw
-              ? interpolateWorkflowText(recoveryRaw, interpCtx)
-              : '',
-          });
+      for (;;) { // deterministic bookkeeping only; never a loop over model turns
+        const next = selectStep(steps);
+        if (cp && (!('step' in next) || next.step.id !== cp.stepId || next.skip)) return await park('reconciliation_required');
+        if ('final' in next) {
+          await patch({ status: next.final, completed_at: new Date().toISOString(), ...progress() });
+          await stopSandbox();
+          return await finish(next.final);
         }
-
-        const executionTracker = createWorkflowToolExecutionTracker();
-        step.expected_output = parseWorkflowExpectedOutputContract(step.expected_output, step).suggestion || step.expected_output;
-        const resultCapture = createWorkflowPlanResultCapture(step, {
-          resultContractVersion,
-          executionTracker,
-          requireToolExecution: !preResponseOnly && step.type !== 'condition',
-          requiresBrowser: needsBrowser,
-          requiredToolExecutions: preResponseOnly ? [] : step.metadata?.mcp_actions || [],
-        });
-        const systemPrompt = buildWorkflowStepPrompt({
-          plan,
-          step,
-          dryRun,
-          triggerPayload,
-          previousOutputs,
-          instanceId: plan.instance_id,
-          siteId: plan.site_id,
-          retryContext,
-          sandboxTools: needsSandbox ? sandboxTools : undefined,
-          sandboxEnvironmentKeys: needsSandbox ? sandboxEnvironmentKeys : undefined,
-          browserReady: needsBrowser && browserReady,
-          preResponseOnly,
-          relationPrompt: workflowRelationPrompt(step, steps),
-          resultContractVersion,
-        });
-
-        const context = await prepareAssistantContext(
-          plan.instance_id,
-          `Execute step ${step.order}: ${step.title}`,
-          plan.site_id,
-          plan.user_id,
-          [
-            ...(needsSandbox ? sandboxTools : []),
-            resultCapture.tool,
-          ],
-          false,
-          systemPrompt,
-          undefined, undefined, undefined, undefined, undefined, undefined,
-          undefined, undefined, undefined, undefined, getExecutionRouting(plan.site_id),
-        );
-        context.executionOptions.plan_id = plan.id;
-        context.executionOptions.step_id = step.id;
-        context.toolExecutionTracker = executionTracker;
-        context.preResponseOnly = preResponseOnly;
-
-        const modeLabel = preResponseOnly ? 'CHANNEL PRE-RESPONSE — NO SENDS' : dryRun ? 'DRY RUN' : 'LIVE';
-        const userContent = isRetry
-          ? `[${modeLabel}] Execute step ${step.order}: ${step.title}. This is retry ${step.retry_count}; follow the recovery plan if provided.`
-          : `[${modeLabel}] Execute step ${step.order}: ${step.title}. ${step.instructions}`;
-
-        if (!await renewWorkflowRunExecutionClaim(runPlanId, claimed.token)) {
-          throw new Error('Workflow run claim was lost during step execution');
+        const step = next.step;
+        if (next.skip) { await projectStep(step, { status: 'cancelled', completed_at: new Date().toISOString() }); continue; }
+        if (consumed) return await finish('pending', 'checkpointed');
+        const prev = previousStepOutputs(steps, steps.indexOf(step));
+        const binding = workflowTurnBinding(plan, step, prev);
+        if (cp && (cp.binding !== binding || !cp.payload || step.status !== 'in_progress')) return await park('reconciliation_required');
+        // The private stop intent is part of the acknowledged settlement. A
+        // crash before the public pause was projected must never look runnable.
+        if (cp?.payload?.stopReason && !cp.resumeAuthorized) return await park(cp.payload.stopReason, true);
+        if (options?.deadline !== undefined && Date.now() >= options.deadline) {
+          if (cp) return await finish('pending', 'deadline_reached');
+          return result('deadline_reached');
         }
+        await assertClaim();
+        const running = await beginWorkflowTurn(runPlanId, token, step.id, cp?.version ?? 0, binding);
+        // Also CAS the selected public revision before provisioning or inference,
+        // including on resume. Do not follow an unacknowledged write with effects.
+        await projectStep(step, { status: 'in_progress', started_at: step.started_at || new Date().toISOString() });
+        const assertActive = async () => {
+          await assertClaim();
+          const fresh = await loadPlan(runPlanId);
+          if (fresh.updated_at !== plan.updated_at || fresh.status !== 'in_progress' ||
+            fresh.user_id !== plan.user_id || fresh.site_id !== plan.site_id || fresh.instance_id !== plan.instance_id) throw new LostClaim();
+          if (options?.deadline !== undefined && Date.now() >= options.deadline) throw new Error('Workflow deadline reached');
+        };
+        let turn;
+        let writingSandboxId = false;
         try {
-          const execution = await runStepTurns(context, userContent, resultCapture, options?.deadline);
-          const reported = execution.result;
-          if (reported.status === 'failed') {
-            throw new WorkflowStepResultError(
-              reported.error?.message || reported.summary,
-              execution.lastText,
-              reported,
-            );
-          }
-          const skipped = reported.status === 'skipped';
-          const structuredResult = {
-            ...reported,
-            turns: execution.turns,
-          };
-          const actualOutput = Object.keys(reported.data).length > 0
-            ? JSON.stringify(reported.data)
-            : reported.summary;
-
-          await persistStepPatch(plan, {
-            id: step.id,
-            status: skipped ? 'cancelled' : 'completed',
-            actual_output: actualOutput,
-            result: structuredResult,
-            completed_at: new Date().toISOString(),
-            error_message: null,
-          });
-          step.status = skipped ? 'cancelled' : 'completed';
-          step.error_message = null;
-          recordPreviousStepOutput(previousOutputs, {
-            ...step,
-            status: skipped ? 'cancelled' : 'completed',
-            actual_output: actualOutput,
-            result: structuredResult,
-          });
-          if (!skipped) completed++;
-          stepSucceeded = true;
-        } catch (err: any) {
-          const nextCount = (step.retry_count || 0) + 1;
-          const errorMessage = err?.message || String(err);
-          const planResult =
-            err instanceof WorkflowStepResultError ? err.planResult : undefined;
-          const lastText =
-            (typeof err?.lastText === 'string' && err.lastText.trim()
-              ? err.lastText
-              : planResult?.summary) ||
-            step.actual_output ||
-            '';
-          step.retry_count = nextCount;
-          step.error_message = errorMessage;
-          step.actual_output = lastText || step.actual_output;
-          await persistStepPatch(plan, {
-            id: step.id,
-            status: 'failed',
-            error_message: errorMessage,
-            retry_count: nextCount,
-            actual_output: step.actual_output,
-            ...(planResult ? { result: planResult } : {}),
-            completed_at: new Date().toISOString(),
-          });
-          if (
-            planResult?.error?.retryable === false ||
-            !canRetryStep(nextCount, maxRetries)
-          ) {
-            step.status = 'failed';
-            step.result = planResult || null;
-            recordPreviousStepOutput(previousOutputs, step);
-            // Only continue if a downstream failure branch handles this step.
-            // Existing linear workflows still stop immediately on exhausted retries.
-            if (!steps.some((candidate) => step.metadata?.node_id && candidate !== step &&
-              candidate.metadata?.parent_node_id === step.metadata.node_id &&
-              shouldRunWorkflowStep(candidate, steps))) {
-              anyFailed = true;
-            }
-            break;
-          }
+          turn = await runStepTurn(plan, step, steps, prev, cp?.payload ?? null, async id => {
+            writingSandboxId = true;
+            await patch({ active_sandbox_id: id });
+            writingSandboxId = false;
+          }, assertActive, `${binding}:${running}`);
+        } catch (error) {
+          if (error instanceof LostClaim || writingSandboxId) throw error;
+          return await park('reconciliation_required');
         }
+        if (!('payload' in turn)) return await park(turn.status);
+        await assertClaim();
+        const phase = turn.status === 'reported' ? 'reported' : 'ready';
+        const stopReason = turn.status === 'ready' || turn.status === 'reported' ? undefined : turn.status;
+        const version = await settleWorkflowTurn(runPlanId, token, step.id, running, binding, phase,
+          stopReason ? { ...turn.payload, stopReason } : turn.payload);
+        if (stopReason) return await park(stopReason, true);
+        if (phase === 'ready') return await finish('pending', 'checkpointed');
+        await applyReport({ stepId: step.id, phase, version, binding, payload: turn.payload });
+        cp = null;
+        consumed = true;
       }
-
-      if (anyFailed) break;
+    } catch (err) {
+      if (err instanceof UnsafeWorkflowState) {
+        try { return await park('reconciliation_required'); } catch { return result('reconciliation_required'); }
+      }
+      // Never clear/release/re-dispatch on an ambiguous begin, business effect,
+      // result projection, settlement, or release. Read the journal on reclaim.
+      return result(err instanceof LostClaim ? 'ownership_lost' : 'reconciliation_required');
     }
-
-    const finalStatus = anyFailed ? 'failed' : 'completed';
-    if (!await renewWorkflowRunExecutionClaim(runPlanId, claimed.token)) {
-      throw new Error('Workflow run claim was lost before finalization');
-    }
-    const { error: finalPlanError } = await supabaseAdmin.from('instance_plans').update({
-      status: finalStatus,
-      completed_at: new Date().toISOString(),
-      steps_completed: completed,
-      progress_percentage: steps.length ? Math.round((completed / steps.length) * 100) : 100,
-      updated_at: new Date().toISOString(),
-    }).eq('id', runPlanId);
-    if (finalPlanError) {
-      throw new Error(`Failed to finalize workflow plan: ${finalPlanError.message}`);
-    }
-    const finalized = await finishWorkflowRunExecution(
-      runPlanId,
-      claimed.token,
-      finalStatus,
-    );
-    if (!finalized) {
-      throw new Error('Workflow run claim was lost before finalization');
-    }
-
-    return { run_plan_id: runPlanId, status: finalStatus, steps_completed: completed };
-  } catch (error) {
-    const released = await finishWorkflowRunExecution(
-      runPlanId,
-      claimed.token,
-      'pending',
-      error instanceof Error ? error.message : String(error),
-    ).catch(() => false);
-    if (released) {
-      await supabaseAdmin
-        .from('instance_plans')
-        .update({
-          status: 'pending',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', runPlanId);
-    }
-    throw error;
-  } finally {
-    if (sandboxId) {
-      await stopWorkflowSandbox(sandboxId);
-    }
-  }
+  });
 }

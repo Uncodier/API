@@ -59,6 +59,26 @@ it('workflow stop uses shared final-timestamp billing cleanup',async()=>{
   await stopWorkflowSandbox(sandbox.name);expect(stopSandboxQuiet).toHaveBeenCalledWith(sandbox);
 });
 
+it('does not replace the saved workspace on a restored private turn', async () => {
+  const id = workflowSandboxName(runPlanId);
+  plan.metadata.active_sandbox_id = id;
+  jest.mocked(getSandboxHandle).mockRejectedValue({ response: { status: 404 } });
+  await expect(ensureWorkflowSandbox({ runPlanId, requiredStoredId: id })).rejects.toBeDefined();
+  expect(Sandbox.create).not.toHaveBeenCalled();
+  plan.metadata.active_sandbox_id = 'different-workspace';
+  await expect(ensureWorkflowSandbox({ runPlanId, requiredStoredId: id })).rejects.toThrow('identity changed');
+  expect(getSandboxHandle).toHaveBeenCalledTimes(1);
+});
+
+it('does not stop an unbound metadata pointer during cross-slice cleanup', async () => {
+  const q = { select: jest.fn().mockReturnThis(), eq: jest.fn().mockReturnThis(), maybeSingle: jest.fn().mockResolvedValue({ data: null }) };
+  jest.mocked(supabaseAdmin.from).mockReturnValue(q as never);
+  await stopWorkflowSandbox('foreign-workspace', { planId: runPlanId, siteId });
+  expect(q.eq.mock.calls).toEqual([['sandbox_name','foreign-workspace'],['owner_kind','workflow'],['owner_id',runPlanId],['site_id',siteId]]);
+  expect(stopSandboxQuiet).not.toHaveBeenCalled();
+  expect(getSandboxHandle).not.toHaveBeenCalled();
+});
+
 it('preserves a workflow that resumes its stored VM after housekeeping read the inactive plan', async () => {
   const name = workflowSandboxName(runPlanId);
   plan.metadata.active_sandbox_id = name;

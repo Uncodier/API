@@ -7,7 +7,7 @@ const instance=randomUUID(),action=randomUUID(),pin=randomUUID();
 const run=(id=action)=>({runId:'local-workflow',status:Promise.resolve('completed'),returnValue:Promise.resolve({
   execution_status:'canvas_requested',instance_id:instance,user_log_id:id,assistant_response:'untrusted result'})});
 it('sends an actual Canvas answer only from the matching request-local callback, once',async()=>{
-  const answer={assistant_response:'Authorized private answer',canvas_private:true as const};
+  const answer={assistant_response:'Authorized private answer',canvas_private:true as const,canvas_outcome:'completed' as const};
   const fulfill=jest.fn(async()=>answer);
   const wire=await assistantResponseStream(run(),instance,action,{fulfillCanvas:fulfill}).text();
   expect(fulfill).toHaveBeenCalledTimes(1);expect(wire).toContain('event: completed');expect(wire).toContain(answer.assistant_response);

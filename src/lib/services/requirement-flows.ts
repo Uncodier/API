@@ -36,7 +36,6 @@ export interface FlowPhase {
 export interface CostEnvelope {
   max_cycles_per_item: number;
   max_product_attempts_per_item: number;
-  max_turns_per_step: number;
   max_cycles_per_requirement: number;
 }
 
@@ -88,7 +87,6 @@ export interface FlowDefinition {
 const DEFAULT_ENVELOPE: CostEnvelope = {
   max_cycles_per_item: 50,
   max_product_attempts_per_item: 4,
-  max_turns_per_step: 5,
   max_cycles_per_requirement: 3000,
 };
 

@@ -8,6 +8,9 @@ import { OrphanCheckpointError, type OrphanTurnFeedback } from './scope';
 export function orphanTurnFailure(error: unknown): {
   failure: OrphanTurnFeedback['failure']; retryNotBefore?: number; stop?: 'interrupted' | 'reconciliation_required';
 } {
+  if (error instanceof Error && ['ModelResponseRejectedError','UnsettledPlanTurnError'].includes(error.name)) {
+    return { failure:'provider_unavailable', stop:'interrupted' };
+  }
   if (error instanceof AssistantExecutionBoundaryError) return { failure:'execution_boundary' };
   if (error instanceof OrphanCheckpointError) return { failure:'checkpoint_unavailable' };
   if (error instanceof CustomerRoutingError || error instanceof APIError) {

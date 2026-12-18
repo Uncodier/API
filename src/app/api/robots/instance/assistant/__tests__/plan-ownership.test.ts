@@ -1,5 +1,3 @@
-import { exhaustedPlanOutcome } from '../workflow-outcomes';
-import { PLAN_WORK_TURNS } from '../plan-turn-budget';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { userMessageWithHostScreen } from '../host-screen';
@@ -136,9 +134,7 @@ describe('post-conversation plan ownership', () => {
       '@/lib/utils/redis-client': { getRedisClient: lock },
     });
     const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
-      './workflow-outcomes': { exhaustedPlanOutcome },
-      './plan-turn-budget': { PLAN_WORK_TURNS },
-    './private-ask-instruction': { privateAskInstruction },
+      './private-ask-instruction': { privateAskInstruction },
       './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep: fail }, './interrupted-pause-policy': {},

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as turnProgress from '@/lib/services/robot-instance/plan-turn-progress';
 import { withCustomerOperation } from '@/lib/services/ai/customer-routing';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -75,6 +76,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
       './orphan-step-host': orphanHost,
       'node:crypto': { createHash },
+      '@/lib/services/robot-instance/plan-turn-progress': turnProgress,
       '@/lib/services/ai/customer-routing': { withCustomerOperation },
       './requirement-host': host,
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },

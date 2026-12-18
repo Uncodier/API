@@ -38,7 +38,7 @@ export function readInputTokenBreakdown(value: unknown, measuredAt: string, used
   return Object.fromEntries(keys.map(key => [key, raw[key]])) as InputTokenBreakdown;
 }
 
-type ModelCapacity = { availableTokens: number; reservedOutputTokens: number };
+type ModelCapacity = { availableTokens: number; reservedOutputTokens: number; inputOnly?: true };
 
 export function outputReserveForModel(provider: string, model: string): number {
   return modelContextCapacity(provider, model)?.reservedOutputTokens ?? 0;
@@ -53,8 +53,8 @@ const KNOWN_MODEL_CAPACITIES: Readonly<Record<string, ModelCapacity>> = {
   'openrouter:openai/gpt-6.1-sol': { availableTokens: 1_050_000, reservedOutputTokens: 128_000 },
   'openrouter:openai/gpt-4o': { availableTokens: 128_000, reservedOutputTokens: 16_384 },
   'openrouter:openai/gpt-5.2': { availableTokens: 400_000, reservedOutputTokens: 128_000 },
-  'gemini:gemini-3.1-pro-preview': { availableTokens: 1_048_576, reservedOutputTokens: 0 },
-  'gemini:gemini-3.1-pro-preview-customtools': { availableTokens: 1_048_576, reservedOutputTokens: 0 },
+  'gemini:gemini-3.1-pro-preview': { availableTokens: 1_048_576, reservedOutputTokens: 0, inputOnly: true },
+  'gemini:gemini-3.1-pro-preview-customtools': { availableTokens: 1_048_576, reservedOutputTokens: 0, inputOnly: true },
   'openai:gpt-4o': { availableTokens: 128_000, reservedOutputTokens: 16_384 },
   'openai:gpt-5.2': { availableTokens: 400_000, reservedOutputTokens: 128_000 },
   // Azure deployment names are arbitrary; only the exact default model-named
@@ -76,7 +76,7 @@ function capacityFromConfig(value: unknown): ModelCapacity | null {
   if (!value || typeof value !== 'object') return null;
   const inputTokens = (value as { inputTokens?: unknown }).inputTokens;
   if (Number.isSafeInteger(inputTokens) && (inputTokens as number) > 0) {
-    return { availableTokens: inputTokens as number, reservedOutputTokens: 0 };
+    return { availableTokens: inputTokens as number, reservedOutputTokens: 0, inputOnly: true };
   }
   const contextTokens = (value as { contextTokens?: unknown }).contextTokens;
   const outputTokens = (value as { outputTokens?: unknown }).outputTokens;

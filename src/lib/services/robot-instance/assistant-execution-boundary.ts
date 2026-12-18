@@ -11,6 +11,10 @@ export interface AssistantExecutionBoundaryBilling {
 
 /** Host-provided execution callbacks. Never populate this interface from request JSON. */
 export interface AssistantExecutionBoundary {
+  /** This host admits exactly one provider request, including admission errors. */
+  readonly singleProviderAttempt?: true;
+  /** Host-owned timeline scope; a chat about a requirement is not its runner. */
+  readonly requirementRun?: { session_id: string; run_id: string };
   /** Final provider payload, before each actual request (including admission retries). */
   beforeModel(input: { system: string; messages: any[]; tools: any[]; maxOutputTokens: number }): Promise<void>;
   /** Validated response with truncated calls removed and final parsed/coerced/overridden arguments, before effects. */

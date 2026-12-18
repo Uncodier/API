@@ -170,7 +170,10 @@ remove editing tools. Historical technical blockers and attempt counters remain
 context, not authority. Ambiguous remote writes are different: they are not replayed
 without trusted reconciliation. Migration ownership/privilege safety still applies.
 
-`finish_task` records an honest implemented/partial/unable summary. The host projects
+`finish_task.summary` is the model's final reply, in the user's language. An accepted
+finish receipt, not the presence of prose in chat or the Git publication queue,
+ends execution. Delivery retries reuse that summary without another model call.
+The implemented/partial/unable outcome is separate from the reply. The host projects
 completion to `on-review`, not automatic product acceptance or `done`. It does not
 require build/push/preview success. Explicit user pause/cancel/holds take precedence.
 

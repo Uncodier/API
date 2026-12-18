@@ -23,6 +23,14 @@ function deniedBeforeEffect(value: any): boolean {
   return value?.executed === false || value?.error?.effectStarted === false;
 }
 
+// Only a *later* report can be a harmless duplicate. Require the exact host
+// fence or executor skip, not just failure prose or an absent success receipt.
+function skippedAfterReport(output: any): boolean {
+  return output?.success === false && output.executed === false && output.accepted === undefined &&
+    output.result === undefined && ((output.error?.code === 'STEP_RESULT_ALREADY_REPORTED' && output.error.effectStarted === false) ||
+      (output.status === 'skipped' && output.error === 'single_turn_tool_limit'));
+}
+
 function settledOperation(routed: boolean, target: string, args: any, output: any, isError: boolean): boolean {
   if (routed) {
     if (typeof target !== 'string' || !target || (output?.name !== undefined && output.name !== target)) return false;
@@ -47,8 +55,8 @@ function settledOperation(routed: boolean, target: string, args: any, output: an
 /** Check evidence, not whether the task is worth retrying. Manual plans have a
  * broader tool catalog: don't replace the consumed checkpoint with a resumable
  * one if the transcript lost an operation or its acknowledgement. */
-export function hasSettledReport(before: any[], result: any, report: { status: string; summary: string }): boolean {
-  if (!Array.isArray(result.messages) || !Array.isArray(result.steps) || checkpointHasUnknownToolEffect(result.messages)) return false;
+export function hasSettledReport(before: any[], result: any, report: { status: string; summary: string }, orphan = false): boolean {
+  if (!Array.isArray(result.messages) || !Array.isArray(result.steps) || checkpointHasUnknownToolEffect(result.messages, orphan ? 'orphan' : undefined)) return false;
   const history = before.filter(m => m?.role !== 'system');
   const after = result.messages[0]?.role === 'system' ? result.messages.slice(1) : result.messages;
   if (!history.every((m,i) => JSON.stringify(m) === JSON.stringify(after[i]))) return false;
@@ -75,9 +83,15 @@ export function hasSettledReport(before: any[], result: any, report: { status: s
     const intent = routed ? parse(args.args) : args;
     // Check the native receipt, not just the executor's projection for display.
     const output = parse(reply.result);
+    if (matched) {
+      // Nothing may be dispatched after an accepted result (including another report).
+      if (reply.isError !== true || JSON.stringify(output) !== JSON.stringify(parse(payload)) || !skippedAfterReport(output)) return false;
+      continue;
+    }
     if (target === 'plan_result') {
+      if (JSON.stringify(output) !== JSON.stringify(parse(payload))) return false;
       const ack = routed ? output?.result : output;
-      if (reply.isError !== false || JSON.stringify(output) !== JSON.stringify(parse(payload)) ||
+      if (reply.isError !== false ||
           (routed && (output?.success !== true || output.name !== 'plan_result')) ||
           intent?.status !== report.status || typeof intent.summary !== 'string' || intent.summary.trim() !== report.summary ||
           ack?.success !== true || ack.accepted !== true || ack.reported_status !== report.status) return false;

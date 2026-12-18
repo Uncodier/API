@@ -101,7 +101,7 @@ export function interruptedContextHasUnknownToolEffect(context: string | undefin
 
 /** Inspect only tool replies in the validated checkpoint. Previous versions
  * cleared the observation ring on save; the receipt may be the only evidence. */
-export function checkpointHasUnknownToolEffect(messages: readonly unknown[]): boolean {
+export function checkpointHasUnknownToolEffect(messages: readonly unknown[], host?: 'orphan'): boolean {
   const calls = new Map<string, unknown>();
   for (const message of messages) {
     if (field(message, 'role') === 'assistant') {
@@ -113,7 +113,19 @@ export function checkpointHasUnknownToolEffect(messages: readonly unknown[]): bo
     } else if (field(message, 'role') === 'tool') {
       const id = field(message, 'tool_call_id');
       const call = typeof id === 'string' ? calls.get(id) : undefined;
-      if (hasUnknownToolEffect(field(message, 'content'), field(call, 'name') ?? field(message, 'name'), field(call, 'arguments'))) return true;
+      const content = field(message, 'content');
+      if (hasUnknownToolEffect(content, field(call, 'name') ?? field(message, 'name'), field(call, 'arguments'))) {
+        // Only this host pins instance_history to the read-only native handler.
+        // A failed page fetch is not an uncertain mutation. Require BOTH the
+        // dispatched router target and its named failure envelope; never infer
+        // safety from user prose, an unpaired reply, or the error code alone.
+        if (host === 'orphan' && field(call, 'name') === 'tools' && field(message, 'name') === 'tools') {
+          const args = envelope(field(call, 'arguments')), reply = envelope(content);
+          if (field(args, 'action') === 'call' && field(args, 'name') === 'instance_history' &&
+              field(reply, 'name') === 'instance_history' && field(reply, 'success') === false && field(reply, 'code') === 'TOOL_OUTCOME_UNKNOWN') continue;
+        }
+        return true;
+      }
     }
   }
   return false;

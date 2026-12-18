@@ -38,6 +38,15 @@ it('stops after three attempts and preserves the final rejection', async () => {
   expect(clock.sleep.mock.calls).toEqual([[500], [1000]]);
 });
 
+it('preserves the first timeout for uncertain-charge settlement on a single-attempt slice', async () => {
+  const error = rejected(408);
+  const create = jest.fn().mockRejectedValueOnce(error).mockResolvedValue('must not dispatch');
+  const clock = runtime();
+  await expect(requestOpenRouterChat(request, create, { ...clock, maxRetries: 0 })).rejects.toBe(error);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(clock.sleep).not.toHaveBeenCalled();
+});
+
 it.each([new Headers({ 'retry-after': '3' }), { 'Retry-After': '3' },
   { 'retry-after': new Date(3000).toUTCString() }])('honors Retry-After seconds or date', async headers => {
   const create = jest.fn().mockRejectedValueOnce(rejected(429, { headers })).mockResolvedValue('accepted');

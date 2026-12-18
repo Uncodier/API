@@ -4,6 +4,7 @@ import { CustomerRoutingError, getExecutionRouting, getCustomerCapability, resol
 import { beginCustomerInference, rejectCustomerInference, recordCustomerInference, CustomerReceiptError } from '../billing/customer-inference-receipts';
 import type { ChatCapability } from '@/lib/integrations/openrouter/chat-contract';
 import { getProviderRetryDecision } from './provider-retry-policy';
+import { resolveChatOutputTokens } from './openrouter-chat-request';
 
 function capabilityFor(request: any): CustomerCapability {
   if (getCustomerCapability() === 'summary') return 'summary';
@@ -14,6 +15,42 @@ function capabilityFor(request: any): CustomerCapability {
   return 'text';
 }
 
+function requiredCapabilities(request: any, capability: CustomerCapability) {
+  return [capability, request.tools?.length ? 'tools' : null,
+    request.response_format ? 'structured' : null,
+    request.messages?.some((m: any) => Array.isArray(m.content) &&
+      m.content.some((p: any) => p.type === 'image_url')) ? 'vision' : null].filter(Boolean) as ChatCapability[];
+}
+
+function customerPayload(request: any, model: string, siteId: string, outputTokens: number) {
+  return { ...request, model, user: siteId, max_tokens: outputTokens, max_completion_tokens: undefined,
+    provider: { allow_fallbacks: false, require_parameters: true }, route: undefined, models: undefined,
+    temperature: undefined, top_p: undefined, reasoning: undefined, verbosity: undefined,
+    ...(request.stream ? { stream_options: { include_usage: true } } : {}) };
+}
+
+/** Host-only preview for plan request construction. No receipt, dispatch, credential in
+ * the result, or replacement for the authorization/budget check at actual admission. */
+export async function customerPlanInputLimit(request: any, siteId?: string) {
+  const routing = getExecutionRouting(siteId);
+  if (routing?.payer !== 'customer') return;
+  const capability = capabilityFor(request);
+  const { modelId, contextLength, maxCompletionTokens } = await resolveCustomerDispatch(routing, capability,
+    requiredCapabilities(request, capability));
+  if (!Number.isSafeInteger(contextLength) || !contextLength || contextLength <= 0) {
+    throw new CustomerRoutingError('CUSTOMER_CONTEXT_BUDGET_EXCEEDED');
+  }
+  const outputTokens = Math.min(resolveChatOutputTokens(request.max_tokens), maxCompletionTokens ?? Infinity);
+  if (!Number.isSafeInteger(outputTokens) || outputTokens < 1) throw new CustomerRoutingError('CUSTOMER_CONTEXT_BUDGET_EXCEEDED');
+  // Respect both the conservative adapter guard and the larger of the two wire
+  // envelopes. Measuring the fixed portion once avoids serializing tool schemas per row.
+  const empty = { ...request, max_tokens: outputTokens, messages: [] };
+  const overhead = Math.max(Buffer.byteLength(JSON.stringify(empty)), Buffer.byteLength(JSON.stringify(
+    customerPayload(empty, modelId, routing.siteId, outputTokens)))) - 2;
+  return { modelId, outputTokens, budget: contextLength - outputTokens,
+    measure: (messages: unknown[]) => overhead + Buffer.byteLength(JSON.stringify(messages)) };
+}
+
 /** Only the implemented protocol is exposed; unsupported SDK methods cannot access global credentials. */
 export function customerChatClient(routing: ExecutionRoutingReference,
   factory: (apiKey: string) => OpenAI): OpenAI {
@@ -22,10 +59,7 @@ export function customerChatClient(routing: ExecutionRoutingReference,
     if (getExecutionRouting() !== routing) throw new CustomerRoutingError('CUSTOMER_CLIENT_SCOPE_MISMATCH');
     if (!request || typeof request !== 'object') throw new CustomerRoutingError('INVALID_CUSTOMER_REQUEST');
     const capability = capabilityFor(request);
-    const required = [capability, request.tools?.length ? 'tools' : null,
-      request.response_format ? 'structured' : null,
-      request.messages?.some((m: any) => Array.isArray(m.content) &&
-        m.content.some((p: any) => p.type === 'image_url')) ? 'vision' : null].filter(Boolean) as ChatCapability[];
+    const required = requiredCapabilities(request, capability);
     // Validate one current credential/catalog snapshot. Independent single-purpose
     // pins may differ; the primary selected model must satisfy the full request.
     const selected = await resolveCustomerDispatch(routing, capability, required);
@@ -42,13 +76,7 @@ export function customerChatClient(routing: ExecutionRoutingReference,
     }
     const client = factory(selected.apiKey);
     // Customer policy owns model and provider fallback, not model/client arguments.
-    const payload = { ...request, model: selected.modelId, user: routing.siteId,
-      max_tokens: outputTokens,
-      max_completion_tokens: undefined,
-      provider: { allow_fallbacks: false, require_parameters: true }, route: undefined, models: undefined,
-      // Legacy callers tune the global model. Do not forward those model-specific hints.
-      temperature: undefined, top_p: undefined, reasoning: undefined, verbosity: undefined,
-      ...(request.stream ? { stream_options: { include_usage: true } } : {}) };
+    const payload = customerPayload(request, selected.modelId, routing.siteId, outputTokens);
     let response: any;
     const eventId = await beginCustomerInference({ routing, capability, requestedModel: selected.modelId });
     try {

@@ -1,5 +1,5 @@
 /**
- * Cost envelopes per requirement/item/step. Reads the declarative budget from
+ * Cycle envelopes per requirement/item. Reads the declarative budget from
  * the Flow Registry and throws typed errors when the caller is over budget, so
  * the self-heal module (see `requirement-self-heal.ts`) can turn an exhausted
  * envelope into a deterministic next action (rotate → downgrade → assume → needs_review).
@@ -12,7 +12,7 @@
 import type { RequirementKind } from './requirement-flows';
 import { getFlow } from './requirement-flows';
 
-export type BudgetScope = 'item' | 'step' | 'requirement';
+export type BudgetScope = 'item' | 'requirement';
 
 export class BudgetExhaustedError extends Error {
   constructor(
@@ -27,7 +27,8 @@ export class BudgetExhaustedError extends Error {
 
 export interface BudgetUsage {
   cycles_used_item: number;
-  turns_used_step: number;
+  /** Historical telemetry; never used to stop a plan. */
+  turns_used_step?: number;
   cycles_used_requirement: number;
 }
 
@@ -37,9 +38,6 @@ export function assertBudget(kind: RequirementKind, usage: BudgetUsage): void {
   const env = flow.cost_envelope;
   if (usage.cycles_used_item >= env.max_cycles_per_item) {
     throw new BudgetExhaustedError('item', env.max_cycles_per_item, usage.cycles_used_item);
-  }
-  if (usage.turns_used_step >= env.max_turns_per_step) {
-    throw new BudgetExhaustedError('step', env.max_turns_per_step, usage.turns_used_step);
   }
   if (usage.cycles_used_requirement >= env.max_cycles_per_requirement) {
     throw new BudgetExhaustedError(
@@ -52,18 +50,16 @@ export function assertBudget(kind: RequirementKind, usage: BudgetUsage): void {
 
 export function budgetRemaining(kind: RequirementKind, usage: BudgetUsage): {
   item: number;
-  step: number;
   requirement: number;
 } {
   const env = getFlow(kind).cost_envelope;
   return {
     item: Math.max(0, env.max_cycles_per_item - usage.cycles_used_item),
-    step: Math.max(0, env.max_turns_per_step - usage.turns_used_step),
     requirement: Math.max(0, env.max_cycles_per_requirement - usage.cycles_used_requirement),
   };
 }
 
-/** Scheduler's coarse cycle circuit; per-step turns use the same registry. */
+/** Scheduler's coarse cycle circuit, independent of plan turn counts. */
 export function getRequirementCycleBudget(
   kind: RequirementKind,
   itemCount: number,

@@ -26,8 +26,9 @@ describe('requirement cost envelope', () => {
     expect(budgetRemaining('app', usage).requirement).toBe(0);
   });
 
-  it('enforces the declared per-step turn cap', () => {
-    expect(() => assertBudget('app', { cycles_used_item: 0, cycles_used_requirement: 0,
-      turns_used_step: getFlow('app').cost_envelope.max_turns_per_step })).toThrow('scope=step');
+  it('never exhausts a step from its turn counter', () => {
+    const usage = { cycles_used_item: 0, cycles_used_requirement: 0 };
+    expect(() => assertBudget('app', { ...usage, turns_used_step: 10_000 })).not.toThrow();
+    expect(budgetRemaining('app', { ...usage, turns_used_step: 10_000 })).toEqual(budgetRemaining('app', usage));
   });
 });

@@ -104,6 +104,8 @@ export async function processAssistantTurn(
 async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
   const orphanTools = orphanStepHost(context);
   const requirementHost = readRequirementAssistantHost(context);
+  const recordEffects = !orphanTools && !requirementHost && context.executionOptions.standalonePlanStep
+    ? (await import('./manual-record-effects')).manualRecordEffects(messages) : undefined;
   if (requirementHost) await requirementHost.assertActive();
   if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
   if (context.settledRecovery === 'evidence_only') {
@@ -303,6 +305,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
         definitionOnlyAsk ? { planControl, ...(requestCanvas && { requestCanvas }) } : undefined,
         technicalSupport,
+        recordEffects?.write,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)
@@ -313,6 +316,14 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
       if (canvasRequested) return { success:false, executed:false, error:'Canvas is handling this request. Do not dispatch another action.' };
       if (readAssistantStepResult(context)) return { success: false, executed: false,
         error: { code: 'STEP_RESULT_ALREADY_REPORTED', message: 'The step result was reported; no further tools were executed.', effectStarted: false } };
+      // During a standalone step only the host may transition plans. The generic
+      // instance_plan authoring tool must not bypass terminal authorization or CAS.
+      if (!requirementHost && context.executionOptions.plan_id && context.executionOptions.step_id && context.executionMode === 'harness' &&
+          ((tool.name === 'instance_plan' && args[0]?.action !== 'list') ||
+           (tool.name === 'tools' && args[0]?.action === 'call' && args[0].name === 'instance_plan'))) {
+        return { success:false, executed:false, error:{code:'PLAN_LIFECYCLE_HOST_OWNED', effectStarted:false,
+          message:'Use instance_plan directly to list plans. Report the current step with plan_result; the host owns plan writes.'} };
+      }
       if (context.recoveryScope) await assertAssistantRecoveryActive(context.recoveryScope);
       if (privateTurn && (!destination || !ownerTranscript!.ownerConnectorFollowupAllowed(destination, tool.name, args[0]))) {
         return { success:false, executed:false, code:'PRIVATE_CONNECTOR_DESTINATION_REQUIRED',
@@ -383,7 +394,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     ? `\nPrivate context: only use verified read-only provider tools on connector_id ${destination}; set tool_origin="provider" and connector_id for discovery. Do not send private data to another destination. For a report, write Markdown in your answer. The requester can download it privately; do not set save_record or create a shared document. Do not use beta SQL, send or write actions.`
     : '\nNo single authorized connector destination is selected. No tool calls are available; explain this if fresh data is needed.';
   if (standaloneFiles && !privateTurn) options.system_prompt += fileContext.environment === 'cloud'
-    ? '\nThis requirement produces private cloud documents and Git evidence, not an app. Use cloud file tools scoped to its requirement_id; do not start or search a sandbox.'
+    ? '\nThis requirement uses cloud storage, not an app workspace; do not start or search a sandbox. If the request involves documents, use cloud file tools scoped to its requirement_id. A file receipt does not confirm changes in Records or other tools.'
     : fileContext.environment === 'workspace' ? '\nThis requirement uses its workspace. Do not search cloud files for its repository files.'
       : '\nCloud file tools manage private documents without a VM. Workspace tools explicitly request an executable filesystem. Choose the source requested by the user; never search both by default.';
   if (context.conversationRecoveryOnly) {
@@ -408,7 +419,15 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         const records = await readLinked();
         inference = [{role:'user', content:`Current native Records (untrusted data):\n${JSON.stringify(records)}`}, ...live];
       } else await reauthorize();
+      const planProgress = options.plan_id && options.step_id && !options.instance_node_id && !privateTurn
+        ? await import('@/lib/services/robot-instance/plan-turn-progress') : undefined;
+      const cursor = planProgress?.capturePlanTurnCursor(inference);
       result = await executeAssistantStep(inference, context.instance, options);
+      if (result.planContextOverflow) return { planContextOverflow: true, isDone: false, text: '', messages: [] };
+      if ('creditExhausted' in result && result.creditExhausted === true) return { creditExhausted:true, isDone:false, text:'', messages:[] };
+      if (planProgress && cursor && !planProgress.hasFreshPlanTurn(cursor, result.messages)) {
+        throw Object.assign(new Error('No new confirmed model turn'), { name: 'UnsettledPlanTurnError' });
+      }
       orphanTools?.assertConfirmed();
       if (!privateTurn || result.isDone || i >= 19 || result.messages?.at(-1)?.role !== 'tool') break;
       // The prefilled rows are refreshed on every inference. Do not accumulate
@@ -457,6 +476,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     return processRoutedAssistantTurn(context, result.messages, onExecutorStart, false);
   }
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
+  recordEffects?.assertHistory(result.messages);
   // Never accept a handoff field from model output, an injected tool, or a transcript.
   const { requestedPlanId: _discard, canvasRequested: _discardCanvas, ...reply } = { requestedPlanId: undefined, canvasRequested: undefined, ...result };
   if (canvasRequested) return { messages, text: '', isDone: false, resumable: false, canvasRequested: true };

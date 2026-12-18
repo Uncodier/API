@@ -34,10 +34,10 @@ export async function confirmRecordTrash(request: Request, scope: Scope) {
     }
   } catch { /* Do not retry an uncertain mutation or expose decoder/provider errors. */ }
   const { error } = await supabaseAdmin.from('instance_logs').insert({site_id:siteId, user_id:actor, instance_id:instanceId,
-    parent_log_id:actionId, log_type:'agent_action',level:'info',message:text, details:{source:'record_trash_confirmation',response_type:'assistant_response',user_log_id:actionId}});
+    parent_log_id:actionId, log_type:'system',level:'info',message:text, details:{source:'record_trash_confirmation',response_type:'operational_notice',user_log_id:actionId}});
   if (error || !await setUserMessageStatus(actionId,status)) throw new Error('Confirmation log unavailable');
-  const turn={instance_id:instanceId,user_log_id:actionId};
-  return status === 'completed' ? NextResponse.json({success:true,data:{...turn,assistant_response:text}}, {headers:{'Cache-Control':'no-store'}})
+  const turn={instance_id:instanceId,user_log_id:actionId,execution_status:status};
+  return status === 'completed' ? NextResponse.json({success:true,data:{...turn,code:'RECORD_TRASH_CONFIRMED',message:text}}, {headers:{'Cache-Control':'no-store'}})
     : NextResponse.json({success:false,...turn,error:{code:status==='failed'?'RECORD_TRASH_DENIED':'RECORD_TRASH_UNCONFIRMED',message:text}},
         {status:status==='failed'?403:409,headers:{'Cache-Control':'no-store'}});
 }

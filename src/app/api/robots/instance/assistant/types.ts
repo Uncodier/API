@@ -37,6 +37,8 @@ export interface AssistantContext {
     requirement_id?: string;
     plan_id?: string;
     step_id?: string;
+    /** Server-only native step: never stream unprojected reports or retry dispatched tools. */
+    standalonePlanStep?: true;
     /** Legacy labels are model-family hints; inference always uses OpenRouter. */
     ai_provider?: 'openrouter' | 'gemini' | 'azure' | 'openai';
     /** OpenRouter model ID, pinned to the history budget model during preparation. */
@@ -54,7 +56,7 @@ export interface AssistantContext {
   toolOverrides?: Record<string, any>;
   uiMediaOutputType?: UiMediaOutputType;
   toolExecutionTracker?: WorkflowToolExecutionTracker;
-  /** Expose only plan_result for a channel pre-response or a plan's final reporting turn. */
+  /** Expose only plan_result for a channel pre-response (no business tools). */
   preResponseOnly?: boolean;
   selectedSkills?: AssistantSkillSelection;
   approvedImport?: { url: string; sha256: string; userId: string };

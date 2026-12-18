@@ -114,8 +114,10 @@ key from inside the generated app.
   next cycle.
 
 ## 10. Cost envelopes
-`max_turns_per_step`, `max_cycles_per_item`, `max_cycles_per_requirement` are
-configured by `FlowDefinition`. When exhausted the runner escalates:
+Plan steps have no turn quota. A saved turn is a continuation point, not a
+reason to pause, report completion, or discard prior work. The separate cycle
+envelopes `max_cycles_per_item` and `max_cycles_per_requirement` are configured
+by `FlowDefinition`. When a cycle envelope is exhausted the runner escalates:
 rotate_strategy → downgrade_scope → log_assumption_and_continue →
 mark_needs_review. No blocking on human input — `needs_review` is an
 informative label, not a handoff.

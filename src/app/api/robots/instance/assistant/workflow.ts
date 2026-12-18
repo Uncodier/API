@@ -1,7 +1,5 @@
 'use workflow';
 import { sleep } from 'workflow';
-import { exhaustedPlanOutcome } from './workflow-outcomes';
-import { PLAN_WORK_TURNS } from './plan-turn-budget';
 import { privateAskInstruction } from './private-ask-instruction';
 
 import { processInteractiveAssistantTurn } from './interactive-assistant-turn';
@@ -19,6 +17,13 @@ import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assis
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { userMessageWithHostScreen } from './host-screen';
 import type { AssistantExecutionMode } from './execution-mode';
+
+// Durable step replies can predate the distinct credit status. Only the old
+// explicit credit flag is evidence of a billing stop, not exhaustion alone.
+function isPlanCreditStop(receipt: { executionStatus: string; creditExhausted?: boolean }) {
+  return receipt.executionStatus === 'insufficient_credits' ||
+    (receipt.executionStatus === 'exhausted' && receipt.creditExhausted === true);
+}
 
 // Define the workflow step
 export async function runAssistantWorkflow(
@@ -255,7 +260,7 @@ export async function runAssistantWorkflow(
       const notice = await pauseAssistantForCreditsStep(instanceId, siteId, userId, userMessageLogId, recoveryScope.generation ?? 0);
       return { instance_id: instanceId, success: false, execution_status: 'paused',
         code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: notice.nextResetAt,
-        message: notice.message, assistant_response: notice.message, instance_node_id: instanceNodeId };
+        message: notice.message, instance_node_id: instanceNodeId };
     }
     
     // The original HTTP request alone can finish this tool. Keep the private turn
@@ -347,7 +352,6 @@ export async function runAssistantWorkflow(
     return { instance_id: instanceId, success: false, execution_status: 'paused',
       code: 'PLAN_OWNERSHIP_UNAVAILABLE', managed_work_resumed: false,
       message: 'Plan ownership could not be confirmed; the plan was preserved without execution or cancellation',
-      assistant_response: 'No pude confirmar quién debe ejecutar el plan. Se conservó pendiente, sin iniciarlo ni cancelarlo.',
       instance_node_id: instanceNodeId };
   }
   
@@ -373,9 +377,6 @@ export async function runAssistantWorkflow(
           status: context.instance.status,
           success: false,
           message: `Plan execution skipped because the lock is ${lock.state}`,
-          assistant_response: lock.state === 'contended'
-            ? 'Plan execution skipped (already running)'
-            : 'Plan execution temporarily unavailable',
         };
       }
       
@@ -385,23 +386,19 @@ export async function runAssistantWorkflow(
         const beforePlan = await stoppedAfter(beginRecoveryStep(recoveryScope, undefined, 'plan'));
         if (beforePlan) return beforePlan;
         for (const step of stepsToExecute) {
-          let stepResult = await executePlanStep(context, activePlan, step, controlActionId, lock.token);
-          for (let turnsUsed = 1; stepResult.executionStatus === 'checkpointed' && turnsUsed < PLAN_WORK_TURNS; turnsUsed++) {
+          // Each invocation rechecks its authority and consumes one saved turn.
+          // A checkpoint is a continuation of this step, not its completion.
+          let stepResult;
+          do {
             stepResult = await executePlanStep(context, activePlan, step, controlActionId, lock.token);
-          }
-          // Only a still-incomplete, checkpointed step gets a final reporting invocation.
-          if (stepResult.executionStatus === 'checkpointed') {
-            stepResult = await executePlanStep(context, activePlan, step, controlActionId, lock.token, undefined, 'step');
-          }
-          if (stepResult.executionStatus === 'checkpointed') stepResult = { ...stepResult, executionStatus: 'exhausted', resumeFromStepId: step.id };
+          } while (stepResult.executionStatus === 'checkpointed' && stepResult.isDone === false);
           if (stepResult.executionStatus === 'deferred') {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-            if (stepResult.ownership.state === 'unavailable') {
+            if (stepResult.ownership?.state !== 'managed') {
               await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
               return { instance_id: instanceId, success: false, execution_status: 'paused',
                 code: 'PLAN_OWNERSHIP_UNAVAILABLE', managed_work_resumed: false,
-                message: 'Plan ownership changed or is unavailable; no plan effects were performed',
-                assistant_response: 'La asignación del plan cambió o no pudo verificarse. Se conservó sin ejecutarlo ni cancelarlo.' };
+                message: 'Plan ownership changed or is unavailable; no plan effects were performed' };
             }
             await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
             return { instance_id: instanceId, execution_status: stepResult.ownership.runnable
@@ -410,36 +407,35 @@ export async function runAssistantWorkflow(
               message: 'Conversation completed; the requirement runner retains plan ownership',
               assistant_response: finalResult.text, output: finalResult.output, usage: finalResult.usage };
           }
-          if (stepResult.executionStatus === 'reconciliation_required') {
-            if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-            await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
-            return { instance_id: instanceId, success: false, execution_status: 'paused', code: 'PLAN_RECONCILIATION_REQUIRED',
-              plan_id: activePlan.id, plan_step_id: step.id, resumable: false };
-          }
-          if (stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'failed' || stepResult.executionStatus === 'progress_report') {
-            // Deliver the conversation reply, not a successful plan completion.
+          if (stepResult.executionStatus === 'cancelled' || stepResult.executionStatus === 'needs_input' ||
+              stepResult.executionStatus === 'failed' || stepResult.executionStatus === 'progress_report') {
+            // The worker already saved the plan outcome. Settle only the conversation.
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0,
               stepResult.executionStatus === 'needs_input' ? activePlan.id : undefined);
             return { instance_id: instanceId, success: false, execution_status: stepResult.executionStatus,
-              assistant_response: stepResult.text, plan_id: activePlan.id, plan_step_id: stepResult.resumeFromStepId,
-              usage: stepResult.usage, resumable: stepResult.executionStatus !== 'failed' };
+              assistant_response: stepResult.text, plan_id: activePlan.id,
+              plan_step_id: stepResult.executionStatus === 'cancelled' ? step.id : stepResult.resumeFromStepId,
+              usage: stepResult.usage, resumable: stepResult.executionStatus === 'needs_input' || stepResult.executionStatus === 'progress_report' };
           }
-          if (stepResult.executionStatus === 'exhausted' && stepResult.creditExhausted) {
+          if (isPlanCreditStop(stepResult)) {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
             const notice = await pauseAssistantForCreditsStep(instanceId, siteId, userId, userMessageLogId, recoveryScope.generation ?? 0);
             return { instance_id: instanceId, success: false, execution_status: 'paused',
               code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: notice.nextResetAt,
-              message: notice.message, assistant_response: notice.message, instance_node_id: instanceNodeId };
+              message: notice.message, instance_node_id: instanceNodeId };
           }
           
-          // Accumulate results
-          finalResult = stepResult;
-          if (stepResult.executionStatus === 'exhausted') {
-            // No final reply was delivered. Preserve the saved continuation rather than advancing the plan.
-            if (userMessageLogId) await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
-            return exhaustedPlanOutcome(instanceId, context.instance.status, activePlan.id, stepResult.resumeFromStepId, stepResult.usage, instanceNodeId);
+          if (stepResult.executionStatus !== 'completed' || stepResult.isDone !== true) {
+            // A lost receipt, legacy exhaustion or unknown result is not
+            // permission to run a dependent step or announce plan completion.
+            if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
+            await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+            return { instance_id: instanceId, success: false, execution_status: 'paused',
+              code: stepResult.executionStatus === 'context_overflow' ? 'PLAN_CONTEXT_OVERFLOW' : 'PLAN_RECONCILIATION_REQUIRED',
+              plan_id: activePlan.id, plan_step_id: step.id, resumable: false };
           }
+          finalResult = stepResult;
         }
       } finally {
         await releasePlanExecutionLockStep(activePlan.id, lock.token);
@@ -492,7 +488,7 @@ export async function runAssistantWorkflow(
       );
       return { instance_id: instanceId, success: false, execution_status: 'paused',
         code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: notice.nextResetAt,
-        message: notice.message, assistant_response: notice.message, instance_node_id: instanceNodeId };
+        message: notice.message, instance_node_id: instanceNodeId };
     }
     // Outside the model step, a setup/finalization failure is not permission
     // to restart a plan, reopen private access, or advertise a manual retry.

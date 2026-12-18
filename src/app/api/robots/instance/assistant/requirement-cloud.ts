@@ -4,7 +4,6 @@ import { createSessionStore } from '@/lib/harness/store';
 import { createArtifactStore } from '@/lib/harness/artifact-store';
 import { createRequirementTools } from '@/lib/harness/requirement-tools';
 import { createCloudFileTools } from '@/lib/cloud-files/tools';
-import { createCloudFileStore } from '@/lib/cloud-files/store';
 import { createRedactor } from '@/lib/harness/security';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import type { HarnessTool } from '@/lib/harness/types';
@@ -79,18 +78,7 @@ export async function runCloudRequirementCycle(run: RequirementRun, objective: s
     const result = await runRequirementAssistantSlice({ session, store, owner, run, tools: [
       ...cloudTools, ...await createRequirementTools({ run }),
     ], artifacts: createArtifactStore(), redact: createRedactor(), signal, assertExecution: active, getContext });
-    if (result.status === 'completed') {
-      // Git availability must not keep a completed model execution running. The
-      // durable publication queue retries independently and UI receipts retain status.
-      let evidence = 'Cloud document work completed; Git evidence status unavailable.';
-      try {
-        const pending = await createCloudFileStore().listPendingGit(scope, { limit: 1 });
-        evidence = pending.files.length
-          ? 'Cloud document work completed and saved; Git evidence pending. Publication retries do not restart the agent.'
-          : 'Cloud document work completed; no pending Git revisions were found. Use file receipts for exact delivered versions.';
-      } catch { /* Completion is not undone by evidence lookup failure. */ }
-      await writeRequirementInstanceLog(run, { key: `cloud-delivery:${run.runId}`, log_type: 'agent_action', message: evidence });
-    }
+    // File receipts and publication retries are independent of the model's finish.
     return { status: result.status, session: result };
   } catch (error) {
     const current = await store.load(run.sessionId, run.siteId);

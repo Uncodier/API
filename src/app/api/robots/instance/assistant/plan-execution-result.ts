@@ -13,9 +13,10 @@ export type PlanStepExecutionResult = {
   steps: any[];
   turns: number;
 } & (
-  | { executionStatus: 'checkpointed' | 'reconciliation_required'; isDone: false }
+  | { executionStatus: 'checkpointed' | 'reconciliation_required' | 'cancellation_unconfirmed' | 'context_overflow'; isDone: false }
   | { executionStatus: 'completed'; isDone: true }
-  | { executionStatus: 'exhausted'; isDone: false; resumeFromStepId: string; creditExhausted?: boolean }
+  | { executionStatus: 'cancelled'; isDone: false }
+  | { executionStatus: 'insufficient_credits'; isDone: false; resumeFromStepId: string }
   | { executionStatus: 'needs_input' | 'failed' | 'progress_report'; isDone: false; resumeFromStepId: string }
   | { executionStatus: 'deferred'; isDone: false; ownership: Exclude<AssistantPlanOwnership, { state: 'standalone' }> }
 );

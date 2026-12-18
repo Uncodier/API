@@ -33,6 +33,6 @@ export async function saveDeniedOrphanTurn(error: unknown, context: AssistantCon
   } catch {
     return unconfirmedOrphanBilling();
   }
-  return { executionStatus: 'exhausted' as const, creditExhausted: true, isDone: false as const,
+  return { executionStatus: 'insufficient_credits' as const, isDone: false as const,
     resumeFromStepId: step.id, turns: 0, text: '', messages: [], usage: {}, steps: [] };
 }

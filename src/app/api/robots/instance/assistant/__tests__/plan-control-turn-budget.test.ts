@@ -3,98 +3,107 @@ import { jest } from '@jest/globals';
 import { harness } from './helpers/plan-exhaustion-runtime';
 
 const start = { executionMode: 'direct', callerSource: 'interactive', planControlSession: true, catalogUserSession: true } as const;
-const report = 'Inventory is recorded. Reconciliation is still pending.';
 
-describe('standalone Ask plan turn budget', () => {
+describe('continuous standalone plan execution', () => {
   beforeEach(() => { jest.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => jest.restoreAllMocks());
 
-  it.each(['native start', 'harness', 'legacy'])('%s: checkpoints 100 work turns, then delivers one report without starting more work', async mode => {
+  it.each(['native start', 'harness', 'legacy'])('%s: continues past 100 turns per step and 500 per workflow with no reporting turn', async mode => {
     const h = harness();
     const execute = jest.spyOn(h.planSteps, 'executePlanStep');
-    const planId = h.persisted.id = randomUUID();
     const actionId = randomUUID();
+    const planId = h.persisted.id = randomUUID();
     h.context.instance.user_id = 'user';
+    const stepIds = Array.from({ length: 5 }, (_, i) => `step-${i + 1}`);
+    h.persisted.steps = stepIds.map((id, i) => ({ ...h.persisted.steps[0], id, order: i + 1 }));
     const options = mode === 'native start' ? start : mode === 'harness' ? { executionMode: 'harness' as const } : {};
+    const checkpointsPerStep = 102;
+    const turnsPerStep = checkpointsPerStep + 1;
+    let turns = 0;
     h.processAssistantTurn.mockImplementation(async (ctx, messages) => {
       if (!ctx.executionOptions.step_id) return mode === 'native start'
         ? { ...h.result(messages), requestedPlanId: planId } : h.result(messages, true, 'Starting the plan');
-      if (h.effects() < 100) return h.doTurn(ctx, messages);
-      // An unfinished generation must get the safe fallback, not its partial text.
-      if (mode === 'legacy') return h.result(messages, false, 'Misleading partial output');
-      return h.result([...messages, { role: 'assistant', content: report }], true, report);
+      const index = Math.floor(turns / turnsPerStep);
+      const turnInStep = turns++ % turnsPerStep;
+      expect(ctx.executionOptions.step_id).toBe(stepIds[index]); // Also fails a runaway mock.
+      expect(ctx.preResponseOnly).not.toBe(true);
+      if (turnInStep > 0) expect(messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: `call-${h.effects()}` });
+      if (turnInStep < checkpointsPerStep) return h.doTurn(ctx, messages);
+      const summary = `Delivered ${stepIds[index]}`;
+      return mode === 'legacy' ? h.result(messages, true, summary) : h.reportTurn(ctx, messages, { status: 'completed', summary });
     });
 
     const outcome = await h.run({ ...options, userMessageLogId: actionId });
-    expect(outcome).toMatchObject({ execution_status: 'progress_report', success: false, resumable: true,
-      plan_id: planId, plan_step_id: 'step-1', usage: { totalTokens: 12 },
-      assistant_response: mode === 'legacy' ? expect.stringMatching(/incomplete/i) : report });
-    expect(outcome.assistant_response).not.toBe('Misleading partial output');
-    expect(outcome).not.toHaveProperty('output');
-    expect(execute).toHaveBeenCalledTimes(101);
+    expect(outcome).toMatchObject({ plan_id: planId, message: 'Plan execution completed successfully', assistant_response: 'Delivered step-5' });
+    const expectedSteps = stepIds.flatMap(id => Array(turnsPerStep).fill(id));
+    expect(execute.mock.calls.map(args => args[2].id)).toEqual(expectedSteps);
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(1 + expectedSteps.length);
+    expect(h.effects()).toBe(stepIds.length * checkpointsPerStep);
     const token = h.redis.set.mock.calls[0][1];
     expect(token).toEqual(expect.any(String));
-    for (const [i, [, plan, step, controlActionId, lockToken, orphan, lastTurn]] of execute.mock.calls.entries()) {
-      expect([plan.id, step.id, controlActionId, lockToken, orphan, lastTurn ?? false])
-        .toEqual([planId, 'step-1', mode === 'native start' ? actionId : undefined, token, undefined, i === 100 ? 'step' : false]);
+    expect(execute.mock.calls.every(([, plan, , action, lock, ...extra]) => plan.id === planId &&
+      action === (mode === 'native start' ? actionId : undefined) && lock === token && extra.length === 0)).toBe(true);
+    const checkpoints = h.updateInstancePlanCore.mock.calls.map(([request]) => request.steps[0])
+      .filter(step => step.result.assistant_execution?.state === 'exhausted');
+    for (const id of stepIds) {
+      expect(checkpoints.filter(step => step.id === id).map(step => step.result.assistant_execution.turns))
+        .toEqual(Array.from({ length: checkpointsPerStep }, (_, i) => i + 1));
     }
-    // The worker reloads each saved turn (including its tool receipt) before making another inference.
-    expect(h.processAssistantTurn).toHaveBeenCalledTimes(102); // One chat handoff, plus the 101 step invocations.
-    const checkpoints = h.updateInstancePlanCore.mock.calls.map(([request]) => request.steps[0].result.assistant_execution)
-      .filter(cp => cp?.state === 'exhausted');
-    expect(checkpoints.map(cp => cp.turns)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
-    for (let i = 1; i <= 100; i++) {
-      const nextMessages = h.processAssistantTurn.mock.calls[i + 1][1];
-      expect(nextMessages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: `call-${i}` });
-    }
-    expect(h.persisted.status).toBe('paused');
-    expect(h.persisted.steps[0]).toMatchObject({ status: 'in_progress', completed_at: null, actual_output: outcome.assistant_response });
-    expect(h.persisted.steps[1].status).toBe('pending');
+    expect(h.persisted.steps.map((step: any) => [step.status, step.actual_output])).toEqual(stepIds.map(id => ['completed', `Delivered ${id}`]));
+    expect(h.updateInstancePlanCore.mock.calls.some(([request]) => request.status === 'paused')).toBe(false);
     expect(h.redis.set).toHaveBeenCalledTimes(1);
-    expect(h.redis.eval.mock.calls.map(([script]) => script.includes('EXPIRE'))).toEqual([...Array(101).fill(true), false]);
+    expect(h.redis.eval.mock.calls.map(([script]) => script.includes('EXPIRE'))).toEqual([...expectedSteps.map(() => true), false]);
     expect(h.redis.eval.mock.calls.at(-1)?.slice(1)).toEqual([1, `workflow_lock:plan:${planId}`, token]);
-    expect(h.completeUserMessageStep).toHaveBeenCalledTimes(1);
-    expect(h.completeUserMessageStep.mock.calls[0].slice(0, 2)).toEqual([actionId, 0]);
+    expect(h.completeUserMessageStep.mock.calls).toEqual([[actionId, 0]]);
     expect(h.pauseUserMessageStep).not.toHaveBeenCalled();
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
     expect(h.markAssistantFailedStep).not.toHaveBeenCalled();
-
-    if (mode !== 'native start') return;
-    // A new manual start has its own receipt and reopens the paused plan, not the old action.
-    const nextAction = randomUUID();
-    const savedHistory = checkpoints.at(-1).messages;
-    execute.mockClear();
-    h.processAssistantTurn.mockClear().mockImplementation(async (ctx, messages) => {
-      if (!ctx.executionOptions.step_id) {
-        h.persisted.status = 'in_progress'; // Simulate the authorized start transition at the storage boundary.
-        return { ...h.result(messages), requestedPlanId: planId };
-      }
-      await ctx.customTools.find((tool: any) => tool.name === 'plan_result').execute({ status: 'completed', summary: 'Reconciled.' });
-      return h.result(messages, true, 'Reconciled.');
-    });
-    expect(await h.run({ ...start, userMessageLogId: nextAction }, 'Resume the plan')).toMatchObject({
-      plan_id: planId, message: 'Plan execution completed successfully' });
-    expect(execute.mock.calls.map(([, , step, action]) => [step.id, action])).toEqual([['step-1', nextAction], ['step-2', nextAction]]);
-    expect(h.processAssistantTurn.mock.calls[1][1]).toEqual(savedHistory);
-    expect(h.effects()).toBe(100);
-    expect(h.persisted.steps.map((step: any) => step.status)).toEqual(['completed', 'completed']);
   });
 
-  it.each([100, 101])('advances on explicit completion at turn %i without another call on that step', async completeOn => {
+  it.each(['start receipt', 'lock'])('does not start more work when the %s is lost after checkpoint 101', async lost => {
     const h = harness();
-    const execute = jest.spyOn(h.planSteps, 'executePlanStep');
+    const planId = h.persisted.id = randomUUID();
+    h.context.instance.user_id = 'user';
     let turns = 0;
-    h.processAssistantTurn.mockImplementation(async (ctx, messages) => {
-      if (!ctx.executionOptions.step_id) return h.result(messages, true, 'Starting the plan');
-      if (ctx.executionOptions.step_id === 'step-1' && ++turns < completeOn) return h.result(messages);
-      await ctx.customTools.find((tool: any) => tool.name === 'plan_result').execute({ status: 'completed', summary: 'Delivered.' });
-      return h.result(messages, true, 'Delivered.');
+    h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) => ({ ...h.result(messages), requestedPlanId: planId }))
+      .mockImplementation(async (ctx, messages) => {
+        if (++turns === 101) {
+          if (lost === 'start receipt') h.confirmedPlanControlStart.mockResolvedValue(false);
+          else h.redis.eval.mockResolvedValue(0);
+        }
+        if (turns > 101) throw new Error('Unexpected dispatch after loss of authority');
+        return h.doTurn(ctx, messages);
+      });
+    expect(await h.run({ ...start, userMessageLogId: randomUUID() })).toMatchObject({
+      success: false, execution_status: 'paused', code: 'PLAN_OWNERSHIP_UNAVAILABLE',
     });
-    expect(await h.run({ executionMode: 'harness' })).toMatchObject({ message: 'Plan execution completed successfully' });
-    expect(turns).toBe(completeOn);
-    expect(execute.mock.calls.map(([, , step]) => step.id)).toEqual([...Array(completeOn).fill('step-1'), 'step-2']);
-    expect(execute.mock.calls.filter(args => args[6]).map(args => args[2].id)).toEqual(completeOn === 101 ? ['step-1'] : []);
-    expect(h.persisted.steps.map((step: any) => step.status)).toEqual(['completed', 'completed']);
-    expect(h.completeUserMessageStep).toHaveBeenCalledTimes(1);
+    expect(turns).toBe(101);
+    expect(h.persisted.steps[0].result.assistant_execution).toMatchObject({ state: 'exhausted', turns });
+    expect(h.persisted.steps[1].status).toBe('pending');
+    expect(h.pauseUserMessageStep).toHaveBeenCalledTimes(1);
+    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+    expect(h.redis.set).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1, 100, 103])('stops on confirmed cancellation at turn %i without pausing or resuming the plan', async cancelOn => {
+    const h = harness();
+    const explanation = 'The request was withdrawn; the plan has been cancelled.';
+    h.processAssistantTurn.mockResolvedValueOnce(h.result([], true, 'Starting the plan'));
+    let turn = 0;
+    const execute = jest.spyOn(h.planSteps, 'executePlanStep').mockImplementation(async () => ({
+      ...h.result([{ role: 'tool', content: 'internal worker transcript' }]), isDone: false, turns: 1,
+      executionStatus: ++turn >= cancelOn ? 'cancelled' : 'checkpointed', text: explanation,
+    }));
+    const outcome = await h.run({ executionMode: 'harness', userMessageLogId: 'original-action' });
+    expect(outcome).toMatchObject({ execution_status: 'cancelled', success: false, resumable: false,
+      assistant_response: explanation, plan_id: h.persisted.id, plan_step_id: 'step-1' });
+    expect(JSON.stringify(outcome)).not.toContain('internal worker transcript');
+    expect(execute.mock.calls.map(args => args[2].id)).toEqual(Array(cancelOn).fill('step-1'));
+    expect(h.completeUserMessageStep.mock.calls).toEqual([['original-action', 0, undefined]]);
+    expect(h.updateInstancePlanCore).not.toHaveBeenCalled(); // Only the worker owns the plan write.
+    expect(h.pauseUserMessageStep).not.toHaveBeenCalled();
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+    expect(h.redis.eval.mock.calls.map(args => args.slice(1))).toEqual([[1, `workflow_lock:plan:${h.persisted.id}`, h.redis.set.mock.calls[0][1]]]);
   });
 });

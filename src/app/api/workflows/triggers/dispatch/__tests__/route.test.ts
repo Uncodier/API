@@ -49,3 +49,13 @@ it('forwards caller event identity unchanged on retries and supports legacy requ
   expect((await POST(request(secret))).status).toBe(200);
   expect(dispatchWorkflowEvent.mock.calls[2][0]).not.toHaveProperty('event_id');
 });
+
+it('does not report success or resubmit when a trigger enqueue acknowledgement is lost', async () => {
+  const secret = randomBytes(24).toString('hex');
+  process.env.CRON_SECRET = secret;
+  dispatchWorkflowEvent.mockResolvedValueOnce({ started: 1, skipped: 2, unconfirmed: 1 });
+  const response = await POST(request(secret));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ success: false, started: 1, skipped: 2, unconfirmed: 1 });
+  expect(dispatchWorkflowEvent).toHaveBeenCalledTimes(1);
+});

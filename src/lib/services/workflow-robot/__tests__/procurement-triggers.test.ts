@@ -6,7 +6,7 @@ import { DB_EVENT_TABLES } from '../types';
 
 const from = jest.fn();
 const materializeRunFromGraph = jest.fn();
-const runWorkflowPlan = jest.fn();
+const enqueueWorkflowPlan = jest.fn();
 const assertProcurementWorkflowActorAccess = jest.fn();
 jest.unstable_mockModule('../procurement-access', () => ({
   assertProcurementWorkflowActorAccess,
@@ -14,7 +14,7 @@ jest.unstable_mockModule('../procurement-access', () => ({
 }));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
 jest.unstable_mockModule('../materialize', () => ({ materializeRunFromGraph }));
-jest.unstable_mockModule('../run-plan', () => ({ runWorkflowPlan }));
+jest.unstable_mockModule('../enqueue', () => ({ enqueueWorkflowPlan }));
 const { dispatchWorkflowEvent } = await import('../dispatch');
 
 const tables = [
@@ -30,7 +30,7 @@ const sql = readFileSync(resolve(process.cwd(),
 beforeEach(() => {
   jest.clearAllMocks();
   materializeRunFromGraph.mockResolvedValue({ run_plan_id: 'run-1', steps: [{ id: 'step-1' }] });
-  runWorkflowPlan.mockResolvedValue(undefined);
+  enqueueWorkflowPlan.mockResolvedValue(undefined);
   assertProcurementWorkflowActorAccess.mockResolvedValue(undefined);
 });
 
@@ -69,7 +69,7 @@ it.each(tables.flatMap(table => ['insert', 'update', 'delete'].map(op => [table,
     instance_id: 'instance-1', trigger_id: 'trigger-1',
     trigger_payload: expect.objectContaining({ table, op, row }),
   }));
-  expect(runWorkflowPlan).toHaveBeenCalledWith('run-1');
+  expect(enqueueWorkflowPlan.mock.calls).toEqual([['run-1']]);
   expect(assertProcurementWorkflowActorAccess).toHaveBeenCalledWith('site-1', 'canonical-owner');
 });
 
@@ -89,7 +89,7 @@ it('does not materialize or execute events after the workflow actor loses purcha
     expect(await dispatchWorkflowEvent({ table: 'procurement_requests', op: 'update', site_id: 'site-1', row: { id: 'row-1' } }))
       .toEqual({ started: 0, skipped: 1 });
     expect(materializeRunFromGraph).not.toHaveBeenCalled();
-    expect(runWorkflowPlan).not.toHaveBeenCalled();
+    expect(enqueueWorkflowPlan).not.toHaveBeenCalled();
   } finally { log.mockRestore(); }
 });
 

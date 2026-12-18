@@ -1,42 +1,59 @@
 import { sleep } from 'workflow';
-import { inspectOrphanTurn } from './turn-recovery';
+import { inspectOrphanCancellation, inspectOrphanTurn } from './turn-recovery';
 import { acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from '@/app/api/robots/instance/assistant/plan-steps';
-import { PLAN_WORK_TURNS } from '@/app/api/robots/instance/assistant/plan-turn-budget';
 import { claimOrphan, prepareOrphan, orphanTurn, pauseOrphan, type PauseReason } from './steps';
 import { isPlanUuid, type OrphanClaim, type OrphanTurnFeedback } from './scope';
+
+function confirmsWorkerFailure(status: Exclude<Awaited<ReturnType<typeof orphanTurn>>, string>) {
+  return ['turn_interrupted', 'execution_boundary', 'provider_unavailable', 'checkpoint_unavailable'].includes(status.failure) &&
+    (status.stop === undefined || status.stop === 'interrupted' || status.stop === 'reconciliation_required') &&
+    (status.retryNotBefore === undefined || Number.isFinite(status.retryNotBefore));
+}
+
+/** A lost delivery may conceal a dispatched cancellation, even when the old
+ * read checkpoint is still visible. Only observe; a claim-only pause could
+ * overwrite another writer's later revision or race the still-running worker. */
+async function observeLostDelivery(claim: OrphanClaim, token: string, stepId: string, lastStep: boolean) {
+  for (let observation = 0; observation < 2; observation++) {
+    try {
+      if (observation) await sleep(1000);
+      const saved = await inspectOrphanTurn(claim, token, stepId, lastStep, true);
+      if (saved === 'completed' || saved === 'cancelled') return saved;
+    } catch { /* A late commit may retire the claim between two reads. */ }
+  }
+  return 'reconciliation_required';
+}
 
 async function runClaim(claim: OrphanClaim, token: string) {
   let failureReason: PauseReason = 'interrupted';
   let stop: { reason: PauseReason; outcome: string } | undefined;
   try {
     const { context, stepIds } = await prepareOrphan(claim, token);
-    let remainingWorkTurns = 5 * PLAN_WORK_TURNS;
     steps: for (const stepId of stepIds) {
-      let readRetries = 0;
+      let consecutiveReadRetries = 0;
       let feedback: OrphanTurnFeedback | undefined;
-      let lastTurn: false | 'step' | 'workflow' = false;
-      for (let turn = 1; turn <= PLAN_WORK_TURNS + 1; turn++) {
-        // Check before dispatch: even a fresh step can have zero work turns left.
-        lastTurn = remainingWorkTurns === 0 ? 'workflow' : turn > PLAN_WORK_TURNS ? 'step' : false;
-        if (!lastTurn) remainingWorkTurns--;
+      while (true) {
         let status: Awaited<ReturnType<typeof orphanTurn>>;
-        let lostReply = false;
         try {
-          status = await orphanTurn(context, claim, token, stepId, lastTurn, feedback);
+          status = await orphanTurn(context, claim, token, stepId, undefined, feedback);
         } catch {
-          // Unlike a failure returned by the worker, this does not tell us it
-          // stopped. Its model call, billing or checkpoint CAS may still be live.
-          lostReply = true;
-          status = { failure:'turn_interrupted' };
+          const saved = await observeLostDelivery(claim, token, stepId, stepId === stepIds[stepIds.length - 1]);
+          if (saved === 'completed') break;
+          return saved;
+        }
+        if (status === 'cancellation_unconfirmed') {
+          // Never send this through generic turn recovery or its pause finalizer.
+          try { return await inspectOrphanCancellation(claim, stepId); }
+          catch { return 'reconciliation_required'; }
         }
         feedback = undefined;
         if (status && typeof status === 'object') {
+          if (!confirmsWorkerFailure(status)) return 'reconciliation_required';
           failureReason = 'reconciliation_required';
           const lastStep = stepId === stepIds[stepIds.length - 1];
           let saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
-          if (saved === 'wait_for_completion' || (lostReply && saved === 'read_safe')) {
-            // A lost worker reply can race its completion CAS. Observe once;
-            // never turn a running gate, elapsed time, or a reset into a retry.
+          if (saved === 'wait_for_completion') {
+            // Never turn a running gate, elapsed time, or a reset into a retry.
             await sleep(1000);
             saved = await inspectOrphanTurn(claim, token, stepId, lastStep);
             if (saved !== 'completed' && saved !== 'insufficient_credits') {
@@ -50,35 +67,31 @@ async function runClaim(claim: OrphanClaim, token: string) {
           if (saved !== 'read_safe') throw new Error('No confirmed continuation for this step');
           failureReason = 'interrupted';
           // Do not hold a per-plan lease asleep for a long provider backoff.
-          const delay = Math.max((readRetries + 1) * 1000, (status.retryNotBefore ?? 0) - Date.now());
-          // A read retry is work, not a reason to invoke the closing report.
-          if (status.stop || delay > 60_000 || readRetries >= 2 || turn >= PLAN_WORK_TURNS || remainingWorkTurns === 0) {
+          const delay = Math.max((consecutiveReadRetries + 1) * 1000, (status.retryNotBefore ?? 0) - Date.now());
+          if (status.stop || delay > 60_000 || consecutiveReadRetries >= 2) {
             const reason = status.stop ?? 'interrupted';
             stop = { reason, outcome:reason }; break steps;
           }
-          feedback = { retryCount:++readRetries, failure:status.failure };
+          feedback = { retryCount:++consecutiveReadRetries, failure:status.failure };
           await sleep(delay);
           continue;
         }
         if (status === 'completed') break;
-        // The worker already paused by CAS and saved the reply in step.actual_output.
-        if (status === 'progress_report') return status;
-        if (status === 'checkpointed' && !lastTurn) continue;
-        if (status === 'insufficient_credits' || status === 'deferred' || status === 'checkpointed') {
-          stop = { reason: status === 'insufficient_credits' ? status : 'interrupted',
-            outcome: status === 'checkpointed' ? 'exhausted' : status };
-          break steps;
+        if (status === 'checkpointed') {
+          // A committed turn ends the incident. The next durable dispatch reads
+          // the acknowledged history and rechecks the live claim, lock and revision.
+          consecutiveReadRetries = 0;
+          continue;
         }
-        if (status === 'reconciliation_required') {
-          stop = { reason: status, outcome: status }; break steps;
+        if (status === 'insufficient_credits' || status === 'deferred' || status === 'reconciliation_required') {
+          stop = { reason: status === 'deferred' ? 'interrupted' : status, outcome: status }; break steps;
         }
-        // failed / exhausted / needs_input were terminally CAS-saved by the turn.
-        if (status === 'failed' || status === 'exhausted' || status === 'needs_input') return status;
-        throw new Error('Unrecognized orphan turn outcome');
+        // These outcomes were already persisted by the worker. In particular,
+        // cancellation must not start another step or issue a follow-up pause.
+        if (status === 'cancelled' || status === 'failed' || status === 'needs_input' || status === 'progress_report' || status === 'context_overflow') return status;
+        // An unknown/missing payload does not confirm a worker failure either.
+        return 'reconciliation_required';
       }
-      // A workflow-final completion CAS also pauses any remaining steps. Never
-      // issue a second workflow report, even when this one completed its step.
-      if (lastTurn === 'workflow' && stepId !== stepIds[stepIds.length - 1]) return 'exhausted';
     }
   } catch (original) {
     try {

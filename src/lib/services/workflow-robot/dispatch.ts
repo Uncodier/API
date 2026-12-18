@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
+import { after } from 'next/server';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { DB_EVENT_TABLES } from './types';
 import { materializeRunFromGraph } from './materialize';
-import { runWorkflowPlan } from './run-plan';
 import { matchesFilter } from './filter';
 import { assertProcurementWorkflowActorAccess, isProcurementWorkflowTable } from './procurement-access';
 
@@ -34,7 +34,7 @@ function eventIdentity(event: DispatchEvent): string {
   return `snapshot:${createHash('sha256').update(canonical).digest('hex')}`;
 }
 
-export async function dispatchWorkflowEvent(event: DispatchEvent): Promise<{ started: number; skipped: number }> {
+export async function dispatchWorkflowEvent(event: DispatchEvent): Promise<{ started: number; skipped: number; unconfirmed?: number }> {
   if (!DB_EVENT_TABLES.includes(event.table as (typeof DB_EVENT_TABLES)[number])) {
     return { started: 0, skipped: 0 };
   }
@@ -53,6 +53,7 @@ export async function dispatchWorkflowEvent(event: DispatchEvent): Promise<{ sta
 
   let started = 0;
   let skipped = 0;
+  let unconfirmed = 0;
   const identity = eventIdentity(event);
 
   for (const trigger of triggers) {
@@ -90,6 +91,7 @@ export async function dispatchWorkflowEvent(event: DispatchEvent): Promise<{ sta
     // even when they operate on the same row or share a template plan.
     const idempotency_key = `${event.table}:${event.op}:${trigger.id}:${identity}`;
 
+    let runPlanId: string;
     try {
       if (isProcurementWorkflowTable(event.table)) {
         const { data: instance, error: instanceError } = await supabaseAdmin
@@ -107,27 +109,37 @@ export async function dispatchWorkflowEvent(event: DispatchEvent): Promise<{ sta
         trigger_payload: { table: event.table, op: event.op, ...(event.event_id ? { event_id: event.event_id } : {}), [event.table.replace(/s$/, '')]: event.row, row: event.row },
         idempotency_key,
       });
-      if (materialized.steps.length === 0 && materialized.run_plan_id) {
-        if (!materialized.resume_existing_run) {
-          skipped++;
-          continue;
-        }
+      if (!materialized.steps.length && !materialized.resume_existing_run) {
+        skipped++;
+        continue;
       }
-      started++;
-      void runWorkflowPlan(materialized.run_plan_id).catch((err) => {
-        console.error(`[WorkflowDispatch] run failed for ${materialized.run_plan_id}:`, err);
-      });
-    } catch (err) {
-      console.error('[WorkflowDispatch] materialize failed:', err);
+      runPlanId = materialized.run_plan_id;
+    } catch {
+      console.error('[WorkflowDispatch] Workflow not materialized for trigger', trigger.id);
       skipped++;
+      continue;
+    }
+    try {
+      // Mutation emitters can themselves be step hosts. Load the SDK only on
+      // admission, not while initializing the server-side tool catalog.
+      const { enqueueWorkflowPlan } = await import('./enqueue');
+      await enqueueWorkflowPlan(runPlanId);
+      started++;
+    } catch {
+      console.error('[WorkflowDispatch] Workflow admission not confirmed for trigger', trigger.id);
+      unconfirmed++;
     }
   }
 
-  return { started, skipped };
+  return { started, skipped, ...(unconfirmed > 0 && { unconfirmed }) };
 }
 
 export function fireWorkflowDispatch(event: DispatchEvent): void {
-  void dispatchWorkflowEvent(event).catch((err) => {
-    console.error('[WorkflowDispatch] background dispatch failed:', err);
+  const admission = dispatchWorkflowEvent(event).catch(() => {
+    console.error('[WorkflowDispatch] Background admission not confirmed');
   });
+  // Keep the request alive through enqueue, not through execution. Standalone
+  // mutation emitters have no Next request context; the same promise is already
+  // in flight there. Never fall back to a second dispatch.
+  try { after(admission); } catch { /* outside Next */ }
 }

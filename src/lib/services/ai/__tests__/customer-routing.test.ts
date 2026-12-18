@@ -64,6 +64,34 @@ it('routes customer with no platform key, records external receipt, never charge
   expect(requiresPlatformInferenceCredits(siteId)).toBe(true);
 });
 
+it('fits a scoped plan to the pinned customer model and final byte fence without consuming an extra dispatch ordinal', async () => {
+  const size = 4800;
+  jest.mocked(resolveCustomerCredential).mockResolvedValue({ ...credentials,
+    catalog: [{ ...credentials.catalog[0], contextLength: size, maxCompletionTokens: 256 }] } as never);
+  await restore(async () => {
+    const agent = new AIAgentExecutor({ siteId, model: 'unrelated/unused-model' });
+    const history = [{ role: 'user' as const, content: 'objective' },
+      ...Array.from({length: 30}, (_, i) => ({ role: 'assistant' as const, content: `previous ${i}: ${'x'.repeat(400)}` })),
+      { role: 'user' as const, content: 'Current follow-up' }];
+    const turn = await agent.act({ planContextView: true, maxIterations: 1, maxOutputTokens: 512,
+      tools: [], system: 'Rules', messages: history });
+    const payload = create.mock.calls[0][0];
+    expect(payload.model).toBe(capability.modelId);
+    expect(payload.max_tokens).toBe(256);
+    expect(Buffer.byteLength(JSON.stringify(payload)) + payload.max_tokens).toBeLessThanOrEqual(size);
+    expect(payload.messages.at(-1)).toEqual(history.at(-1));
+    expect(payload.messages.length).toBeLessThan(history.length);
+    expect(turn.messages.slice(1, -1)).toEqual(history);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['openrouter_customer_dispatch','openrouter_customer_receipt']);
+    const stop = await agent.act({ planContextView: true, system: 'irreducible'.repeat(800),
+      tools: [], prompt: 'Current task', maxOutputTokens: 512 });
+    expect(stop.planContextOverflow).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+});
+
 it('uses the primary model for combined capabilities even when independent pins differ',async()=>{
   const mixed={...credentials,capabilities:{...credentials.capabilities,structured:{...capability,modelId:'vendor/structured-only'}},
     catalog:[...credentials.catalog,{id:'vendor/structured-only',contextLength:128000,inputModalities:['text'],outputModalities:['text'],supportedParameters:['structured_outputs']}]};

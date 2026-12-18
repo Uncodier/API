@@ -1,5 +1,6 @@
 // @ts-nocheck -- ESM Jest mocks are dynamically imported under the project's ES5 TS target.
 import { jest } from '@jest/globals';
+import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 
 const from = jest.fn();
@@ -7,7 +8,8 @@ const hasAuthenticatedPrincipal = jest.fn();
 const canAccessSite = jest.fn();
 const authorizeWorkflowInstanceWrite = jest.fn();
 const materializeRunFromGraph = jest.fn();
-const runWorkflowPlan = jest.fn();
+const start = jest.fn();
+const executeScheduledWorkflow = jest.fn();
 let triggerRows: any[] = [];
 let triggerNodes: any[] = [];
 
@@ -16,7 +18,8 @@ jest.unstable_mockModule('@/lib/security/request-rate-limit', () => ({ hasAuthen
 jest.unstable_mockModule('@/lib/security/site-access', () => ({ canAccessSite }));
 jest.unstable_mockModule('@/lib/services/workflow-robot/route-access', () => ({ authorizeWorkflowInstanceWrite }));
 jest.unstable_mockModule('@/lib/services/workflow-robot/materialize', () => ({ materializeRunFromGraph }));
-jest.unstable_mockModule('@/lib/services/workflow-robot/run-plan', () => ({ runWorkflowPlan }));
+jest.unstable_mockModule('workflow/api', () => ({ start }));
+jest.unstable_mockModule('@/app/api/cron/workflows/workflow', () => ({ executeScheduledWorkflow }));
 
 const { POST } = await import('../route');
 const instanceId = '11111111-1111-4111-8111-111111111111';
@@ -33,8 +36,9 @@ beforeEach(() => {
   hasAuthenticatedPrincipal.mockReturnValue(true);
   canAccessSite.mockResolvedValue(true);
   authorizeWorkflowInstanceWrite.mockResolvedValue(null);
-  materializeRunFromGraph.mockResolvedValue({ run_plan_id: 'plan-1' });
-  runWorkflowPlan.mockResolvedValue({ status: 'completed', steps_completed: 1 });
+  materializeRunFromGraph.mockResolvedValue({ run_plan_id: 'plan-1', workflow_run_id: 'run-1', dry_run: true,
+    steps: [{ messages: ['not public'] }] });
+  start.mockResolvedValue({ get returnValue() { throw new Error('Must not wait for the run'); } });
   from.mockImplementation((table: string) => {
     const query: any = {};
     query.select = jest.fn().mockReturnValue(query);
@@ -58,11 +62,24 @@ it('does not run a dry test for a non-manager', async () => {
   expect(materializeRunFromGraph).not.toHaveBeenCalled();
 });
 
-it('reports failed workflow test as a failure instead of successful execution', async () => {
-  runWorkflowPlan.mockResolvedValueOnce({ status: 'failed', steps_completed: 0 });
+it('returns a dry-run admission, not a test result, and only submits the plan ID', async () => {
   const result = await POST(request({ test: true }), context);
-  expect(result.status).toBe(422);
-  expect(await result.json()).toMatchObject({ success: false, status: 'failed' });
+  expect(result.status).toBe(202);
+  expect(await result.json()).toEqual({ status: 'accepted', workflow_run_id: 'run-1', run_plan_id: 'plan-1', dry_run: true });
+  expect(materializeRunFromGraph).toHaveBeenCalledWith({ instance_id: instanceId, dry_run: true, trigger_payload: { test: true } });
+  expect(start.mock.calls).toEqual([[executeScheduledWorkflow, ['plan-1']]]);
+  expect(executeScheduledWorkflow).not.toHaveBeenCalled();
+});
+
+it('does not expose raw enqueue failures, confirm acceptance or resubmit on a lost acknowledgement', async () => {
+  const sensitive = randomBytes(24).toString('hex');
+  start.mockRejectedValueOnce(new Error(sensitive));
+  const response = await POST(request(), context);
+  expect(response.status).toBe(503);
+  const body = await response.json();
+  expect(body).toMatchObject({ status: 'unconfirmed', run_plan_id: 'plan-1' });
+  expect(JSON.stringify(body)).not.toContain(sensitive);
+  expect(start).toHaveBeenCalledTimes(1);
 });
 
 it('blocks generic tool-capable tests when the channel trigger is not yet synced', async () => {
@@ -75,5 +92,5 @@ it('explicitly rejects the unbounded channel test runner even for authorized man
   const response = await POST(request({ source: 'channel_message', trigger_id: triggerNodeId }), context);
   expect(response.status).toBe(422);
   expect(materializeRunFromGraph).not.toHaveBeenCalled();
-  expect(runWorkflowPlan).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
 });

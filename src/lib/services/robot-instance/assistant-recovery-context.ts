@@ -155,11 +155,15 @@ export function summarizeRecoveryTool(input: {
   const result = ownValue(input, 'result');
   const name = ownValue(input,'name'), args = ownValue(input,'args');
   const observation = connectorObservation(name, args, result);
+  // Recovery observations are diagnostic, not the plan deliverable. Keep no
+  // model-authored report fields in the pre/post-dispatch observation ring.
+  const reportObservation = name === 'plan_result' || (name === 'tools' && ownValue(args,'action') === 'call' &&
+    ownValue(args,'name') === 'plan_result') ? {report:'plan_result'} : undefined;
   return {
     name: summarize(typeof name === 'string' ? observedToolName(name) : name, NAME_BYTES),
-    args: summarize(observation ?? args),
+    args: summarize(observation ?? reportObservation ?? args),
     outcome: outcome === 'returned' || outcome === 'threw' ? outcome : 'unknown',
-    ...(result === undefined || observation ? {} : { result: summarize(result) }),
+    ...(result === undefined || observation || reportObservation ? {} : { result: summarize(result) }),
     observedAt: summarize(ownValue(input, 'observedAt'), 64),
   };
 }

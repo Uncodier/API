@@ -132,7 +132,7 @@ describe('instance context budget', () => {
     global.fetch = fetchMock as unknown as typeof fetch;
     try {
       expect(await resolveModelContextCapacity('gemini', 'gemini-test-exact-model')).toEqual({
-        availableTokens: 262_144, reservedOutputTokens: 0,
+        availableTokens: 262_144, reservedOutputTokens: 0, inputOnly: true,
       });
       expect(modelContextLimit('gemini', 'gemini-test-exact-model')).toBe(262_144);
       expect(fetchMock).toHaveBeenCalledWith(

@@ -8,6 +8,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
+## Plan execution
+
+- A healthy plan has no turn quota, per step or across the whole run. Continue the same step from its acknowledged checkpoint. Never force a reporting-only turn, pause, fail, or ask the user to resume because of a turn count.
+- Preserve explicit pause/cancel, indispensable user input, billing, authorization, ownership and uncertain-effect safeguards. A limit on retries of a failed operation is not a limit on successful work turns. See [Robots plan controls](docs/ROBOTS_PLAN_CONTROLS.md).
+
 ## Secret-safe tests and documentation
 
 - Never commit real credentials, even in tests, examples, logs, or snapshots.
@@ -15,3 +20,9 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Preserve assertions that each sensitive value is absent after redaction; do not replace security inputs with already-redacted text or drop coverage to avoid an alert.
 - Never encode or split a real secret to hide it from scanning. Do not disable detectors or exclude entire test/documentation directories.
 - See [secret-scanning policy and incident handling](docs/SECRET_SCANNING.md). A new commit does not remove historical GitGuardian incidents.
+
+## Reporting a push
+
+- When asked to push local changes, inventory each requested repository first: staged, unstaged, deleted and untracked files, plus local commits not on the target branch. If validation blocks part of the request, tell the user what is blocked and why before publishing a subset. Do not silently narrow the scope.
+- After a push, verify that the published commit is on the actual remote branch (for example, check the remote tip with `git ls-remote`), then recheck the original working tree, even if the release came from a separate worktree. A successful deployment does not prove that all local changes were pushed.
+- In the final response, state for each repository which branch and commit were verified and whether **all requested changes were pushed**. If the push was partial or skipped, say so explicitly, summarize what remains local and why, and give the next step. If remote verification failed, report the push as unverified, not complete.

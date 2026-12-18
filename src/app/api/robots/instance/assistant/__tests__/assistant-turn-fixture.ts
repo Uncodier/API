@@ -1,6 +1,8 @@
 import * as admission from '@/lib/services/robot-instance/assistant-inference-admission';
 import * as orphanHost from '../orphan-step-host';
+import * as manualRecordEffects from '../manual-record-effects';
 import { createHash, randomUUID } from 'node:crypto';
+import * as turnProgress from '@/lib/services/robot-instance/plan-turn-progress';
 import { withCustomerOperation } from '@/lib/services/ai/customer-routing';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import * as contextModule from '@/lib/services/tool-execution-context';
@@ -30,7 +32,9 @@ export function turn(creditExhausted = false, failure?: Error) {
   const run = loadRuntimeModule<typeof import('../assistant-turn-core')>(
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
       './orphan-step-host': orphanHost, '@/lib/services/robot-instance/assistant-inference-admission': admission,
+      './manual-record-effects': manualRecordEffects,
     'node:crypto': { createHash },
+      '@/lib/services/robot-instance/plan-turn-progress': turnProgress,
     '@/lib/services/ai/customer-routing': { withCustomerOperation },
       './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult },
       './execution-routing': { withAssistantRouting },

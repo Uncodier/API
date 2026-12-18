@@ -36,6 +36,23 @@ it('fails closed when only legacy credentials are configured', () => {
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
+it.each(['filtered-output', 'refusal', 'rejected-request'])('does not turn a provider %s into prose, tool dispatch or another turn', async kind => {
+  const executor = new AIAgentExecutor();
+  const privateText = randomBytes(24).toString('hex');
+  const execute = jest.fn();
+  const create = kind === 'rejected-request'
+    ? jest.fn().mockRejectedValue(Object.assign(new Error(privateText), {status:400, code:'content_filter'}))
+    : jest.fn().mockResolvedValue({ choices: [{ finish_reason:kind === 'refusal' ? 'stop' : 'content_filter',
+      message:{role:'assistant', content:'', ...(kind === 'refusal' && {refusal:privateText}), tool_calls:[{
+        id:'call_1', type:'function', function:{name:'write',arguments:'{}'} }] } }] });
+  (executor as any).client.chat.completions.create = create;
+  const error = await executor.act({ prompt:'Offline',tools:[{name:'write',description:'write',parameters:{},execute}] }).catch(e=>e);
+  expect(error).toMatchObject({ name:'ModelResponseRejectedError' });
+  expect(error.message).not.toContain(privateText);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(execute).not.toHaveBeenCalled();
+});
+
 it('rejects provider-specific credentials and private Azure deployments before network I/O', () => {
   for (const provider of ['azure', 'gemini', 'openai', 'xai'] as const) {
     expect(() => new AIAgentExecutor({ provider, apiKey: randomBytes(24).toString('hex') })).toThrow('Legacy provider credentials');

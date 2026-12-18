@@ -45,6 +45,10 @@ export async function ensureWorkflowSandbox(params: {
   browserSecretNames?: string[];
   instanceId?: string;
   siteId?: string;
+  /** The durable host owns the public plan revision. Never adopt a replacement
+   * filesystem/browser session for a turn restored from that workspace. */
+  requiredStoredId?: string;
+  persistId?: (id: string) => Promise<void>;
 }): Promise<{
   sandbox: Sandbox;
   sandboxId: string;
@@ -135,6 +139,7 @@ export async function ensureWorkflowSandbox(params: {
   });
 
   const storedId = (runPlan?.metadata as { active_sandbox_id?: string } | null)?.active_sandbox_id;
+  if (params.requiredStoredId && storedId !== params.requiredStoredId) throw new Error('Workflow sandbox identity changed');
   const name = storedId || workflowSandboxName(params.runPlanId);
   await registerSandboxBilling(name, { kind:'workflow', id:params.runPlanId, siteId:runPlan.site_id });
   if (storedId) {
@@ -142,7 +147,7 @@ export async function ensureWorkflowSandbox(params: {
     try {
       sandbox = await getSandboxHandle(storedId);
     } catch (error) {
-      if (!isSandboxNotFoundError(error)) throw error; // Never replace on transport/auth/billing outage.
+      if (params.requiredStoredId || !isSandboxNotFoundError(error)) throw error;
       console.warn(`[WorkflowSandbox] Stored sandbox ${storedId} is gone; creating a new one`);
     }
     if (sandbox) {
@@ -150,13 +155,8 @@ export async function ensureWorkflowSandbox(params: {
         await reconcileSandboxBilling(sandbox);
         sandbox = await Sandbox.get({ name:sandbox.name, resume:true, onResume:async resumed => { await reconcileSandboxBilling(resumed); } });
         await reconcileSandboxBilling(sandbox);
+        if (params.requiresBrowser) await ensureWorkflowBrowserReady(sandbox, browserAllowedDomains);
       } catch (error) { await stopSandboxQuiet(sandbox); throw error; }
-      if (params.requiresBrowser) {
-        await ensureWorkflowBrowserReady(
-          sandbox,
-          browserAllowedDomains,
-        );
-      }
       return buildResult(sandbox, storedId);
     }
   }
@@ -179,7 +179,8 @@ export async function ensureWorkflowSandbox(params: {
   const sandboxId = sandboxIdentity(sandbox);
   try {
     await reconcileSandboxBilling(sandbox);
-    await persistWorkflowRunSandboxId(params.runPlanId, sandboxId);
+    if (params.persistId) await params.persistId(sandboxId);
+    else await persistWorkflowRunSandboxId(params.runPlanId, sandboxId);
     if (params.requiresBrowser) {
       await ensureWorkflowBrowserReady(
         sandbox,
@@ -193,9 +194,17 @@ export async function ensureWorkflowSandbox(params: {
   return buildResult(sandbox, sandboxId);
 }
 
-export async function stopWorkflowSandbox(sandboxId: string | null | undefined): Promise<void> {
+export async function stopWorkflowSandbox(sandboxId: string | null | undefined, owner?: { planId: string; siteId: string }): Promise<void> {
   if (!sandboxId) return;
   try {
+    // On a later slice only the public metadata pointer survives. It cannot
+    // authorize stopping a resource acquired by a different plan or tenant.
+    if (owner) {
+      const { data, error } = await supabaseAdmin.from('sandbox_billing_resources').select('sandbox_name')
+        .eq('sandbox_name', sandboxId).eq('owner_kind', 'workflow').eq('owner_id', owner.planId)
+        .eq('site_id', owner.siteId).maybeSingle();
+      if (error || data?.sandbox_name !== sandboxId) return;
+    }
     const sandbox = await getSandboxHandle(sandboxId);
     await stopSandboxQuiet(sandbox);
   } catch (e) {

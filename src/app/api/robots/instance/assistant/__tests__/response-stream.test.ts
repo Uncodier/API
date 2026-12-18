@@ -37,7 +37,7 @@ describe('assistant lifecycle SSE', () => {
     expect(text).not.toContain('event: completed');
   });
 
-  it.each(['PLAN_START_NOT_CONFIRMED', 'PLAN_CONTINUATION_UNAVAILABLE', 'PLAN_OWNERSHIP_UNAVAILABLE', 'PLAN_RECONCILIATION_REQUIRED'])(
+  it.each(['PLAN_START_NOT_CONFIRMED', 'PLAN_CONTINUATION_UNAVAILABLE', 'PLAN_OWNERSHIP_UNAVAILABLE', 'PLAN_RECONCILIATION_REQUIRED', 'PLAN_CONTEXT_OVERFLOW'])(
     'reports %s as a scoped paused turn, not a completed plan step', async code => {
       const text = await assistantResponseStream({ runId: 'run', status: Promise.resolve('completed'),
         returnValue: Promise.resolve({ success: false, execution_status: 'paused', code, message: 'private detail' }) }, 'instance', 'log').text();
@@ -170,6 +170,7 @@ describe('assistant lifecycle SSE', () => {
     ['completed', { success: false, execution_status: 'needs_input', assistant_response: 'Which account?' }, 'completed'],
     ['completed', { success: false, execution_status: 'progress_report', assistant_response: 'Collected the inventory; reconciliation is still pending.' }, 'completed'],
     ['completed', { success: false, execution_status: 'failed', assistant_response: 'No authorized source was available.' }, 'completed'],
+    ['completed', { success: false, execution_status: 'cancelled', resumable: false, assistant_response: 'The plan is no longer needed.' }, 'completed'],
     ['failed', null, 'unconfirmed'],
     ['cancelled', null, 'error'],
   ])('reaches actual EOF and releases observation resources for %s / %j', async (status, result, terminal) => {
@@ -190,7 +191,7 @@ describe('assistant lifecycle SSE', () => {
     const terminalText = decode((await reader.read()).value);
     expect(terminalText).toContain(`event: ${terminal}`);
     if (result && 'execution_status' in result && 'assistant_response' in result &&
-        ['needs_input', 'progress_report', 'failed'].includes(result.execution_status)) {
+        ['needs_input', 'progress_report', 'failed', 'cancelled'].includes(result.execution_status)) {
       const data = terminalText.split('\n').find(line => line.startsWith('data: '))!;
       expect(JSON.parse(data.slice(6))).toMatchObject({ type: 'completed', success: true, data: result });
     }

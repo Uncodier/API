@@ -5,7 +5,7 @@ import { isPlanUuid, type OrphanClaim } from './scope';
 /** Consult the authoritative step, not assistant prose, exception names or a missing timeline log.
  * A delayed writer must win its checkpoint CAS before dispatching a mutation; the next turn
  * independently rechecks both the claim and checkpoint. No reset or new claim is performed. */
-export async function inspectOrphanTurn(claim: OrphanClaim, token: string, stepId: string, lastStep: boolean) {
+export async function inspectOrphanTurn(claim: OrphanClaim, token: string, stepId: string, lastStep: boolean, lostDelivery = false) {
   'use step';
   // The last commit retires the live claim. Its transactionally recorded receipt is
   // evidence of completion only; it grants no capability to run another step.
@@ -16,6 +16,9 @@ export async function inspectOrphanTurn(claim: OrphanClaim, token: string, stepI
     if (receipt.error || typeof receipt.data !== 'boolean') throw new Error('Orphan completion receipt unavailable');
     if (receipt.data) return 'completed';
   }
+  // Cancellation can retire the claim on ANY step. The public step JSON or a
+  // failed live-claim check cannot distinguish it from a manual cancellation.
+  if (lostDelivery && await witnessedCancellation(claim, stepId)) return 'cancelled';
   await assertOrphanActive(claim, token);
   const { data, error } = await supabaseAdmin.from('instance_plans').select('steps')
     .eq('id', claim.plan_id).eq('site_id', claim.site_id).eq('instance_id', claim.instance_id)
@@ -42,3 +45,18 @@ export async function inspectOrphanTurn(claim: OrphanClaim, token: string, stepI
 }
 // Read-only: a transient guard/read failure must not cause an uninspected turn to replay.
 inspectOrphanTurn.maxRetries = 2;
+
+async function witnessedCancellation(claim: OrphanClaim, stepId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin.rpc('read_orphan_plan_cancellation', {
+    p_plan_id: claim.plan_id, p_site_id: claim.site_id, p_instance_id: claim.instance_id,
+    p_user_id: claim.user_id, p_claim_id: claim.claim_id, p_step_id: stepId,
+  });
+  if (error || typeof data !== 'boolean') throw new Error('Orphan cancellation receipt unavailable');
+  return data;
+}
+
+export async function inspectOrphanCancellation(claim: OrphanClaim, stepId: string) {
+  'use step';
+  return await witnessedCancellation(claim, stepId) ? 'cancelled' : 'reconciliation_required';
+}
+inspectOrphanCancellation.maxRetries = 0;

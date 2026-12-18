@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { start } from 'workflow/api';
+import { enqueueWorkflowPlan } from '@/lib/services/workflow-robot/enqueue';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { materializeRunFromGraph } from '@/lib/services/workflow-robot/materialize';
 import { isCronDueInWindow, WORKFLOW_CRON_WINDOW_MS } from '@/lib/services/workflow-robot/cron-window';
 import { DEFAULT_TIMEZONE, normalizeTimezone } from '@/lib/timezone';
 import { prepareScheduledConnector } from './connector-admission';
 import { deadline, waitFor } from './cron-control';
-import { executeScheduledWorkflow } from './workflow';
 
 type Trigger = { id: string; instance_id: string; config: { cron?: string; timezone?: string } | null; site_id: string | null };
 const PAGE = 50;
@@ -46,7 +45,7 @@ async function visit(trigger: Trigger, timezones: Map<string, Promise<string>>, 
     idempotency_key: `cron:${trigger.id}:${check.windowKey}`,
   }));
   if (!materialized.steps.length && !materialized.resume_existing_run) return 'duplicate';
-  await waitFor(signal, () => start(executeScheduledWorkflow, [materialized.run_plan_id]));
+  await waitFor(signal, () => enqueueWorkflowPlan(materialized.run_plan_id));
   return 'started';
 }
 

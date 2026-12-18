@@ -81,9 +81,16 @@ function resultFailureCode(value: unknown): string | null {
   return null;
 }
 
-export function createWorkflowToolExecutionTracker(): WorkflowToolExecutionTracker {
-  const executions: WorkflowToolExecution[] = [];
-  let sequence = 0;
+export function createWorkflowToolExecutionTracker(saved: readonly WorkflowToolExecution[] = []): WorkflowToolExecutionTracker {
+  // Only the private checkpoint can seed receipts. Never infer provenance from
+  // model text, tool arguments, or a public/user-editable step result.
+  const executions = saved.map((entry, i) => {
+    if (entry.id !== `exec_${i + 1}` || !['succeeded', 'failed'].includes(entry.status) || !entry.tool) {
+      throw new Error('Invalid workflow execution receipt');
+    }
+    return { ...entry };
+  });
+  let sequence = executions.length;
 
   return {
     snapshot: () => executions.map((execution) => ({ ...execution })),

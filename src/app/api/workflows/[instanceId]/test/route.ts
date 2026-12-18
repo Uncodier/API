@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { materializeRunFromGraph } from '@/lib/services/workflow-robot/materialize';
-import { runWorkflowPlan } from '@/lib/services/workflow-robot/run-plan';
+import { enqueueWithReceipt } from '../../run-receipt';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { canAccessSite } from '@/lib/security/site-access';
 import { hasAuthenticatedPrincipal } from '@/lib/security/request-rate-limit';
 import { authorizeWorkflowInstanceWrite } from '@/lib/services/workflow-robot/route-access';
 
-export const maxDuration = 800;
 export const dynamic = 'force-dynamic';
 
 export async function POST(
@@ -29,7 +28,7 @@ export async function POST(
     const isChannelTest = body.payload?.source === 'channel_message';
     if (isChannelTest) {
       // Channel guidance is executed as bounded Temporal-coordinated turns.
-      // The full dry-run runner is unbounded and cannot be called by Vercel.
+      // Ordinary dry runs do not enforce the channel's pre-response policy.
       return NextResponse.json({ success: false, error: 'Channel message tests must use the bounded Temporal runner' }, { status: 422 });
     }
     // Do not allow a generic test of a channel graph to bypass the
@@ -55,16 +54,9 @@ export async function POST(
       trigger_payload: body.payload || { test: true },
       dry_run: true,
     });
-    const result = await runWorkflowPlan(materialized.run_plan_id);
-    if (result.status !== 'completed') {
-      return NextResponse.json(
-        { success: false, error: 'Workflow test did not complete', ...materialized, ...result },
-        { status: result.status === 'already_running' ? 409 : 422 },
-      );
-    }
-    return NextResponse.json({ success: true, ...materialized, ...result });
-  } catch (error: any) {
-    console.error('[WorkflowTest]', error);
-    return NextResponse.json({ success: false, error: error.message || 'Test failed' }, { status: 500 });
+    return await enqueueWithReceipt(materialized.run_plan_id, materialized);
+  } catch {
+    console.error('[WorkflowTest] Workflow admission failed');
+    return NextResponse.json({ success: false, error: 'Failed to start workflow test' }, { status: 500 });
   }
 }

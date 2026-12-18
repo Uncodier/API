@@ -44,7 +44,7 @@ const mocks: Record<string, Record<string, unknown>> = {
   '@/lib/services/tracking-event-queue': { drainTrackingEventQueue: businessCall },
   '@/lib/database/supabase-client': { supabaseAdmin: { from: businessCall, rpc } },
   '@/lib/services/workflow-robot/materialize': { materializeRunFromGraph: businessCall },
-  '@/lib/services/workflow-robot/run-plan': { runWorkflowPlan: businessCall },
+  '@/lib/services/workflow-robot/run-plan': { advanceWorkflowPlan: businessCall },
   '@/app/api/cron/workflows/workflow': { executeScheduledWorkflow: businessCall },
   '@/app/api/cron/workflows/connector-workflow': { executeScheduledConnectorWorkflow: businessCall },
   '@/lib/services/workflow-robot/cron-window': { isCronDueInWindow: businessCall, WORKFLOW_CRON_WINDOW_MS: 60_000 },

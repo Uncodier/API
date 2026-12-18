@@ -5,6 +5,7 @@ import type { ActOptions, ActResponse, Message, Step } from './executor/types';
 import { runStepHook, runBoundaryHook } from './executor/boundary';
 import { ModelTransport } from './executor/model-transport';
 import { prepareConversation, prepareIterationRequest } from './executor/request';
+import { isPlanContextOverflow } from '@/lib/services/robot-instance/plan-context-view';
 import { runToolTurn } from './executor/tool-turn';
 import type { ScreenshotState } from './executor/vision';
 
@@ -53,16 +54,30 @@ export class AIAgentExecutor extends ModelTransport {
         console.log(`\n⏱️ ========== ITERATION ${iterations} TIMING BREAKDOWN ==========`);
         const capacityModel = this.contextModelId || modelName;
         const completionOptions = await prepareIterationRequest(options, provider, modelName, isReasoningModel, capacityModel,
-          options.siteId || this.siteId, messages, openaiTools, iterations);
-        const response = await this.requestTurn(options, completionOptions, messages, modelName, openaiTools.length,
+          options.siteId || this.siteId, messages, openaiTools, iterations).catch(error => {
+          // Proven ONLY at this invocation's first request build. A similar error
+          // after dispatch (or from a nested tool execution) cannot clear a fence.
+          if (iterations === 1 && options.planContextView && isPlanContextOverflow(error)) return null;
+          throw error;
+        });
+        if (!completionOptions) return { planContextOverflow: true, messages, steps, text: '', usage: totalUsage };
+        // Only transport and input telemetry see the fitted view. The tool host,
+        // afterTurn checkpoints and returned result operate on the complete rows.
+        const response = await this.requestTurn(options, completionOptions, completionOptions.messages, modelName, openaiTools.length,
           () => { inferenceAccepted = true; });
         const message = response.message;
+
+        // A filtered response isn't fresh assistant prose, a tool call, or a
+        // completed turn. In particular never dispatch partial filtered calls.
+        if (response.finish_reason === 'content_filter' || (message as {refusal?: unknown}).refusal) {
+          throw new ModelResponseRejectedError();
+        }
 
         if (response.usage) {
           if (onContextUsage && response.usage.prompt_tokens > 0) {
             try {
-              await onContextUsage({ system: system || '', messages, tools: completionOptions.tools || [],
-                provider, model: capacityModel, providerInputTokens: response.usage.prompt_tokens,
+              await onContextUsage({ system: system || '', messages: completionOptions.messages, tools: completionOptions.tools || [],
+                provider, model: options.planContextView ? response.model || capacityModel : capacityModel, providerInputTokens: response.usage.prompt_tokens,
                 providerOutputTokens: response.usage.completion_tokens,
                 responseFormat: completionOptions.response_format });
             } catch (error) {
@@ -177,31 +192,16 @@ export class AIAgentExecutor extends ModelTransport {
       } catch (error: any) {
         if (error?.name === 'OpenRouterBillingError') throw error;
         if (error?.name === 'RecoveryError') throw error;
+        if (error instanceof ModelResponseRejectedError) throw error;
         if (inferenceAccepted) {
           markAcceptedInferenceFailure(error);
           throw error;
         }
         console.error('[AI EXECUTOR] Execution stopped after an error');
 
-        // Azure-specific content filter; other providers surface their own error shapes.
+        // No fabricated response with the old transcript when a provider rejects admission.
         if (error.code === 'content_filter' || error.message?.includes('content management policy')) {
-          console.error(`❌ [CONTENT_FILTER][${provider}] Provider blocked the response due to content policy`);
-          console.error('❌ [CONTENT_FILTER] This may be a false positive. Consider:');
-          console.error('   1. Adjusting content filter settings in the provider console');
-          console.error('   2. Reviewing recent screenshots for sensitive content');
-          console.error('   3. Modifying the system prompt');
-
-          return {
-            messages,
-            steps,
-            text: 'Content filter triggered - execution stopped',
-            output: schema ? {
-              event: 'step_failed',
-              step: iterations,
-              assistant_message: `${provider} content filter triggered. The response was blocked due to content policy. This may be a false positive.`
-            } : undefined,
-            usage: totalUsage,
-          };
+          throw new ModelResponseRejectedError();
         }
 
         if (!executionBoundary && error.message && error.message.includes('tool_call_id')) {
@@ -227,3 +227,7 @@ export class AIAgentExecutor extends ModelTransport {
  * Kept as a class alias (not a `const`) so `new OpenAIAgentExecutor()` keeps working.
  */
 export { AIAgentExecutor as OpenAIAgentExecutor };
+
+export class ModelResponseRejectedError extends Error {
+  constructor() { super('The provider did not return an actionable model response'); this.name = 'ModelResponseRejectedError'; }
+}

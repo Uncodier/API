@@ -34,7 +34,9 @@ function fixture(gate = jest.fn(ok), history: any[] = [], retry = false) {
       const result = await (name === 'record' ? record : web).execute(args);
       return routed ? {name, success: result.success, result} : result;
     });
-    return { reply, msg:{ role:'tool', name:routed ? 'tools' : name, tool_call_id:id, content:JSON.stringify(reply) } };
+    return { reply, request:{role:'assistant',tool_calls:[{id,type:'function',function:{name:routed ? 'tools' : name,
+      arguments:JSON.stringify(routed ? {action:'call',name,args:JSON.stringify(args)} : args)}}]},
+      msg:{ role:'tool', name:routed ? 'tools' : name, tool_call_id:id, content:JSON.stringify(reply) } };
   }
   return { host, gate, call };
 }
@@ -68,8 +70,8 @@ it.each([{action:'create'}, {action:'create',title:''}, {action:'update',record_
 it.each(['record','webSearch'] as const)('reuses only a confirmed exact %s outcome on contextual retry, with fresh admission', async name => {
   const f = fixture();
   const args = name === 'record' ? {action:'update',record_id:row,status:'active'} : {query:'Example'};
-  const {msg} = await f.call(name, args); f.host.assertHistory([msg], []);
-  const retry = fixture(jest.fn(ok), [msg], true);
+  const {request,msg} = await f.call(name, args); f.host.assertHistory([request,msg], []);
+  const retry = fixture(jest.fn(ok), [request,msg], true);
   if (name === 'record') {
     permitted = false; await expect(retry.call(name, args)).rejects.toThrow(); permitted = true;
     await expect(retry.call(name, {...args,user_id:randomUUID()})).rejects.toThrow();
@@ -81,6 +83,28 @@ it.each(['record','webSearch'] as const)('reuses only a confirmed exact %s outco
   expect(dispatch).toHaveBeenCalledTimes(1);
   await retry.call(name, name === 'record' ? {...args,status:'draft'} : {query:'Different'});
   expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it('executes the last A transition after B on the same orphan row; a later A/A is a historical observation', async () => {
+  const history: any[] = [];
+  for (const [i,status] of ['active','draft','active','active'].entries()) {
+    const f = fixture(jest.fn(ok),history,i > 0);
+    const {reply,request,msg} = await f.call('record',{action:'update',record_id:row,status});
+    expect(!!reply.result.orphan_effect_receipt.reused).toBe(i === 3);
+    f.host.assertHistory([...history,request,msg],history);
+    history.push(request,msg);
+  }
+  expect(update.mock.calls.map(([fields]) => fields.status)).toEqual(['active','draft','active']);
+});
+
+it('does not invent a matching operation for a legacy receipt or cross the gate for the ambiguous write', async () => {
+  const args = {action:'create',title:'inventory'};
+  const first = await fixture().call('record',args);
+  delete first.reply.result.orphan_effect_receipt;
+  const f = fixture(jest.fn(ok),[first.request,{...first.msg,content:JSON.stringify(first.reply)}],true);
+  const {reply} = await f.call('record',args);
+  expect(reply.result).toMatchObject({success:false,executed:false,effectStarted:false,code:'RECORD_RECONCILIATION_REQUIRED'});
+  expect(f.gate).not.toHaveBeenCalled(); expect(insert).toHaveBeenCalledTimes(1);
 });
 
 it.each(['debit-response-lost','search-response-lost','gate-ack-lost'])('leaves paid search fenced after %s', async loss => {

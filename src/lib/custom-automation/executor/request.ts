@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { resolveChatOutputTokens } from '@/lib/services/ai/openrouter-chat-request';
-import { fitInstanceRequest, resolveModelContextCapacity } from '@/lib/services/robot-instance/instance-context-budget';
+import { estimateTokens, fitInstanceRequest, resolveModelContextCapacity } from '@/lib/services/robot-instance/instance-context-budget';
+import { fitPlanContext, fitPlanWindow } from '@/lib/services/robot-instance/plan-context-view';
+import { customerPlanInputLimit } from '@/lib/services/ai/customer-chat-client';
 import { observedToolName } from '@/lib/connectors/connector-observation';
 import { sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
 import { sanitizeMessagesForGemini } from '../gemini-message-sanitize';
@@ -164,6 +166,13 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
   openaiTools: ReturnType<typeof prepareConversation>['openaiTools'], iterations: number) {
   const { schema, system, enforceSingleTurn = false, temperature = 1, reasoningEffort = 'low', verbosity = 'low',
     enforceContextBudget, onContextUsage, executionBoundary } = options;
+  if (options.planContextView) {
+    // filterImages mutates message content/part slots. Isolate its working rows,
+    // retaining the in-process source symbols used to identify hydrated images.
+    messages = messages.map(m => ({ ...m, ...(Array.isArray(m.content) && { content: m.content.map((part: any) =>
+      part?.image_url && typeof part.image_url === 'object' ? { ...part, image_url: { ...part.image_url } } : part) as any }),
+      ...(provider === 'gemini' && m.tool_calls && { tool_calls: structuredClone(m.tool_calls) }) }));
+  }
   const imagesBefore = messages.filter((m: any) =>
     m.role === 'user' && Array.isArray(m.content) &&
     m.content.some((c: any) => c.type === 'image_url')
@@ -268,7 +277,27 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
     };
   }
 
-  if (enforceContextBudget) {
+  if (options.planContextView) {
+    const stream = !executionBoundary && options.stream && options.onStreamStart && options.onStreamChunk && !schema;
+    const request = stream ? { ...completionOptions, stream: true, stream_options: { include_usage: true } } : completionOptions;
+    const customer = await customerPlanInputLimit(request, siteId);
+    if (customer) {
+      capacityModel = customer.modelId;
+      completionOptions.max_tokens = customer.outputTokens;
+      messages = fitPlanContext(messages, customer.budget, customer.measure, true);
+    } else {
+      const capacity = await resolveModelContextCapacity(provider, capacityModel);
+      if (capacity) {
+        // inputTokens overrides already specify usable input. On a
+        // shared window also reserve the actual outgoing max_tokens if larger.
+        const view = fitPlanWindow(messages, capacity, request.max_tokens,
+          output => estimateTokens({ ...request, messages: undefined, max_tokens: output }));
+        messages = view.messages;
+        completionOptions.max_tokens = view.maxTokens;
+      }
+    }
+    completionOptions.messages = messages;
+  } else if (enforceContextBudget) {
     await resolveModelContextCapacity(provider, capacityModel);
     fitInstanceRequest({ provider, model: capacityModel, messages, tools: completionOptions.tools || [],
       responseFormat: completionOptions.response_format });

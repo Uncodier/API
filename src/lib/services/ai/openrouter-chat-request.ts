@@ -59,7 +59,7 @@ function affordableOutputTokens(error: Record<string, any>, current: number): nu
 export async function requestOpenRouterChat<T>(
   request: Record<string, any>,
   create: (request: Record<string, any>) => Promise<T>,
-  runtime: { sleep?: (ms: number) => Promise<void>; now?: () => number; random?: () => number } = {},
+  runtime: { sleep?: (ms: number) => Promise<void>; now?: () => number; random?: () => number; maxRetries?: 0 } = {},
 ): Promise<T> {
   const sleep = runtime.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const now = runtime.now ?? Date.now;
@@ -72,7 +72,7 @@ export async function requestOpenRouterChat<T>(
       // Fresh top-level payload: a retry cannot mutate a prior SDK request.
       return await create({ ...request, max_tokens: outputTokens });
     } catch (error) {
-      if (attempt >= OPENROUTER_CHAT_LIMITS.maxRetries) throw error;
+      if (attempt >= (runtime.maxRetries ?? OPENROUTER_CHAT_LIMITS.maxRetries)) throw error;
       const failure = object(error);
       const status = failure.status;
       // Explicit generation identity or usage means possible acceptance, even

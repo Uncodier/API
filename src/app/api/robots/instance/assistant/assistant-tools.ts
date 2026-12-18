@@ -67,7 +67,7 @@ import { promotionsTool } from '@/app/api/agents/tools/promotions/assistantProto
 import { assetsTool } from '@/app/api/agents/tools/assets/assistantProtocol';
 import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistantProtocol';
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
-import { recordTool } from '@/app/api/agents/tools/record/assistantProtocol';
+import { recordTool, type PlanRecordWriter } from '@/app/api/agents/tools/record/assistantProtocol';
 import { guardToolScreen } from '@/app/api/agents/tools/router/screen-access';
 import { workflowsTool } from '@/app/api/agents/tools/workflows/assistantProtocol';
 import { copywritingTool } from '@/app/api/agents/tools/copywriting/assistantProtocol';
@@ -133,6 +133,7 @@ export const getAssistantToolDefinitions = (
   connectorContext?: ConnectorContextResolver,
   definitionOnly = false,
   beforeEffect?: BeforeEffect,
+  planRecordWrite?: PlanRecordWriter,
 ) => {
   const allowedMediaTool = uiMediaOutputType === 'image'
     ? 'generate_image'
@@ -208,7 +209,8 @@ export const getAssistantToolDefinitions = (
     recordCategoryTool(siteId),
     // Raw definitions are exported too. Keep the service-backed handler guarded
     // even if a consumer invokes it without the instance's discovery router.
-    guardToolScreen(beforeEffect ? recordTool(siteId, userId, op => beforeEffect('record', op)) : recordTool(siteId, userId), { siteId, userId }),
+    guardToolScreen(beforeEffect ? recordTool(siteId, userId, op => beforeEffect('record', op)) : planRecordWrite
+      ? recordTool(siteId, userId, undefined, planRecordWrite) : recordTool(siteId, userId), { siteId, userId }),
     workflowsTool(siteId, userId),
     copywritingTool(siteId, userId),
     sendWhatsAppTool(siteId),
@@ -355,6 +357,7 @@ export async function getInstanceAssistantTools(
   freshHrUserSession?: true,
   directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void }; requestCanvas?: () => void },
   technicalSupport?: TechnicalSupportAdmission,
+  planRecordWrite?: PlanRecordWriter,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -378,7 +381,7 @@ export async function getInstanceAssistantTools(
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
     agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext,
-    directAsk !== undefined, decorateHostTools?.beforeEffect);
+    directAsk !== undefined, decorateHostTools?.beforeEffect, planRecordWrite);
   const planControl = directAsk?.planControl;
   const bound = planControl && connectorHost === 'assistant' && !decorateHostTools && connectorIdHint === undefined &&
     agentType === undefined && userPhone === undefined && requirementId === undefined && uiMediaOutputType === undefined &&

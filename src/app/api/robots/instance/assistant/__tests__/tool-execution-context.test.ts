@@ -1,8 +1,6 @@
+import { catalog } from './helpers/assistant-tool-catalog';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import ts from 'typescript';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import * as contextModule from '@/lib/services/tool-execution-context';
 import { SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
@@ -13,67 +11,6 @@ import { createAssistantStepResult } from '../step-result';
 import { orphanToolPolicy } from '../orphan-step-host';
 import { turn, siteId, instanceId, nodeId } from './assistant-turn-fixture';
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
-
-const utilsPath = 'src/app/api/robots/instance/assistant/assistant-tools.ts';
-
-// Execute the actual catalog and router with fail-closed I/O. All unrelated
-// catalog factories are inert, so this never imports provider clients or .env.
-function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin: true, blockedScreens: [] }),
-  overrides: Record<string, unknown> = {}) {
-  const dependencies: Record<string, unknown> = {};
-  const source = ts.createSourceFile(utilsPath, readFileSync(path.resolve(utilsPath), 'utf8'), ts.ScriptTarget.Latest, true);
-  for (const statement of source.statements) {
-    if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly) continue;
-    const specifier = (statement.moduleSpecifier as ts.StringLiteral).text;
-    const bindings = statement.importClause?.namedBindings;
-    const exports: Record<string, unknown> = {};
-    if (bindings && ts.isNamedImports(bindings)) {
-      for (const element of bindings.elements) {
-        if (element.isTypeOnly) continue;
-        const name = (element.propertyName ?? element.name).text;
-        exports[name] = () => ({ name, description: name, parameters: { type: 'object', properties: {} }, execute: jest.fn() });
-      }
-    }
-    dependencies[specifier] = exports;
-  }
-  dependencies['@/lib/services/tool-execution-context'] = contextModule;
-  // Catalog fragment factory, not a single tool; domain behavior has its own suite.
-  dependencies['@/lib/procurement/tools'] = { createProcurementTools: () => [] };
-  dependencies['@/lib/hr/tools'] = { createHrTools: () => [], hrAdminAssistantEnabled: () => false };
-  dependencies['@/app/api/agents/tools/requirement_status/assistantProtocol'] = loadRuntimeModule(
-    'src/app/api/agents/tools/requirement_status/assistantProtocol.ts', {
-      '@/lib/tools/requirement-status-core': {
-        createRequirementStatusCore: async () => { throw new Error('Unexpected status persistence'); },
-        listRequirementStatusCore: async (args: unknown) => ({ success: true, query: args }),
-      },
-    });
-  dependencies['./command-plan-guard'] = { assertStandaloneCommandPlan: async () => undefined };
-  dependencies['@/lib/services/composio-service'] = { getComposioApiKeyForSite: async () => undefined };
-  dependencies['@/lib/services/harness-diagnostics/tools'] = {
-    refreshHarnessToolManifest: (tools: unknown) => tools,
-    createHarnessDiagnosticTools: () => [],
-  };
-  dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
-    'src/app/api/agents/tools/router/assistantProtocol.ts', {
-      '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
-      '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
-      '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),
-      '@/lib/tools/argument-contract': jest.requireActual('@/lib/tools/argument-contract'),
-      './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
-      '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
-      './tool-categories': loadRuntimeModule('src/app/api/agents/tools/router/tool-categories.ts', {}),
-      './tool-routing-policy': loadRuntimeModule('src/app/api/agents/tools/router/tool-routing-policy.ts', {}),
-      '@/lib/services/embeddings-service': {},
-      '../catalog_commerce/batch-admin-tool': { bindCatalogBatchActor: (tool: unknown) => tool },
-      // Provenance is not authority. This suite isolates private context wiring;
-      // the real screen policy is tested separately with denied/allowed actors.
-      './screen-access': {
-        loadToolScreenAccess: loadScreenAccess,
-        canUseToolScreen: () => true, assertToolScopeArgs: () => {}, guardToolScreen: (tool: unknown) => tool,
-      },
-    });
-  return loadRuntimeModule<typeof import('../utils')>(utilsPath, { ...dependencies, ...overrides });
-}
 
 describe('assistant private execution context wiring', () => {
   it.each([
@@ -365,7 +302,35 @@ describe('assistant private execution context wiring', () => {
     expect(processTurn).toHaveBeenCalledWith(context, messages);
   });
 
-  it.each(['completed', 'failed', 'paused', 'needs_input'] as const)('fences every later tool in the same batch after %s is captured', async status => {
+  it('keeps plan lifecycle writes on the scoped host during standalone execution', async () => {
+    const h = turn();
+    h.context.executionMode = 'harness'; h.context.instanceNodeId = undefined;
+    Object.assign(h.context.executionOptions, { plan_id: randomUUID(), step_id: 'current' });
+    const execute = jest.fn(async (_args: unknown) => ({success:true}));
+    h.getTools.mockResolvedValue([{ name: 'instance_plan', execute }, { name:'tools', execute }]);
+    h.executor.mockImplementation(async (_messages, _instance, options) => {
+      const [plans, router] = options.custom_tools;
+      const denied = {success:false, executed:false, error:{code:'PLAN_LIFECYCLE_HOST_OWNED',effectStarted:false}};
+      expect(await plans.execute({ action:'update', status:'cancelled' })).toMatchObject(denied);
+      expect(await plans.execute({ action:'execute_step' })).toMatchObject(denied);
+      expect(await router.execute({ action:'call', name:'instance_plan', args:'{}' })).toMatchObject(denied);
+      await plans.execute({ action:'list' });
+      return { messages:[..._messages,{role:'assistant',content:'Checked the available plans.'}] };
+    });
+    await h.run(h.context, []);
+    expect(execute.mock.calls).toEqual([[{action:'list'}]]);
+  });
+
+  it('never accepts old assistant prose returned with an unchanged transcript as a fresh plan decision', async () => {
+    const h = turn();
+    h.context.instanceNodeId = undefined;
+    Object.assign(h.context.executionOptions, {plan_id:randomUUID(),step_id:'current'});
+    h.executor.mockImplementationOnce(async messages => ({ messages, isDone:true, text:'Operational notice, not inference' }));
+    await expect(h.run(h.context,[{role:'assistant',content:'Earlier reply'}])).rejects.toMatchObject({name:'UnsettledPlanTurnError'});
+    expect(h.executor).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['completed', 'failed', 'paused', 'needs_input', 'cancelled'] as const)('fences every later tool in the same batch after %s is captured', async status => {
     const h = turn();
     h.context.instanceNodeId = undefined;
     const capture = createAssistantStepResult();

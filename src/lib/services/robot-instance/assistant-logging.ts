@@ -2,8 +2,9 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { type NodeResult, buildInitialNodeResult } from './node-result-collector';
 import { assistantRuntimeProvenance } from './assistant-context-version';
 import type { NodeContextRef } from './assistant-streaming-logs';
-import { AssistantExecutionBoundaryError } from './assistant-execution-boundary';
+import { AssistantExecutionBoundaryError, type AssistantExecutionBoundary } from './assistant-execution-boundary';
 import { connectorObservation, observedToolName } from '@/lib/connectors/connector-observation';
+import { projectPlanReportArgs, safePlanReportText } from './plan-report-text';
 import {
   normalizeToolOperationResult,
   toolOperationOutcomeToSuccess,
@@ -45,10 +46,11 @@ export function createAssistantOnStepHandler(
   step_id?: string,
   requirement_id?: string,
   instance_node_id?: string,
-  options?: { strict?: boolean; redact?: (value: string) => string },
+  options?: { strict?: boolean; redact?: (value: string) => string; standalonePlanStep?: true; requirementRun?: AssistantExecutionBoundary['requirementRun'] },
 ) {
   const provenance = { ...assistantRuntimeProvenance(),
-    execution_mode: instance_node_id ? 'node' : 'conversation',
+    ...options?.requirementRun,
+    execution_mode: options?.requirementRun ? 'requirement' : instance_node_id ? 'node' : 'conversation',
     ...(instance_node_id ? { instance_node_id } : {}) };
   return async (step: any, meta?: { streamingLogId?: string }) => {
     try {
@@ -57,13 +59,24 @@ export function createAssistantOnStepHandler(
     const calls = ((step.toolCalls ?? []) as any[]).map(call => {
       const id = call.id ?? call.toolCallId;
       const result = id == null ? undefined : step.toolResults?.find((tr: any) => tr.toolCallId === id);
-      return { call, result, observation: connectorObservation(call.toolName, call.args,
+      const reportCall = options?.standalonePlanStep && (call.toolName === 'plan_result' ||
+        (call.toolName === 'tools' && call.args?.action === 'call' && call.args.name === 'plan_result'));
+      let reportArgs;
+      if (reportCall) {
+        let args = call.toolName === 'tools' ? call.args.args : call.args;
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = null; } }
+        const ack = call.toolName === 'tools' ? result?.result?.result : result?.result;
+        reportArgs = ack?.accepted === true && ack.success === true && ack.reported_status === args?.status
+          ? projectPlanReportArgs(args) : { report:'not_accepted' };
+      }
+      return { call, result, reportArgs, observation: connectorObservation(call.toolName, call.args,
         result?.result ?? result?.content ?? result?.cleanedResult) };
     });
     // Prose and sibling calls in this same model message may repeat HR inputs.
     // Streaming before tool identification is NOT a private input channel.
     const hrStep = calls.some(({ observation }) => observation?.tool_origin === 'hr');
-    const text = hrStep ? 'Private tool step.' : step.text;
+    const reportStep = calls.some(c => c.reportArgs !== undefined);
+    const text = hrStep ? 'Private tool step.' : reportStep ? safePlanReportText(step.text, 16_000) : step.text;
     // Log step information
     console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Text: ${text?.substring(0, 100) || 'No text'}...`);
     if (step.toolCalls?.length > 0) {
@@ -138,10 +151,10 @@ export function createAssistantOnStepHandler(
       let savedToolCalls = 0;
       let failedToolCalls = 0;
 
-      for (const { call: toolCall, result: toolResult, observation: classified } of calls) {
+      for (const { call: toolCall, result: toolResult, reportArgs, observation: classified } of calls) {
         const toolName = observedToolName(toolCall.toolName);
         const observation = classified ?? (hrStep ? { private_arguments: true } : undefined);
-        const loggedArgs = observation ?? toolCall.args;
+        const loggedArgs = observation ?? reportArgs ?? toolCall.args;
         // Extract and save thought_process as a thinking log if present
         if (loggedArgs && typeof loggedArgs.thought_process === 'string' && loggedArgs.thought_process.trim() !== '') {
           const { error: thinkingLogError } = await supabaseAdmin.from('instance_logs').insert({
@@ -151,6 +164,7 @@ export function createAssistantOnStepHandler(
             details: {
               provider,
               response_type: 'reasoning',
+              ...(options?.requirementRun ? provenance : {}),
               tool_name: toolName,
               tool_call_id: toolCall.id || toolCall.toolCallId,
               ...(plan_id ? { plan_id } : {}),

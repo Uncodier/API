@@ -60,6 +60,35 @@ it.each([false, true])('forwards host boundary and output limit without replacin
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
+it('writes only settled logs and forbids automatic tool replay in a standalone plan step', async () => {
+  const act = jest.fn().mockResolvedValue(completed);
+  jest.mocked(AIAgentExecutor).mockImplementation(() => ({act}) as any);
+  jest.mocked(prepareNodeExecutionContext).mockResolvedValue({messages:[],systemPrompt:'Current step'} as any);
+  const onStep = jest.fn(); jest.mocked(createAssistantOnStepHandler).mockReturnValue(onStep);
+  await executeAssistantStep([],{}, {standalonePlanStep:true, instance_id:'instance', plan_id:'plan', step_id:'step', site_id:randomUUID()});
+  expect(act).toHaveBeenCalledTimes(1);
+  expect(act.mock.calls[0][0]).toMatchObject({onStep,stream:false,preserveToolExecution:true,planContextView:true});
+  expect(jest.mocked(createAssistantOnStepHandler).mock.calls[0][8]).toMatchObject({standalonePlanStep:true});
+  expect(createStreamingLogCallbacks).not.toHaveBeenCalled();
+  expect(createThinkingStreamLogCallbacks).not.toHaveBeenCalled();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ plan_id: 'p', step_id: 's' }, true], // reusable workflow without standalonePlanStep
+  [{ plan_id: 'p', step_id: 's', executionBoundary }, true], // orphan host
+  [{ plan_id: 'p' }, false], [{ step_id: 's' }, false], [{ standalonePlanStep: true }, false],
+  [{ plan_id: 'p', step_id: 's', instance_node_id: 'node' }, false],
+  [{ plan_id: 'p', step_id: 's', ownerConnectorContext: true }, false],
+  [{ plan_id: 'p', step_id: 's', executionBoundary: { ...executionBoundary, requirementRun: { session_id: 'a', run_id: 'b' } } }, false],
+] as const)('only enables a request view on actual plan and step execution', async (options, enabled) => {
+  const act = jest.fn().mockResolvedValue(completed);
+  jest.mocked(AIAgentExecutor).mockImplementation(() => ({ act }) as any);
+  jest.mocked(prepareNodeExecutionContext).mockResolvedValue({ messages: [], systemPrompt: 'rules' } as any);
+  await executeAssistantStep([], {}, { instance_id: randomUUID(), site_id: randomUUID(), ...options });
+  expect(Boolean(act.mock.calls[0][0].planContextView)).toBe(enabled);
+});
+
 it('does not hide a fatal boundary rejection behind partial fan-out success', async () => {
   const failure = new AssistantExecutionBoundaryError();
   const act = jest.fn().mockRejectedValueOnce(failure).mockResolvedValue(completed);

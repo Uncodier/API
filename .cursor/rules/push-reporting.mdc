@@ -1,0 +1,10 @@
+---
+description: Verify Git pushes and disclose any requested changes left unpublished.
+alwaysApply: true
+---
+
+# Reporting a push
+
+- Before pushing, inventory staged, unstaged, deleted and untracked files and unpublished commits in each requested repository. If any requested change must be left out, tell the user what and why **before** pushing a subset.
+- After pushing, verify the commit on the actual remote branch (for example, with `git ls-remote`). Recheck the original working tree against the initial inventory, even if the push came from a different worktree. A successful deployment is not proof of a complete push.
+- In the final response, name the remote branch and commit for each repository and explicitly say whether **all requested changes were pushed**. For a partial or skipped push, list what remains local, why and the next step. If remote verification failed, report the push as unverified, not complete.

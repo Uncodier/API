@@ -6,6 +6,7 @@ export interface AssistantExecutionOptions {
   executionBoundary?: AssistantExecutionBoundary;
   /** Owner-only workspace data is already in this model context. No shared text or tool logs. */
   ownerConnectorContext?: true;
+  standalonePlanStep?: true;
   /** Caller hydrated user assets before adding native Records. Never resolve media from the private model transcript. */
   privateAssetsHydrated?: true;
   /** Report only checkpointed evidence: never resolve URLs or re-read saved PDF pages. */
@@ -39,6 +40,7 @@ export interface AssistantExecutionResult {
 }
 
 export interface AssistantStepExecutionResult extends AssistantExecutionResult {
+  planContextOverflow?: true;
   messages: any[];
   isDone: boolean;
   continuation?: { responseNodeIds: string[] };

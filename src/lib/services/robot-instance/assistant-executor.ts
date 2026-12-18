@@ -61,14 +61,20 @@ export async function executeAssistantStep(
         siteId: site_id,
       });
       
-      const logOptions = options.executionBoundary ? { strict: true,
-        redact: options.executionBoundary.redact?.bind(options.executionBoundary) } : undefined;
+      const logOptions = options.executionBoundary || options.standalonePlanStep ? {
+        strict: Boolean(options.executionBoundary), redact: options.executionBoundary?.redact?.bind(options.executionBoundary),
+        requirementRun: options.executionBoundary?.requirementRun,
+        standalonePlanStep: options.standalonePlanStep,
+      } : undefined;
       if (options.ownerConnectorContext && options.instance_node_id) throw new Error('Private connector context requires a conversation turn');
-      const streamingCallbacks = !options.executionBoundary && !options.ownerConnectorContext && instance_id && site_id
+      // Raw text/thinking chunks arrive before the tool name or full credential
+      // is known. Native plan steps log the completed projected step instead.
+      const logLiveChunks = !options.executionBoundary && !options.ownerConnectorContext && !options.standalonePlanStep;
+      const streamingCallbacks = logLiveChunks && instance_id && site_id
           ? createStreamingLogCallbacks(instance_id, site_id, user_id, provider, options.plan_id, options.step_id, options.requirement_id)
           : undefined;
       
-      const thinkingStreamCallbacks = !options.executionBoundary && !options.ownerConnectorContext && instance_id && site_id
+      const thinkingStreamCallbacks = logLiveChunks && instance_id && site_id
         ? createThinkingStreamLogCallbacks(instance_id, site_id, user_id, provider, options.plan_id, options.step_id, options.requirement_id)
         : undefined;
 
@@ -230,8 +236,11 @@ export async function executeAssistantStep(
                 onThinkingStreamStart: thinkingStreamCallbacks?.onThinkingStreamStart,
                 onThinkingStreamChunk: thinkingStreamCallbacks?.onThinkingStreamChunk,
                 onReasoningTokensUsed: thinkingStreamCallbacks?.onReasoningTokensUsed,
-                preserveToolExecution: options.ownerConnectorContext,
+                preserveToolExecution: options.ownerConnectorContext || options.standalonePlanStep,
                 privateToolContext: options.ownerConnectorContext,
+                ...(instance_id && site_id && options.plan_id && options.step_id && !instance_node_id && expectedResults === 1 &&
+                  !options.ownerConnectorContext && !options.checkpointMediaOnly && !options.executionBoundary?.requirementRun &&
+                  { planContextView: true as const }),
                 maxIterations: nodeMaxIterations,
                 executionBoundary: options.executionBoundary,
                 maxOutputTokens: options.maxOutputTokens,
@@ -261,7 +270,8 @@ export async function executeAssistantStep(
               usage: executionResult.usage,
               steps: executionResult.steps,
               messages: executionResult.messages,
-              isDone,
+              isDone: executionResult.planContextOverflow ? false : isDone,
+              ...(executionResult.planContextOverflow && { planContextOverflow: true as const }),
               ...(instance_node_id ? {
                 continuation: { responseNodeIds },
                 executionStatus: isDone ? 'completed' as const : 'exhausted' as const,

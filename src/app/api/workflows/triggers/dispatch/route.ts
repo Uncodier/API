@@ -29,8 +29,11 @@ export async function POST(request: NextRequest) {
       instance_id: body.instance_id,
       ...(typeof body.event_id === 'string' && body.event_id.trim() ? { event_id: body.event_id } : {}),
     });
+    if (result.unconfirmed) {
+      return NextResponse.json({ success: false, ...result, error: 'Workflow submission not confirmed' }, { status: 503 });
+    }
     return NextResponse.json({ success: true, ...result });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ success: false, error: 'Unable to dispatch event' }, { status: 500 });
   }
 }

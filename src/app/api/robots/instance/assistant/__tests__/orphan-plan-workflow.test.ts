@@ -5,7 +5,6 @@ import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/a
 import { CustomerRoutingError } from '@/lib/services/ai/customer-routing';
 import { orphanTurnFailure } from '@/app/api/cron/orphan-plans/turn-failure';
 import * as scope from '@/app/api/cron/orphan-plans/scope';
-import { PLAN_WORK_TURNS } from '../plan-turn-budget';
 
 const base = 'src/app/api/cron/orphan-plans';
 function fixture() {
@@ -13,7 +12,7 @@ function fixture() {
   const token = randomUUID();
   let claimed = false;
   const rpc = jest.fn(async (name: string, params: any): Promise<any> => {
-    if (name === 'read_orphan_plan_completion') return {data:false};
+    if (name === 'read_orphan_plan_completion' || name === 'read_orphan_plan_cancellation') return {data:false};
     if (name === 'pause_orphan_plan') return {data:true};
     expect([name, params]).toEqual(['claim_ready_orphan_plan', {p_plan_id:claim.plan_id}]);
     const data = claimed ? null : claim; claimed = true;
@@ -45,7 +44,6 @@ function fixture() {
   const deliverTurn = jest.fn(steps.orphanTurn);
   const flow = loadRuntimeModule<typeof import('@/app/api/cron/orphan-plans/workflow')>(`${base}/workflow.ts`, {
     './steps':{...steps, orphanTurn:deliverTurn}, './scope':scope, './turn-recovery':recovery, workflow:{ sleep:delay },
-    '@/app/api/robots/instance/assistant/plan-turn-budget': {PLAN_WORK_TURNS},
     '@/app/api/robots/instance/assistant/plan-steps': {acquirePlanExecutionLockStep:acquire, releasePlanExecutionLockStep:release},
   });
   return {claim, token, delay, plan, query, context, check, prepare, execute, release, acquire, rpc, routing, steps, deliverTurn,
@@ -60,7 +58,7 @@ it('locks before one-shot claim and orders the exact actor-owned steps; ambiguou
   expect(f.prepare.mock.calls[0].slice(0,6)).toEqual([f.claim.instance_id, 'Research\nCompile a report', f.claim.site_id, f.claim.user_id, [], false]);
   expect(f.prepare.mock.calls[0].slice(-3)).toEqual(['harness', f.routing, f.claim.plan_id]);
   expect(f.query.eq.mock.calls).toEqual([['id',f.claim.plan_id], ['instance_id',f.claim.instance_id], ['site_id',f.claim.site_id], ['user_id',f.claim.user_id], ['status','in_progress']]);
-  expect(f.execute.mock.calls).toEqual(['a','a','b'].map(id=>[f.context, {id:f.claim.plan_id}, {id}, undefined, f.token, f.claim, false, undefined]));
+  expect(f.execute.mock.calls).toEqual(['a','a','b'].map(id=>[f.context, {id:f.claim.plan_id}, {id}, undefined, f.token, f.claim, undefined, undefined]));
   expect(f.acquire.mock.invocationCallOrder[0]).toBeLessThan(f.rpc.mock.invocationCallOrder[0]);
   expect(f.release.mock.calls).toEqual(Array(2).fill([f.claim.plan_id,f.token]));
 });
@@ -93,91 +91,93 @@ it.each(['wrong-plan','wrong-actor','missing-ack','lost-claim','turn-error'])('s
   expect(f.steps.prepareOrphan.maxRetries).toBe(0); expect(f.steps.pauseOrphan.maxRetries).toBe(3);
 });
 
-it.each(['needs_input','failed','deferred','exhausted'])('does not proceed past %s',async executionStatus => {
+it.each(['needs_input','failed','progress_report'])('does not proceed past the worker’s persisted %s',async executionStatus => {
   const f=fixture(); f.execute.mockResolvedValue({executionStatus}); expect(await f.run()).toBe(executionStatus);
   expect(f.execute).toHaveBeenCalledTimes(1); expect(f.release).toHaveBeenCalledTimes(1);
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
 });
 
-it('gives an incomplete step 100 work turns, then returns its saved progress report without another pause or turn', async () => {
+it('stops on the worker\'s confirmed cancellation without another turn or plan write', async () => {
+  const f = fixture();
+  f.execute.mockResolvedValueOnce({ executionStatus: 'cancelled', isDone: false, text: 'Plan no longer needed.', turns: 1 });
+  expect(await f.run()).toBe('cancelled');
+  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([['a', undefined]]);
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
+  expect(f.delay).not.toHaveBeenCalled();
+  expect(f.release.mock.calls).toEqual([[f.claim.plan_id, f.token]]);
+});
+
+it('passes the old per-step limit using the committed history and normal tools, then completes both steps', async () => {
   const { f, h } = runnerFixture();
-  const report = 'Inventory checked; two rows still need verification.';
   h.processAssistantTurn.mockImplementation(async (ctx, messages) => {
-    const reporting = ctx.preResponseOnly === true;
-    if (reporting) expect(ctx.customTools.map((tool: any) => tool.name)).toEqual(['plan_result']);
-    const text = reporting ? report : `Checked row ${h.processAssistantTurn.mock.calls.length}.`;
-    return h.result([...messages, {role:'assistant', content:text}], reporting, text);
+    expect(ctx.preResponseOnly).not.toBe(true);
+    const turn = h.processAssistantTurn.mock.calls.length;
+    if (turn > 106) throw new Error('Unexpected inference after both steps should have finished');
+    if (ctx.executionOptions.step_id === 'b') {
+      return h.reportTurn(ctx, messages, {status:'completed', summary:'Verified the complete inventory.'});
+    }
+    if (turn > 1) expect(messages).toContainEqual({role:'assistant', content:`Checked row ${turn - 1}.`});
+    if (turn === 105) return h.reportTurn(ctx, messages, {status:'completed', summary:'Checked all 104 rows.'});
+    return h.result([...messages, {role:'assistant', content:`Checked row ${turn}.`}]);
   });
-  expect(await f.run()).toBe('progress_report');
-  expect(h.processAssistantTurn).toHaveBeenCalledTimes(101);
-  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([
-    ...Array(100).fill(['a', false]), ['a', 'step'],
+  expect(await f.run()).toBe('completed');
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(106);
+  expect(f.deliverTurn.mock.calls.map(args => args[3])).toEqual([...Array(105).fill('a'), 'b']);
+  expect(f.execute.mock.calls.every(args => args[6] === undefined)).toBe(true);
+  expect(h.persisted.steps).toMatchObject([
+    { id:'a', status:'completed', actual_output:'Checked all 104 rows.' },
+    { id:'b', status:'completed', actual_output:'Verified the complete inventory.' },
   ]);
-  expect(h.persisted).toMatchObject({ status:'paused', steps:[
-    { id:'a', status:'in_progress', actual_output:report, completed_at:null, result:{assistant_execution:{
-      state:'exhausted', turns:101, messages:expect.arrayContaining([
-        {role:'assistant', content:'Checked row 100.'}, {role:'assistant', content:report},
-      ]),
-    }} },
-    { id:'b', status:'pending' },
-  ] });
+  expect(h.updateInstancePlanCore.mock.calls.some(([patch]) => patch.status === 'paused')).toBe(false);
   expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
   expect(f.release).toHaveBeenCalledWith(f.claim.plan_id, f.token);
 });
 
-it('stops even if the final step decision returns only another checkpoint', async () => {
+it('continues the same long step beyond 500 turns, then respects an explicit input request on the next step', async () => {
   const f = fixture();
-  f.execute.mockResolvedValue({ executionStatus: 'checkpointed' });
-  expect(await f.run()).toBe('exhausted');
-  expect(f.execute).toHaveBeenCalledTimes(101);
-  expect(f.rpc.mock.calls.at(-1)).toEqual(['pause_orphan_plan', {
-    p_plan_id:f.claim.plan_id, p_claim_id:f.claim.claim_id, p_reason:'interrupted',
-  }]);
-});
-
-it.each(['progress_report', 'completed'])('caps work across steps even when the workflow report returns %s', async finalStatus => {
-  const f = fixture();
-  f.plan.steps = Array.from({ length: 7 }, (_, order) => ({ id: String(order), order, status: 'pending' }));
-  f.execute.mockImplementation(async (_ctx, _plan, step, _action, _lock, _claim, lastTurn) => ({
-    executionStatus: lastTurn === 'workflow' ? finalStatus : lastTurn === 'step' || step.id === '4' ? 'completed' : 'checkpointed',
+  f.execute.mockImplementation(async (_ctx, _plan, step) => ({
+    executionStatus: step.id === 'b' ? 'needs_input' : f.execute.mock.calls.length > 505 ? 'completed' : 'checkpointed',
   }));
-  expect(await f.run()).toBe(finalStatus === 'completed' ? 'exhausted' : finalStatus);
-  // Four complete on their separate report turns. A short fifth step leaves
-  // 99 (not 100) work turns for step six; neither verdict admits step seven.
-  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([
-    ...['0', '1', '2', '3'].flatMap(id => [...Array(100).fill([id, false]), [id, 'step']]),
-    ['4', false], ...Array(99).fill(['5', false]), ['5', 'workflow'],
-  ]);
+  expect(await f.run()).toBe('needs_input');
+  expect(f.deliverTurn.mock.calls.map(args => args[3])).toEqual([...Array(506).fill('a'), 'b']);
+  expect(f.execute.mock.calls.every(args => args[6] === undefined)).toBe(true);
   expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
 });
 
-it.each([500, 501, 502])('allows no new work after turn 500 completes a step (%i one-turn steps)', async stepCount => {
+it('advances normally when the total work across distinct steps exceeds 500 turns', async () => {
   const f = fixture();
-  f.plan.steps = Array.from({ length: stepCount }, (_, order) => ({ id: String(order), order, status: 'pending' }));
-  // Every decision returns completed. Only a pending step can take the workflow report;
-  // if that report completes it, it cannot admit a further step, even for reporting.
-  expect(await f.run()).toBe(stepCount === 502 ? 'exhausted' : 'completed');
-  expect(f.execute.mock.calls.map(args => [args[2].id, args[6]])).toEqual([
-    ...f.plan.steps.slice(0, 500).map(step => [step.id, false]), ...(stepCount > 500 ? [['500', 'workflow']] : []),
-  ]);
+  f.plan.steps = Array.from({ length: 505 }, (_, order) => ({ id: String(order), order, status: 'pending' }));
+  expect(await f.run()).toBe('completed');
+  expect(f.execute.mock.calls.map(args => args[2].id)).toEqual(f.plan.steps.map(step => step.id));
+  expect(f.execute.mock.calls.every(args => args[6] === undefined)).toBe(true);
   expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
 });
 
-it.each([100, 101])('does not retry or add a closing call after a read failure on turn %i', async failureAt => {
+it('bounds consecutive read failures, not separate incidents across a long healthy step', async () => {
   const f = fixture();
-  f.execute.mockImplementation(async () => {
-    if (f.execute.mock.calls.length === failureAt) throw new Error('Read unavailable');
+  const failures = [100,101,500,501];
+  f.execute.mockImplementation(async (_ctx, _plan, step) => {
+    const turn = f.execute.mock.calls.length;
+    if (failures.includes(turn)) throw new Error('Read unavailable');
+    if (turn >= 503) return { executionStatus: 'completed' };
+    Object.assign(f.plan.steps.find(s => s.id === step.id)!, {status:'in_progress', result:{assistant_execution:{version:1,
+      resultContractVersion:2, state:'exhausted', orphan_plan_claim_id:f.claim.claim_id,
+      turns:turn, messages:[{role:'assistant',content:`Observation ${turn}`}]}}});
     return { executionStatus: 'checkpointed' };
   });
-  expect(await f.run()).toBe('interrupted');
-  expect(f.execute).toHaveBeenCalledTimes(failureAt);
-  expect(f.delay).not.toHaveBeenCalled();
+  expect(await f.run()).toBe('completed');
+  expect(f.delay.mock.calls).toEqual([[1000], [2000], [1000], [2000]]);
+  expect(f.execute.mock.calls.flatMap((args, i) => args[7] ? [[i + 1, args[7].retryCount]] : []))
+    .toEqual([[101,1],[102,2],[501,1],[502,2]]);
+  expect(f.execute).toHaveBeenCalledTimes(504);
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
 });
 
 
 it.each(['insufficient_credits','deferred'] as const)('reports %s only with scoped stop acknowledgement', async status => {
   for (const active of [true,false]) {
     const f = fixture();
-    f.execute.mockResolvedValue(status === 'insufficient_credits' ? {executionStatus:'exhausted', creditExhausted:true} : {executionStatus:status});
+    f.execute.mockResolvedValue({executionStatus:status});
     f.rpc.mockResolvedValueOnce({data:f.claim}).mockResolvedValueOnce({data:active});
     expect(await f.run()).toBe(active ? status : 'claim_inactive');
     expect(f.execute).toHaveBeenCalledTimes(1);
@@ -206,12 +206,13 @@ it('never reports success on a malformed stop acknowledgement, nor replays the t
   expect(f.execute).toHaveBeenCalledTimes(1); expect(f.rpc).toHaveBeenCalledTimes(2);
 });
 
-it('interrupts an unrecognized turn result rather than acknowledging a terminal state', async () => {
-  const f = fixture(); f.execute.mockResolvedValue({});
-  await expect(f.run()).rejects.toThrow('Unrecognized');
-  expect(f.rpc.mock.calls[1]).toEqual(['pause_orphan_plan', {p_plan_id:f.claim.plan_id, p_claim_id:f.claim.claim_id, p_reason:'interrupted'}]);
-  expect(f.execute).toHaveBeenCalledTimes(1);
-});
+it.each([undefined, {}, {failure:'unknown'}, {failure:'turn_interrupted', retryNotBefore:'soon'}])(
+  'does not retry or pause on an unrecognized turn result: %j', async executionStatus => {
+    const f = fixture(); f.execute.mockResolvedValue({executionStatus});
+    expect(await f.run()).toBe('reconciliation_required');
+    expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan']);
+    expect(f.execute).toHaveBeenCalledTimes(1);
+  });
 
 
 it('recovers a failed discovery turn from its saved history without another claim or pause', async () => {
@@ -230,7 +231,8 @@ it('recovers a failed discovery turn from its saved history without another clai
 });
 
 it('bounds repeated read failures and reports interruption, not an unconfirmed write', async () => {
-  const f = fixture(); f.execute.mockRejectedValue(new Error('Read unavailable'));
+  const f = fixture();
+  for (let i = 0; i < 3; i++) f.execute.mockRejectedValueOnce(new Error('Read unavailable'));
   expect(await f.run()).toBe('interrupted');
   expect(f.delay.mock.calls).toEqual([[1000],[2000]]);
   expect(f.execute).toHaveBeenCalledTimes(3);
@@ -307,12 +309,10 @@ it.each(['late completion','late final receipt','still running','reset to pendin
       f.check.mockRejectedValue(new Error('Retired claim'));
     }
   });
-  if (kind === 'lost claim') await expect(f.run()).rejects.toThrow('Revoked');
-  else expect(await f.run()).toBe(kind.startsWith('late') ? 'completed' : 'reconciliation_required');
+  expect(await f.run()).toBe(kind.startsWith('late') ? 'completed' : 'reconciliation_required');
   expect(f.delay.mock.calls).toEqual([[1000]]);
   expect(f.deliverTurn.mock.calls.map(args => args[3])).toEqual(kind === 'late completion' ? ['a','b'] : ['a']);
-  if (!kind.startsWith('late')) expect(f.rpc.mock.calls.at(-1)).toEqual(['pause_orphan_plan',
-    {p_plan_id:f.claim.plan_id,p_claim_id:f.claim.claim_id,p_reason:'reconciliation_required'}]);
+  expect(f.rpc.mock.calls.map(([name]) => name)).not.toContain('pause_orphan_plan');
   if (final) expect(f.rpc.mock.calls.filter(([name]) => name === 'read_orphan_plan_completion')).toEqual(Array(2).fill(
     ['read_orphan_plan_completion', {p_plan_id:f.claim.plan_id,p_claim_id:f.claim.claim_id,p_step_id:'a'}]));
   expect(f.release).toHaveBeenCalledWith(f.claim.plan_id, f.token);
@@ -365,6 +365,70 @@ function runnerFixture() {
   f.execute.mockImplementation((...args) => (h.planSteps.executePlanStep as (...params:any[]) => Promise<any>)(...args));
   return { f, h };
 }
+
+it('honors loss of authority between healthy turns instead of resuming on an old checkpoint', async () => {
+  const { f, h } = runnerFixture();
+  h.processAssistantTurn.mockImplementationOnce(async (_ctx, messages) =>
+    h.result([...messages, {role:'assistant', content:'Read the inventory.'}]));
+  f.deliverTurn.mockImplementationOnce(async (...args) => {
+    const status = await f.steps.orphanTurn(...args);
+    expect(status).toBe('checkpointed');
+    // A manual stop retired the claim before the next dispatch.
+    Object.assign(h.persisted, {status:'paused', updated_at:'manual-stop'});
+    h.checkClaim.mockResolvedValue({data:false});
+    f.check.mockRejectedValue(new Error('Claim retired'));
+    return status;
+  });
+  f.rpc.mockResolvedValueOnce({data:f.claim}).mockResolvedValueOnce({data:false});
+  await expect(f.run()).rejects.toThrow('Claim retired');
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(2); // only the first turn's checkpoint writes
+  expect(h.persisted).toMatchObject({status:'paused', updated_at:'manual-stop'});
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan', 'pause_orphan_plan']);
+  expect(f.acquire).toHaveBeenCalledTimes(1);
+  expect(f.release.mock.calls).toEqual([[f.claim.plan_id, f.token]]);
+});
+
+it.each(['RPC lost, no witness','RPC lost, witnessed','malformed witness','witness read failed',
+  'delivery lost, no witness','delivery lost, late witness','delivery lost, retired claim','denied, pause conflicted'])
+('stops the real cancellation path without a second plan write or inference: %s', async situation => {
+  const { f, h } = runnerFixture();
+  h.processAssistantTurn.mockImplementationOnce((ctx, messages) => h.reportTurn(ctx, messages,
+    { status:'cancelled', summary:'The only authorized source has been withdrawn.' }));
+  const lostDelivery = situation.startsWith('delivery lost');
+  const denied = situation.startsWith('denied');
+  let witnessed = situation === 'RPC lost, witnessed' || situation.endsWith('retired claim');
+  h.cancelStandaloneExecution.mockImplementationOnce(async (_input, step, revision, claim) => {
+    expect([step, revision, claim]).toEqual(['a', h.persisted.updated_at, f.claim]);
+    // Another writer need not retire this claim to invalidate our old revision.
+    h.persisted.updated_at = 'concurrent-revision';
+    if (denied) return 'denied';
+    throw new Error('Unconfirmed transaction');
+  });
+  if (lostDelivery) f.deliverTurn.mockImplementationOnce(async (...args) => {
+    expect(await f.steps.orphanTurn(...args)).toBe('cancellation_unconfirmed');
+    throw new Error('Worker reply lost');
+  });
+  f.delay.mockImplementation(async () => { if (situation.endsWith('late witness')) witnessed = true; });
+  f.rpc.mockImplementation(async (name, params) => {
+    if (name === 'claim_ready_orphan_plan') return {data:f.claim};
+    expect(name).toBe('read_orphan_plan_cancellation');
+    expect(params).toEqual({p_plan_id:f.claim.plan_id, p_claim_id:f.claim.claim_id, p_step_id:'a',
+      p_user_id:f.claim.user_id, p_site_id:f.claim.site_id, p_instance_id:f.claim.instance_id});
+    if (situation === 'witness read failed') throw new Error('Storage unavailable');
+    return {data: situation === 'malformed witness' ? 'true' : witnessed};
+  });
+  expect(await f.run()).toBe(witnessed || situation.endsWith('late witness') ? 'cancelled' : 'reconciliation_required');
+  expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['claim_ready_orphan_plan', 'read_orphan_plan_cancellation',
+    ...(lostDelivery && !situation.endsWith('retired claim') ? ['read_orphan_plan_cancellation'] : [])]);
+  expect(h.updateInstancePlanCore).toHaveBeenCalledTimes(denied ? 2 : 1); // pre-inference checkpoint + only the allowed denied CAS
+  if (denied) expect(h.updateInstancePlanCore.mock.calls[1]).toEqual([expect.objectContaining({status:'paused'}),
+    expect.objectContaining({expectedUpdatedAt:'revision-1'})]);
+  expect(h.cancelStandaloneExecution).toHaveBeenCalledTimes(1);
+  expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+  expect(f.deliverTurn).toHaveBeenCalledTimes(1);
+  expect(f.release).toHaveBeenCalledWith(f.claim.plan_id, f.token);
+});
 
 it('continues from discovery evidence and a failed report, then executes the next step exactly once', async () => {
   const { f, h } = runnerFixture();

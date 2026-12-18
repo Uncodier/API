@@ -28,11 +28,30 @@ describe('buildStepExecutionPrompt (pure, offline)', () => {
   });
 
   it('gives the deciding agent the actual criteria and fallback, not just the step title', () => {
-    const prompt = buildStepExecutionPrompt({ ...base, step: { ...base.step,
+    const prompt = buildStepExecutionPrompt({ ...base, plan: { ...base.plan,
+      description: 'Verify the historical inventory.', instructions: 'Stay within the existing inventory.', success_criteria: ['No duplicate entries.'],
+      validation_rules: ['A signed archive is acceptable if originals have been deleted.'],
+      steps: [{ id: 'next', order: 2, status: 'pending', title: 'Reconcile the signed archive', expected_output: 'Recovered rows' }] }, step: { ...base.step,
       success_criteria: ['Pass the recoverable rows to the next step.'],
       validation_rules: ['Identify gaps; do not infer recovery from a count.'] } });
     expect(prompt).toContain('Pass the recoverable rows to the next step.');
     expect(prompt).toContain('Identify gaps; do not infer recovery from a count.');
+    expect(prompt).toContain('Stay within the existing inventory.');
+    expect(prompt).toContain('No duplicate entries.');
+    expect(prompt).toContain('Verify the historical inventory.');
+    expect(prompt).toContain('A signed archive is acceptable if originals have been deleted.');
+    expect(prompt).toContain('Reconcile the signed archive');
+    expect(prompt).toContain('Recovered rows');
+  });
+
+  it('bounds sibling context without exposing runtime data or treating an omitted alternative as impossible', () => {
+    const sibling = { order:2, id:'next', status:'pending', title:'Fallback', result:{privateHistory:'historical transcript'} };
+    const prompt = buildStepExecutionPrompt({ ...base, plan:{...base.plan, steps:[sibling,
+      {...sibling, id:'large', order:3, instructions:'long'.repeat(3000)}]} });
+    expect(prompt).toContain('Fallback');
+    expect(prompt).not.toContain('historical transcript');
+    expect(prompt).not.toContain('long'.repeat(2000));
+    expect(prompt).toContain('Missing context is not evidence');
   });
 
   it('uses clarification and proportional planning instead of cancellation or compulsory discovery', () => {
@@ -40,6 +59,7 @@ describe('buildStepExecutionPrompt (pure, offline)', () => {
     expect(prompt).toContain('ask a focused clarification question');
     expect(prompt).toContain('cannot be obtained responsibly');
     expect(prompt).toContain('Plan proportionally');
+    expect(prompt).toContain('The number of turns is not a stop condition');
     expect(prompt).toContain('answer directly when sufficient');
     expect(prompt).toContain('not a prerequisite');
     for (const legacy of ['MUST CANCEL', 'GENERIC STEP CANCELLATION', 'Do not plan — EXECUTE',
@@ -55,7 +75,7 @@ describe('buildStepExecutionPrompt (pure, offline)', () => {
     const prompt = buildStepExecutionPrompt(base);
     for (const clause of ['baseline', 'candidate improvement', 'not a veto or a new acceptance gate',
       'Explicitly requested checks remain binding', 'Improvement is not a retry',
-      'do not reset counters', 'last known valid result', 'same scope and remaining budget',
+      'do not reset counters', 'last known valid result', 'authorized scope and available resources',
       'not verified and not applicable', 'does not change it']) {
       expect(prompt).toContain(clause);
     }

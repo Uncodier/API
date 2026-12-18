@@ -1,6 +1,7 @@
 import { ZodError } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { confirmedNative, fingerprint, observedEffect, type OrphanEffect } from './orphan-effect-receipt';
+import { priorRecordEffect, recordEffectHistory } from './record-effect-history';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import type { AssistantContext } from './types';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
@@ -69,10 +70,12 @@ const actions: Record<string, string[]> = { record: ['list', 'create', 'update']
 export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any[] = [], retry = false) {
   let effectUnconfirmed = false;
   let callId: string | undefined;
-  type Pending = { name: OrphanEffect; action?: string; operation?: string; reused?: any };
+  type Pending = { name: OrphanEffect; action?: string; operation?: string; recordId?: string; reused?: any };
   let pending: Pending | undefined;
   const reusePrior = Symbol('return a confirmed prior observation');
+  const ambiguousPrior = Symbol('saved Records outcome is ambiguous');
   const receipts = new Map<string, { name: OrphanEffect; operation: string; outcome: string }>();
+  const records = recordEffectHistory(history);
   function assertConfirmed() { if (effectUnconfirmed) throw new Error('Orphan tool effect requires reconciliation'); }
 
   // Injected only into the native builders, after their ordinary permission
@@ -82,7 +85,17 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
     await check();
     const operation = fingerprint([name, pending.action, input]);
     pending.operation = operation;
-    if (retry) {
+    if (name === 'record') {
+      pending.recordId = (input as {record_id?:string} | undefined)?.record_id;
+      try {
+        pending.reused = priorRecordEffect(records, pending.action === 'update' ? 'update' : 'create', operation, pending.recordId);
+      } catch {
+        // The current call hasn't run. Let inference use another authorized
+        // action or report the blocker; don't launch a failed inference retry.
+        throw ambiguousPrior;
+      }
+      if (pending.reused) throw reusePrior;
+    } else if (retry) {
       const matches = history.map(m => observedEffect(m, name)).filter(r => r?.operation === operation);
       if (matches.length) {
         if (!matches.every(r => r?.outcome === matches[0]!.outcome)) throw new Error('Conflicting confirmed orphan outcomes');
@@ -111,6 +124,8 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
           let reply;
           try { reply = await tool.execute(args); }
           catch (error) {
+            if (error === ambiguousPrior) return { success:false, executed:false, effectStarted:false, code:'RECORD_RECONCILIATION_REQUIRED',
+              error:'Prior Records evidence is ambiguous. No write was dispatched. Reconcile before writing.' };
             if (current.name === 'webSearch' && !current.operation && error instanceof ZodError) {
               return { success:false, executed:false, effectStarted:false, code:'INVALID_TOOL_ARGUMENTS',
                 recovery:{action:'fix_arguments'}, error:'Supply a nonblank query of at most 8000 characters.' };
@@ -122,8 +137,10 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
             if (reply?.success === true) throw new Error('Missing orphan effect confirmation');
             return reply;
           }
+          if (current.recordId && current.recordId.toLowerCase() !== reply.data.id.toLowerCase()) throw new Error('Unconfirmed target record');
           const receipt = { name: current.name, operation: current.operation, outcome: fingerprint(reply) };
           receipts.set(callId, receipt);
+          if (current.name === 'record') records.entries.push({operation:receipt.operation, result:reply, reused:!!current.reused});
           effectUnconfirmed = false;
           return { ...reply, orphan_effect_receipt: { tool: receipt.name, operation: receipt.operation, outcome: receipt.outcome,
             ...(current.reused && { reused: true, message: 'Prior confirmed outcome; no new operation performed.' }) } };

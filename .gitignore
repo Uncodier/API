@@ -43,6 +43,11 @@ next-env.d.ts
 # Ignore site-analyzer directory
 ../site-analyzer/
 .cursor/
+!/.cursor/
+/.cursor/*
+!/.cursor/rules/
+/.cursor/rules/*
+!/.cursor/rules/push-reporting.mdc
 
 # pagefind
 _pagefind/

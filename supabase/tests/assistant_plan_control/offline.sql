@@ -97,3 +97,5 @@ INSERT INTO instance_plans(id,site_id,instance_id,user_id,status,steps) VALUES
 \ir wrapped_cancel_deps.sql
 \ir ../../migrations/20261215210000_cancel_retired_orphan_plan.sql
 \ir cancel_retired_orphan.sql
+\ir ../../migrations/20261218010200_cancel_assistant_plan_execution.sql
+\ir cancel_execution.sql

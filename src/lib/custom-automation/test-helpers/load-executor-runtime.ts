@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as openrouter from '@/lib/services/ai/openrouter';
 import * as chatRequest from '@/lib/services/ai/openrouter-chat-request';
 import * as providerRetry from '@/lib/services/ai/provider-retry-policy';
+import * as planContext from '@/lib/services/robot-instance/plan-context-view';
 import * as zod from 'zod';
 import * as jsonSchema from 'zod-to-json-schema';
 import * as azureVision from '../azure-vision-message-sanitize';
@@ -15,7 +16,7 @@ import * as visionImages from '@/lib/services/robot-instance/vision-message-imag
 import { loadRuntimeModule } from './load-runtime-module';
 
 /** Exercise the real executor and each extracted module with the original deny-by-default VM loader. */
-export function loadExecutorRuntime() {
+export function loadExecutorRuntime(budget?: typeof import('@/lib/services/robot-instance/instance-context-budget')) {
   const external: Record<string, unknown> = {
     'node:crypto': { randomUUID }, zod, 'zod-to-json-schema': jsonSchema,
     '@/lib/services/ai/openrouter': { ...openrouter, createOpenRouterClient: () => ({
@@ -23,6 +24,8 @@ export function loadExecutorRuntime() {
     }) },
     '@/lib/services/ai/openrouter-chat-request': chatRequest,
     '@/lib/services/ai/provider-retry-policy': providerRetry,
+    '@/lib/services/robot-instance/plan-context-view': planContext,
+    '@/lib/services/ai/customer-chat-client': { customerPlanInputLimit: () => undefined },
     '@/lib/status/text-execution-observation': { observeCompletedTextRequest: async (_model: string, request: () => PromiseLike<unknown>) => request() },
     '../azure-vision-message-sanitize': azureVision, '../gemini-message-sanitize': geminiMessages,
     '../coerce-tool-args': toolArguments,
@@ -31,7 +34,7 @@ export function loadExecutorRuntime() {
     '@/lib/agentbase/services/command/document-image-content': documentImages,
     '@/lib/services/robot-instance/document-vision-references': documentReferences,
     '@/lib/services/robot-instance/vision-message-images': visionImages,
-    '@/lib/services/robot-instance/instance-context-budget': {
+    '@/lib/services/robot-instance/instance-context-budget': budget ?? {
       fitInstanceRequest: () => { throw new Error('Unexpected context I/O'); },
       resolveModelContextCapacity: () => { throw new Error('Unexpected context I/O'); },
     },

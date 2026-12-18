@@ -1,5 +1,3 @@
-import { exhaustedPlanOutcome } from '../../workflow-outcomes';
-import { PLAN_WORK_TURNS } from '../../plan-turn-budget';
 import * as manualReport from '../../manual-step-report';
 import * as orphanRecovery from '../../orphan-step-recovery';
 import * as orphanScope from '@/app/api/cron/orphan-plans/scope';
@@ -23,11 +21,13 @@ import { privateAskInstruction } from '../../private-ask-instruction';
 type AsyncMock = (...args: any[]) => Promise<any>;
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
-export function checkpointWriter(updateInstancePlanCore: AsyncMock, gateReadback?: typeof import('../../orphan-gate-readback')) {
+export function checkpointWriter(updateInstancePlanCore: AsyncMock, gateReadback?: typeof import('../../orphan-gate-readback'),
+  cancelStandaloneExecution: AsyncMock = async () => { throw new Error('Unexpected test cancellation'); }) {
   return loadRuntimeModule<typeof import('../../plan-step-checkpoint')>('src/app/api/robots/instance/assistant/plan-step-checkpoint.ts', {
     '@/app/api/agents/tools/instance_plan/update/core': { updateInstancePlanCore },
     '@/app/api/cron/orphan-plans/scope': orphanScope,
     './orphan-gate-readback': gateReadback,
+    './standalone-cancellation': { cancelStandaloneExecution },
   });
 }
 
@@ -47,6 +47,7 @@ export function harness() {
   };
   const processAssistantTurn = jest.fn<AsyncMock>();
   const confirmedPlanControlStart = jest.fn<AsyncMock>().mockResolvedValue(true);
+  const cancelStandaloneExecution = jest.fn<AsyncMock>().mockResolvedValue('denied');
   let revision = 0;
   const updateInstancePlanCore = jest.fn<AsyncMock>().mockImplementation(async (request, options) => {
     if (options?.expectedUpdatedAt !== undefined && options.expectedUpdatedAt !== persisted.updated_at) {
@@ -87,7 +88,7 @@ export function harness() {
     'src/app/api/robots/instance/assistant/plan-steps.ts', {
       './manual-step-report': manualReport, './orphan-step-recovery': orphanRecovery, '@/app/api/cron/orphan-plans/scope': orphanScope,
       './orphan-credit-stop': { saveDeniedOrphanTurn, unconfirmedOrphanBilling }, './plan-lock-renewal': lockRenewal, './orphan-step-guard': guard, './orphan-step-host': orphanHost,
-      './plan-control-store': { confirmedPlanControlStart }, './plan-step-checkpoint': checkpointWriter(updateInstancePlanCore, gateReadback),
+      './plan-control-store': { confirmedPlanControlStart }, './plan-step-checkpoint': checkpointWriter(updateInstancePlanCore, gateReadback, cancelStandaloneExecution),
       '@/lib/services/workflow-robot/plan-routing': { getPlanRouting: async (_id: string, siteId: string) => ({ payer: 'platform', siteId }) },
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
       '@/lib/database/supabase-client': { supabaseAdmin: { from: () => query } },
@@ -118,9 +119,7 @@ export function harness() {
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
-      './workflow-outcomes': { exhaustedPlanOutcome },
-      './plan-turn-budget': { PLAN_WORK_TURNS },
-    './private-ask-instruction': { privateAskInstruction },
+      './private-ask-instruction': { privateAskInstruction },
       './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },
@@ -178,7 +177,7 @@ export function harness() {
   const run = (options?: Parameters<typeof workflow.runAssistantWorkflow>[13], message = 'Implement plan') => workflow.runAssistantWorkflow('instance', message, 'site', 'user', [], false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, options);
   return { context, persisted, result, toolTurn, reportTurn, doTurn, effects: () => effects, run,
-    checkClaim, single, resolveAssistantPlanOwnership, confirmedPlanControlStart,
+    checkClaim, single, resolveAssistantPlanOwnership, confirmedPlanControlStart, cancelStandaloneExecution,
     processAssistantTurn, updateInstancePlanCore, planSteps, redis, maybeSingle, query,
     completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep, pauseInterruptedAssistantStep, pauseAssistantForCreditsStep, persistUserMessageStep, prepareAssistantContext, prepareRecoveryStep, countRecentRespawnsStep, spawnSilentContinueStep };
 }

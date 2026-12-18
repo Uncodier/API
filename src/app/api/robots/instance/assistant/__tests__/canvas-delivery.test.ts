@@ -16,22 +16,32 @@ const scope={siteId,instanceId,actorId,actionId,ownerProof:randomBytes(32).toStr
   routing:{siteId,payer:'platform' as const},signal:new AbortController().signal};
 const receipt={canvas_id:id,version:2,changed:true,saved:true as const,editor_path:`/canvas/${id}?version=2`};
 const insert=jest.fn();
+const noticeLog={parent_log_id:actionId,log_type:'system',details:{source:'canvas_tool',response_type:'operational_notice',user_log_id:actionId}};
 beforeEach(()=>{jest.resetAllMocks();(supabaseAdmin.from as jest.Mock).mockReturnValue({insert});insert.mockResolvedValue({error:null});jest.mocked(setUserMessageStatus).mockResolvedValue(true);});
 it('returns private text only in the live response; no model text, document or admission proof in shared logs',async()=>{
   const speech=`Speech excerpt ${randomUUID()}`;jest.mocked(fulfillCanvasRequest).mockResolvedValue({text:speech});
   expect(await finishCanvasAsk(request,scope)).toEqual({assistant_response:speech,canvas_private:true,canvas_outcome:'completed'});
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining(noticeLog));
   const log=JSON.stringify(insert.mock.calls);expect(log).not.toContain(speech);expect(log).not.toContain(scope.ownerProof);expect(log).not.toContain(scope.message);
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'completed',0);
 });
-it('confirms a save from a revision receipt rather than announcing the tool request as success',async()=>{
-  jest.mocked(fulfillCanvasRequest).mockResolvedValue({text:'',receipt});
-  expect(await finishCanvasAsk(request,scope)).toMatchObject({canvas_receipt:receipt,canvas_outcome:'completed'});
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({parent_log_id:actionId,message:'Robots saved Canvas revision 2.'}));
+it.each([true,false])('reports only the receipt, without invented prose (changed: %s)',async changed=>{
+  const saved={...receipt,changed};jest.mocked(fulfillCanvasRequest).mockResolvedValue({text:'',receipt:saved});
+  expect(await finishCanvasAsk(request,scope)).toEqual({canvas_private:true,canvas_receipt:saved,canvas_outcome:'completed'});
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,message:changed?'Robots saved Canvas revision 2.':'Canvas revision 2 was unchanged.'}));
   expect(JSON.stringify(insert.mock.calls)).not.toContain(id);
+});
+it('delivers a public Canvas diagnostic as an error, not as model text or a shared detail',async()=>{
+  const conflict=new ScreenError('version_conflict',11);jest.mocked(fulfillCanvasRequest).mockRejectedValueOnce(conflict);
+  expect(await finishCanvasAsk(request,scope)).toEqual({canvas_private:true,canvas_outcome:'failed',error:conflict.publicError()});
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,message:'Robots could not complete the Canvas request.'}));
+  expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'failed',0);
+  expect(fulfillCanvasRequest).toHaveBeenCalledTimes(1);
 });
 it('a lost response is never retried or logged as saved; cancellation withholds even already-computed private text',async()=>{
   jest.mocked(fulfillCanvasRequest).mockRejectedValueOnce(new ScreenError('unknown_outcome'));
-  expect(await finishCanvasAsk(request,scope)).toMatchObject({canvas_outcome:'paused'});
+  expect(await finishCanvasAsk(request,scope)).toEqual({canvas_private:true,canvas_outcome:'paused',error:{code:'unknown_outcome',message:expect.stringMatching(/check its revision history/i)}});
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining(noticeLog));
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'paused',0);expect(fulfillCanvasRequest).toHaveBeenCalledTimes(1);
   insert.mockClear();jest.mocked(fulfillCanvasRequest).mockResolvedValue({text:'private text'});
   jest.mocked(assertAssistantRecoveryActive).mockRejectedValue(Error('no active action'));

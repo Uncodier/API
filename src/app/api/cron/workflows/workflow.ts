@@ -1,7 +1,10 @@
 import { executeScheduledWorkflowStep } from './steps';
 
-/** Durable dispatch replaces an unregistered serverless background promise. */
+/** Shared by cron, event triggers, manual/dry runs and explicit resumes. */
 export async function executeScheduledWorkflow(runPlanId: string) {
   'use workflow';
-  return await executeScheduledWorkflowStep(runPlanId);
+  for (;;) {
+    const result = await executeScheduledWorkflowStep(runPlanId);
+    if (result.status !== 'checkpointed') return result;
+  }
 }

@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { materializeRunFromGraph } from '@/lib/services/workflow-robot/materialize';
-import { runWorkflowPlan } from '@/lib/services/workflow-robot/run-plan';
+import { enqueueWithReceipt } from '../../run-receipt';
 import { authorizeWorkflowInstanceWrite } from '@/lib/services/workflow-robot/route-access';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 
-export const maxDuration = 800;
 export const dynamic = 'force-dynamic';
 
 export async function POST(
@@ -39,10 +38,9 @@ export async function POST(
       dry_run: false,
       from_step_id: body.from_step_id,
     });
-    const result = await runWorkflowPlan(materialized.run_plan_id);
-    return NextResponse.json({ success: true, ...materialized, ...result });
-  } catch (error: any) {
-    console.error('[WorkflowRun]', error);
+    return await enqueueWithReceipt(materialized.run_plan_id, materialized);
+  } catch {
+    console.error('[WorkflowRun] Workflow admission failed');
     return NextResponse.json({ success: false, error: 'Failed to run workflow' }, { status: 500 });
   }
 }

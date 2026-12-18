@@ -55,7 +55,8 @@ export async function persistCreditExhaustionNotice(
     const { data: existing, error: lookupError } = await supabaseAdmin.from('instance_logs')
       .select('id, message, details')
       .eq('instance_id', params.instanceId).eq('site_id', params.siteId)
-      .eq('log_type', 'agent_action')
+      // Older releases wrote this same billing event as an assistant action.
+      .in('log_type', ['system', 'agent_action'])
       .eq('details->>event_id', params.eventId)
       .eq('details->>event', 'credits_exhausted')
       .limit(1).maybeSingle();
@@ -69,7 +70,7 @@ export async function persistCreditExhaustionNotice(
       };
     }
     const { error } = await supabaseAdmin.from('instance_logs').insert({
-      log_type: 'agent_action',
+      log_type: 'system',
       level: 'info',
       message: notice.message,
       instance_id: params.instanceId,
@@ -79,7 +80,7 @@ export async function persistCreditExhaustionNotice(
         event: 'credits_exhausted',
         code: 'INSUFFICIENT_CREDITS',
         streaming: false,
-        response_type: 'assistant_response',
+        response_type: 'operational_notice',
         next_credit_reset_at: notice.nextResetAt,
         credits_available: notice.available,
         event_id: params.eventId,

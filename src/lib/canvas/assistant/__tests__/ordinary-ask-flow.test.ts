@@ -143,9 +143,11 @@ it.each(['timed edit','read only','uncertain journal','revoked after commit'] as
   expect(start).toHaveBeenCalledTimes(1);
   expect((start as jest.Mock).mock.calls[0][0]).toBe(runAssistantWorkflow);
   const data=wire.split('\n').filter(s=>s.startsWith('data: ')).map(s=>JSON.parse(s.slice(6)));
-  expect(data.map(d=>d.type)).toEqual(['accepted','completed']);
-  const delivery=data[1].data;
-  expect(delivery).toMatchObject({canvas_private:true,instance_id:instanceId,user_log_id:db.state.actionId});
+  const paused=mode==='uncertain journal' || mode==='revoked after commit';
+  expect(data.map(d=>d.type)).toEqual(['accepted',paused?'paused':'completed']);
+  const terminal=data[1],delivery=terminal.data;
+  expect(terminal).toMatchObject({instance_id:instanceId,user_log_id:db.state.actionId,success:!paused});
+  if (!paused) expect(delivery).toMatchObject({canvas_private:true,canvas_outcome:'completed',instance_id:instanceId,user_log_id:db.state.actionId});
   const writes=db.rpc.mock.calls.filter(([n])=>n==='write_native_canvas');
   expect(writes).toHaveLength(write?1:0);
   expect(db.versions).toHaveLength(write?2:1);
@@ -156,15 +158,15 @@ it.each(['timed edit','read only','uncertain journal','revoked after commit'] as
   }
   if (mode==='timed edit') {
     expect(delivery).toMatchObject({execution_status:'conversation_completed',canvas_receipt:db.saved});
-  } else {
+    expect(delivery).not.toHaveProperty('assistant_response');
+  } else if (!write) {
     expect(delivery).not.toHaveProperty('canvas_receipt');
-    if (!write) expect(delivery.assistant_response).toBe(`The clip says: ${db.speech}`);
-    else {
-      expect(delivery).toMatchObject({execution_status:'unconfirmed'});
-      expect(delivery.assistant_response).toMatch(/unconfirmed/i);
-    }
+    expect(delivery.assistant_response).toBe(`The clip says: ${db.speech}`);
+  } else {
+    expect(terminal).toMatchObject({execution_status:'paused',canvas_outcome:'paused',error:{code:'unknown_outcome',message:expect.stringMatching(/unconfirmed/i)}});
+    expect(delivery).toBeUndefined();expect(wire).not.toContain('assistant_response');expect(wire).not.toContain('canvas_receipt');
   }
-  expect(setUserMessageStatus).toHaveBeenCalledWith(db.state.actionId,['uncertain journal','revoked after commit'].includes(mode)?'paused':'completed',0);
+  expect(setUserMessageStatus).toHaveBeenCalledWith(db.state.actionId,paused?'paused':'completed',0);
   expect(db.published).toHaveBeenCalledTimes(1);
   expect(checkpointRecoveryStep).toHaveBeenCalledTimes(2); // discovery only, never private HTML, transcript or write
   expect(db.ordinary.auth.getUser).toHaveBeenCalledWith(db.token);
@@ -198,7 +200,7 @@ it('does not deliver the private answer when transcript permission changes durin
   const steps=privateModel(false,()=>{db.state.media=false;});
   const wire=await (await ask(`Read the transcript in ${db.title}.`)).text();
   expect(steps).toEqual(['resolve_canvas_by_title','read_canvas','read_canvas_media_references','answer']);
-  expect(wire).toContain('"execution_status":"failed"');
+  expect(wire).toContain('event: error');expect(wire).toContain('"execution_status":"failed"');expect(wire).not.toContain('assistant_response');
   expect(setUserMessageStatus).toHaveBeenCalledWith(db.state.actionId,'failed',0);
   expect(wire).not.toContain(db.speech);expect(JSON.stringify(db.published.mock.calls)).not.toContain(db.speech);
   expect(wire).not.toContain('canvas_receipt');expect(db.versions).toEqual([db.source]);
@@ -208,7 +210,7 @@ it('a retry with the original request ID cannot repeat a private edit or replay 
   const id=randomUUID(), message=`Add captions to "${db.title}".`;
   ordinaryModel();privateModel(true);db.state.journalAvailable=false;
   const first=await (await ask(message,db.token,id)).text();
-  expect(first).toContain('"execution_status":"unconfirmed"');
+  expect(first).toContain('event: paused');expect(first).toContain('"code":"unknown_outcome"');
   db.state.status='paused';
   const second=await ask(message,db.token,id);
   expect(second.status).toBe(202);

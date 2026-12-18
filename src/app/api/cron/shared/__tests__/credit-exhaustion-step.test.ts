@@ -46,7 +46,7 @@ function createDatabase() {
   };
   const matches = (row: any, filters: Query['filters']) => filters.every(([column, value]) => {
     const actual = column.split(/->>?/).reduce((current, key) => current?.[key], row);
-    return actual === value;
+    return Array.isArray(value) ? value.includes(actual) : actual === value;
   });
   const from = jest.fn((table: string) => {
     if (table !== 'instance_logs' && table !== 'remote_instances') {
@@ -77,6 +77,7 @@ function createDatabase() {
     };
     const chain: any = {
       eq: (column: string, value: unknown) => { query.filters.push([column, value]); return chain; },
+      in: (column: string, values: unknown[]) => { query.filters.push([column, values]); return chain; },
       select: () => chain,
       limit: () => chain,
       insert: (payload: any) => { query.operation = 'insert'; query.payload = payload; return chain; },
@@ -126,16 +127,16 @@ function addUserActions(db: ReturnType<typeof createDatabase>['db'], status = 'r
 }
 
 describe('persistCreditExhaustionNotice', () => {
-  it('persists an assistant-visible payload and pauses only the instance/site pair', async () => {
+  it('persists a visible system notice and pauses only the instance/site pair', async () => {
     const h = loadService();
     await expect(h.persistCreditExhaustionNotice(params)).resolves.toEqual(visibleNotice);
     expect(h.getCreditExhaustionNotice).toHaveBeenCalledWith('site-1');
     expect(h.db.logs).toEqual([expect.objectContaining({
-      log_type: 'agent_action', level: 'info', message: visibleNotice.message,
+      log_type: 'system', level: 'info', message: visibleNotice.message,
       instance_id: 'instance-1', site_id: 'site-1', user_id: 'user-1',
       details: {
         event: 'credits_exhausted', code: 'INSUFFICIENT_CREDITS', streaming: false,
-        response_type: 'assistant_response', next_credit_reset_at: billingNotice.nextResetAt,
+        response_type: 'operational_notice', next_credit_reset_at: billingNotice.nextResetAt,
         credits_available: 0, event_id: params.eventId,
         plan_id: 'plan-1', step_id: 'step-1', requirement_id: 'requirement-1',
       },
@@ -156,17 +157,33 @@ describe('persistCreditExhaustionNotice', () => {
         log_type: 'agent_action', details: { event: 'credits_exhausted', event_id: params.eventId } },
       { id: 'foreign-event', instance_id: 'instance-1', site_id: 'site-1',
         log_type: 'agent_action', details: { event: 'different', event_id: params.eventId } },
+      { id: 'wrong-log-type', instance_id: 'instance-1', site_id: 'site-1',
+        log_type: 'user_action', details: { event: 'credits_exhausted', event_id: params.eventId } },
     );
     await h.persistCreditExhaustionNotice(params);
     h.getCreditExhaustionNotice.mockResolvedValue({ ...billingNotice, message: 'Changed billing notice' });
     await expect(h.persistCreditExhaustionNotice(params)).resolves.toEqual(visibleNotice);
-    expect(h.db.logs).toHaveLength(4);
+    expect(h.db.logs).toHaveLength(5);
     expect(h.db.queries.filter(q => q.operation === 'insert')).toHaveLength(1);
     const lookup = h.db.queries.find(q => q.table === 'instance_logs' && q.operation === 'select');
     expect(lookup?.filters).toEqual([
-      ['instance_id', 'instance-1'], ['site_id', 'site-1'], ['log_type', 'agent_action'],
+      ['instance_id', 'instance-1'], ['site_id', 'site-1'], ['log_type', ['system', 'agent_action']],
       ['details->>event_id', params.eventId], ['details->>event', 'credits_exhausted'],
     ]);
+  });
+
+  it('replays a historical assistant-tagged notice without rewriting it or skipping the pause', async () => {
+    const h = loadService();
+    const historicalNotice = { message: 'Aviso anterior', nextResetAt: '2026-10-01T00:00:00.000Z', available: 0.02 };
+    const row = {
+      instance_id: params.instanceId, site_id: params.siteId, log_type: 'agent_action', message: historicalNotice.message,
+      details: { response_type: 'assistant_response', event: 'credits_exhausted', event_id: params.eventId,
+        code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: historicalNotice.nextResetAt, credits_available: historicalNotice.available },
+    };
+    h.db.logs.push(structuredClone(row));
+    await expect(h.persistCreditExhaustionNotice(params)).resolves.toEqual(historicalNotice);
+    expect(h.db.logs).toEqual([row]);
+    expect(h.db.instances[0].status).toBe('paused');
   });
 
   it('uses the deterministic Spanish fallback when the billing notice/date read throws', async () => {
@@ -190,7 +207,7 @@ describe('persistCreditExhaustionNotice', () => {
     expect(h.db.logs[0].details).toEqual({ status: 'paused',
       assistant_recovery: { respawnCount: 2, revision: 'revision-1' } });
     expect(h.db.logs[1]).toEqual(originalOther);
-    expect(h.db.logs.filter(row => row.log_type === 'agent_action')).toHaveLength(1);
+    expect(h.db.logs.filter(row => row.log_type === 'system')).toHaveLength(1);
     expect(h.db.logs[2].details.user_message_log_id).toBe('action-1');
     const cas = h.db.queries.find(q => q.table === 'instance_logs' && q.operation === 'update');
     expect(cas?.filters).toEqual([['id', 'action-1'], ['log_type', 'user_action'],
@@ -220,7 +237,7 @@ describe('persistCreditExhaustionNotice', () => {
     await expect(h.persistCreditExhaustionNotice({ ...params, userMessageLogId: 'action-1', expectedGeneration: 2 }))
       .rejects.toMatchObject({ name: 'RecoveryError', code: 'inactive' });
     expect(h.db.instances.every(row => row.status === 'running')).toBe(true);
-    expect(h.db.logs.filter(row => row.log_type === 'agent_action')).toHaveLength(0);
+    expect(h.db.logs).toHaveLength(2);
     expect(h.db.logs[0].details.status).toBe(scenario === 'revision_race' ? 'cancelled' : 'running');
     expect(h.db.logs[1].details.status).toBe('running');
     expect(h.db.queries.some(q => q.table === 'remote_instances' || q.operation === 'insert')).toBe(false);

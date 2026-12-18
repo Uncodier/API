@@ -390,7 +390,8 @@ export abstract class ModelTransport {
       } : undefined;
       try {
         completion = await observeCompletedTextRequest(modelName,
-          () => requestOpenRouterChat(completionOptions, request => this.createModelCompletion(request, executionBoundary, system || '', beforeDispatch)),
+          () => requestOpenRouterChat(completionOptions, request => this.createModelCompletion(request, executionBoundary, system || '', beforeDispatch),
+            executionBoundary?.singleProviderAttempt ? { maxRetries: 0 } : undefined),
           { apiKey: this.observationApiKey, signal: executionBoundary?.signal });
       } catch (apiErr: any) {
         if (dispatchFailure) throw dispatchFailure;

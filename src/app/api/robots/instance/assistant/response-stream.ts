@@ -1,5 +1,6 @@
 import { interruptedPauseMessage, isInterruptedPauseReason } from './interrupted-pause-policy';
 import { readResponseActionStatus, type ResponseActor } from './response-action-status';
+import type { finishCanvasAsk } from './finish-canvas-ask';
 
 function pauseNotice(result: { code?: unknown; reason?: unknown }) {
   switch (result.code) {
@@ -16,8 +17,10 @@ function pauseNotice(result: { code?: unknown; reason?: unknown }) {
       return { code: result.code, message: 'The previous plan is no longer available to continue. No replacement plan was started.' };
     case 'PLAN_START_NOT_CONFIRMED':
       return { code: result.code, message: 'A start was requested, but this turn could not acquire the executor. No plan step was confirmed.' };
+    case 'PLAN_CONTEXT_OVERFLOW':
+      return { code: result.code, message: 'The required step instructions and tools exceed this model’s input budget. No model request or tool action ran for this turn. Earlier progress is preserved.' };
     case 'PLAN_RECONCILIATION_REQUIRED':
-      return { code: result.code, message: 'The plan stopped because a tool outcome could not be confirmed. Verify the operation before resuming; it was not repeated.' };
+      return { code: result.code, message: 'This turn stopped because a plan operation could not be confirmed. Verify the current plan state before resuming; the operation was not repeated.' };
     case 'PLAN_OWNERSHIP_UNAVAILABLE':
       return { code: result.code, message: 'This turn paused because the assistant could not verify who should execute the plan.' };
     default:
@@ -34,7 +37,7 @@ type AssistantRun = {
 type StreamOptions = {
   actor?: ResponseActor;
   signal?: AbortSignal;
-  fulfillCanvas?: (signal: AbortSignal) => Promise<{assistant_response:string;canvas_private:true;canvas_outcome?:'completed'|'failed'|'paused';canvas_receipt?:import('@/lib/canvas/assistant/contract').Receipt}>;
+  fulfillCanvas?: (signal: AbortSignal) => ReturnType<typeof finishCanvasAsk>;
   pollMs?: number;
   timeoutMs?: number;
 };
@@ -132,9 +135,12 @@ export function assistantResponseStream(
                 if (!options.fulfillCanvas || locator.instance_id !== instanceId || locator.user_log_id !== userLogId) { unconfirmed(); return; }
                 const heartbeat=setInterval(()=>{if(!closed)controller.enqueue(encoder.encode(': keep-alive\n\n'));},15000);
                 try {
-                  const answer=await options.fulfillCanvas(observation.signal);
-                  // Completion here is delivery of the reply, not proof the requested edit succeeded.
-                  event('completed',{success:true,data:{instance_id:instanceId,user_log_id:userLogId,execution_status:answer.canvas_outcome==='failed'?'failed':answer.canvas_outcome==='paused'?'unconfirmed':'conversation_completed',...answer}});
+                  const delivery=await options.fulfillCanvas(observation.signal);
+                  if (delivery.canvas_outcome==='completed') {
+                    event('completed',{success:true,data:{instance_id:instanceId,user_log_id:userLogId,execution_status:'conversation_completed',...delivery}});
+                  } else {
+                    event(delivery.canvas_outcome==='paused'?'paused':'error',{success:false,execution_status:delivery.canvas_outcome,...delivery});
+                  }
                   finish();
                 } finally {clearInterval(heartbeat);}
                 return;
@@ -151,7 +157,7 @@ export function assistantResponseStream(
               } else if (executionStatus === 'unconfirmed') {
                 unconfirmed();
               } else if (outcome?.success === false || (executionStatus === 'paused' && outcome?.code === 'INSUFFICIENT_CREDITS')) {
-                if (executionStatus === 'needs_input' || executionStatus === 'failed' || executionStatus === 'progress_report') {
+                if (executionStatus === 'cancelled' || executionStatus === 'needs_input' || executionStatus === 'failed' || executionStatus === 'progress_report') {
                   // The conversation was delivered even though the logical work
                   // is not successful. Preserve its actual question/conclusion;
                   // the nested execution status must not become a generic error.

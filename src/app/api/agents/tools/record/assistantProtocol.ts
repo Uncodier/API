@@ -31,6 +31,9 @@ export interface RecordToolParams extends RecordFields {
 }
 
 const writers = { create: createRecordCore, update: updateRecordCore, delete: deleteRecordCore };
+type RowWriter = typeof createRecordCore;
+export type PlanRecordWriter = (action: 'create' | 'update', params: unknown, write: RowWriter, batch?: object) =>
+  Promise<{ success: true; data: { id: string }; orphan_effect_receipt: { tool: 'record'; operation: string; outcome: string; reused?: true; message?: string } }>;
 const recordIdProperty = { type: 'string', description: 'Record UUID (required for update, delete and both node actions)' };
 
 function checkActionFields(args: RecordToolParams) {
@@ -40,7 +43,7 @@ function checkActionFields(args: RecordToolParams) {
   if (args.items !== undefined && !args.action.startsWith('bulk_')) throw new Error('items requires a bulk action');
 }
 
-export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (operation: unknown) => Promise<void>) {
+export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (operation: unknown) => Promise<void>, planWrite?: PlanRecordWriter) {
   return {
     name: 'record',
     description: 'Find native Records: list all matching records by category_name or category_id; search by meaning with query and the same filters. Put filters in the record arguments, not the tools router. Do not drop a requested filter or guess an ambiguous category. Search ranks indexed records, not memories. Also create/update individually or in batches. Native Texto/Contenido is content (returned as description). Canvas node bodies are separate: list_nodes then update_node. Delete prepares an explicit confirmation to move the specified record to Trash. Never claim a proposal was executed.',
@@ -71,7 +74,7 @@ export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (o
       if (args.query !== undefined || args.category_name !== undefined || args.data_filter !== undefined) {
         return invalidRecordArguments('query, category_name and data_filter are read-only. Use list or search; writes use explicit record and category IDs.');
       }
-      if (beforeEffect && (args.action === 'create' || args.action === 'update')) {
+      if ((beforeEffect || planWrite) && (args.action === 'create' || args.action === 'update')) {
         let fields;
         try {
           checkActionFields(args);
@@ -80,7 +83,8 @@ export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (o
           return { success: false, executed: false, effectStarted: false, code: 'INVALID_TOOL_ARGUMENTS',
             recovery: { action: 'fix_arguments' }, error: 'Create needs a nonempty title. Update needs a record UUID and changed fields. Use valid category IDs, one body value and no batch or node fields.' };
         }
-        return writers[args.action]({ ...fields, site_id, actor_id }, beforeEffect);
+        const params = { ...fields, site_id, actor_id };
+        return planWrite ? planWrite(args.action, params, writers[args.action]) : writers[args.action](params, beforeEffect);
       }
       checkActionFields(args);
       switch (args.action) {
@@ -99,6 +103,13 @@ export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (o
           const results = [];
           for (const [index, item] of items.entries()) {
             const record_id = 'record_id' in item ? item.record_id : undefined;
+            if (planWrite) {
+              // Do not catch a failed/uncertain item and dispatch the rest of
+              // the batch. The plan must retain its consumed running fence.
+              const reply = await planWrite(action, { ...item, site_id, actor_id }, writers[action], items);
+              results.push({ index, record_id: reply.data.id, success: true, orphan_effect_receipt: reply.orphan_effect_receipt });
+              continue;
+            }
             try {
               const result = await writers[action]({ ...item, site_id, actor_id });
               const id = record_id ?? ('data' in result && result.data && typeof result.data === 'object' && 'id' in result.data ? result.data.id : undefined);

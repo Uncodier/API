@@ -50,6 +50,31 @@ function fixture() {
 
 beforeEach(() => jest.clearAllMocks());
 
+test('a completed Records task projects the inferred summary without a second Git or system reply', async () => {
+  const f = fixture();
+  const args = { summary: 'No pude verificar referencias de mercado para esos módulos.', outcome: 'unable' };
+  jest.mocked(runRequirementAssistantSlice).mockImplementationOnce(async input => {
+    const adapter = createRequirementExecutionBoundary({ ...input, assertActive: input.assertExecution,
+      writeLog: event => writeRequirementInstanceLog(f.run, event) });
+    await adapter.initialize();
+    await adapter.boundary.beforeModel({ system: '', messages: adapter.getMessages(), tools: adapter.controlTools, maxOutputTokens: 100 });
+    await adapter.boundary.onModelMessage({ role: 'assistant', content: '', tool_calls: [{ id: 'finish',
+      function: { name: 'finish_task', arguments: JSON.stringify(args) } }] });
+    await adapter.boundary.executeTool({ id: 'finish', name: 'finish_task', args },
+      () => adapter.controlTools.find(tool => tool.name === 'finish_task').execute(args));
+    await adapter.finish();
+    return adapter.getSession();
+  });
+  const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
+  expect(await runtime.run(f.run)).toMatchObject({ status: 'completed' });
+  expect(runtime.finish).toHaveBeenCalledWith(f.run, 'completed', 'unable', args.summary);
+  const answers = jest.mocked(writeRequirementInstanceLog).mock.calls.map(([, event]) => event)
+    .filter(event => event.log_type === 'agent_action' && event.message.trim());
+  expect(answers).toEqual([expect.objectContaining({ message: args.summary, details: expect.objectContaining({ source: 'finish_task' }) })]);
+  expect(createCloudFileStore).not.toHaveBeenCalled();
+  expect(runRequirementAssistantSlice).toHaveBeenCalledTimes(1);
+});
+
 test.each(['idle', 'interrupted', 'audit', 'boundary', 'billing'] as const)('cloud %s preserves operation fences without turning ordinary uncertainty into a global pause', async kind => {
   const f = fixture();
   const controller = new AbortController();
