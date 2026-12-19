@@ -104,7 +104,7 @@ function businessNumber(channels: LicensedResources['channels'] | undefined, rou
 }
 
 /** Explicit selections and inbound conversations are not an interchangeable pool of senders. */
-export function textRoutePlan(inventory: TextRoute[], message: Metadata, conversation: Metadata, inbound: Inbound[], channels?: LicensedResources['channels']) {
+export function textRoutePlan(inventory: TextRoute[], message: Metadata, conversation: Metadata, inbound: Inbound[], channels?: LicensedResources['channels'], allowDefaults = true) {
   const bindings = new Set<string>();
   const senders = new Set<string>();
   const providers = new Set<'zavu' | 'twilio'>();
@@ -130,13 +130,15 @@ export function textRoutePlan(inventory: TextRoute[], message: Metadata, convers
   if (new Set(turns.map(v => v.recipient)).size > 1) throw new RoutedTextRecipientError();
   if (bindings.size > 1 || senders.size > 1 || providers.size > 1 || legacySenders.size > 1) throw conflict();
   const exact = bindings.size > 0 || senders.size > 0 || legacySenders.size > 0;
+  if (!allowDefaults && !exact) return [];
+  if (!allowDefaults) inventory = inventory.filter(route => route.provider === 'zavu');
   if (!exact && inbound.length) throw new Error('Inbound WhatsApp sender is unknown');
   let routes = inventory.filter(r => (!bindings.size || bindings.has(r.connectionId)) && (!senders.size || senders.has(r.sender))
     && (!providers.size || providers.has(r.provider)) && turns.every(turn => matchesInboundRoute(r, turn)));
   if (exact && routes.length > 1) throw new Error('Inbound conversation requires an exact WhatsApp sender');
   // Keep explicit per-message choices strict. A conversation-bound backup
   // needs an independently proven same WhatsApp business number, not a label.
-  if (exact && routes.length === 1 && !('connection_id' in message) && !('zavu_sender_id' in message)) {
+  if (allowDefaults && exact && routes.length === 1 && !('connection_id' in message) && !('zavu_sender_id' in message)) {
     const primary = routes[0];
     const number = businessNumber(channels, primary);
     if (number) routes.push(...inventory.filter(r => r !== primary && businessNumber(channels, r) === number));

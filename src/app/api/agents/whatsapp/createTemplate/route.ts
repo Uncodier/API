@@ -1,3 +1,6 @@
+import { templateAccess } from '../template-access';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
+import { canAccessSite } from '@/lib/security/site-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { WhatsAppTemplateService } from '../../../../../lib/services/whatsapp/WhatsAppTemplateService';
 import { WhatsAppSendService } from '../../../../../lib/services/whatsapp/WhatsAppSendService';
@@ -127,6 +130,9 @@ export async function POST(request: NextRequest) {
       } as CreateTemplateResponse, { status: 400 });
     }
 
+    const denied = await templateAccess(request, site_id);
+    if (denied) return denied;
+
     // Reuse provided message_id when available and valid, otherwise generate a tracking UUID
     const messageId = body.message_id && isValidUUID(body.message_id)
       ? body.message_id
@@ -212,6 +218,7 @@ export async function POST(request: NextRequest) {
 
     // Crear nueva plantilla con manejo mejorado de errores
     console.log('🆕 [CreateTemplate] Creando nueva plantilla...');
+    await requireDefaultChannels(site_id);
     const templateResult = await WhatsAppTemplateService.createTemplate(
       formattedMessage,
       config.phoneNumberId,
@@ -332,6 +339,8 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
+    const siteId = searchParams.get('site_id');
+    if (!siteId || !isValidUUID(siteId) || !await canAccessSite(request, siteId)) return NextResponse.json({ error: 'Valid authorized site required' }, { status: 403 });
     const messageId = searchParams.get('message_id');
 
     if (!messageId) {
@@ -346,7 +355,7 @@ export async function GET(request: NextRequest) {
     // Buscar en tracking
     const { data: tracking, error } = await supabaseAdmin
       .from('whatsapp_template_tracking')
-      .select('*')
+      .select('*').eq('site_id', siteId)
       .eq('message_id', messageId)
       .single();
 

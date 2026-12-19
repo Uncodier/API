@@ -1,3 +1,4 @@
+import { allowsDefaultChannels, requireDefaultChannels } from '@/lib/billing/default-channels';
 import { pinnedReplyPayloadHash } from '@/lib/messaging/pinned-reply-payload';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippedResult } from './automation-send-guard';
@@ -111,21 +112,17 @@ export class ChannelSendService {
           const outstandConversationId =
             conversation?.custom_data?.outstand_conversation_id;
           if (typeof outstandConversationId === 'string' && savedMediaConnection === undefined) {
+            await requireDefaultChannels(params.site_id);
             const client = getOutstandClient();
-            await authorizeOutstandConversation(
-              client,
-              outstandConversationId,
-              params.site_id,
-            );
+            await authorizeOutstandConversation(client, outstandConversationId, params.site_id);
             await assertAutomationSendAllowed(params);
-            const dispatch = () => client.sendConversationMessage(
-              outstandConversationId,
-              {
+            const dispatch = async () => {
+              await requireDefaultChannels(params.site_id);
+              return client.sendConversationMessage(outstandConversationId, {
                 ...(message.trim() ? { content: message } : {}),
                 ...(media ? { media_urls: [media.content.mediaUrl] } : {}),
-              },
-              params.site_id,
-            );
+              }, params.site_id);
+            };
             const result = media ? await dispatchNativeMedia(params, 'outstand', dispatch,
               sent => ({ id: sent.success === true ? sent.message?.id : undefined, status: 'pending' })) : await dispatch();
             if (result.success !== true || !result.message?.id) {
@@ -161,6 +158,7 @@ export class ChannelSendService {
       }
       let selectedConnection: string | undefined = pinned?.connectionId ?? savedMediaConnection;
       let selectedSender: string | undefined = pinned?.senderId;
+      let implicit = selectedConnection === undefined;
       let templateStarted = false;
       if (params.response_format === 'audio' && params.message_id && params.conversation_id) {
         const { data: saved, error } = await supabaseAdmin.from('messages').select('custom_data')
@@ -175,8 +173,12 @@ export class ChannelSendService {
         if (pinned && (routing.connectionId !== pinned.connectionId || routing.senderId !== pinned.senderId)) {
           throw new AudioDeliveryError('Audio sender no longer matches the inbound connection');
         }
+        implicit = routing.implicit === true;
         selectedConnection = routing.connectionId;
         selectedSender = routing.senderId;
+      }
+      if (implicit && !allowsDefaultChannels(siteSettings)) {
+        throw Object.assign(new Error('Select an explicitly licensed channel connection.'), { status: 403 });
       }
       // Preserve stored connection order for callers without an exact destination.
       if (pinned && connections.filter(c => c.id === pinned.connectionId).length !== 1) {
@@ -225,7 +227,7 @@ export class ChannelSendService {
               ...(message.trim() ? { text: message } : {}), messageType: media.messageType, content: media.content, subject: params.subject });
           }, { field: 'native_media_delivery', mediaUrl: media.content.mediaUrl, messageType: media.messageType, mimeType: media.content.mimeType });
         }
-        await requireLicensedChannel(params.site_id, params.channel, connection.id, connection.zavu_sender_id);
+        await requireLicensedChannel(params.site_id, params.channel, connection.id, connection.zavu_sender_id, undefined, implicit);
         await checkWindow();
         await assertAutomationSendAllowed(params);
         const result = await dispatchNativeMedia(params, 'zavu', () => sendChannelMessage({
@@ -244,6 +246,7 @@ export class ChannelSendService {
             const current = await savedZavuReply(await assertAutomationSendAllowed(params, true), params);
             if (!sameZavuBinding(pinned, current)) throw new AudioDeliveryError('Original audio reply binding changed');
           } else {
+            if (implicit) await requireDefaultChannels(params.site_id);
             await assertAutomationSendAllowed(params);
           }
         };
@@ -260,7 +263,7 @@ export class ChannelSendService {
             const templateDelivery = await deliverZavuTemplate({ siteId: params.site_id, conversationId: params.conversation_id,
               messageId: params.message_id, text: message, recipient: params.to,
               connectionId: connection.id, senderId: connection.zavu_sender_id,
-              ...(pinned ? { verifyBinding: checkAudioBinding } : {}) });
+              ...(pinned || implicit ? { verifyBinding: checkAudioBinding } : {}) });
             return { success: true, messageId: templateDelivery.messageId, templateDelivery };
           }
         }
@@ -269,7 +272,7 @@ export class ChannelSendService {
           channel: params.channel, text: message, recipient: params.to,
           sender: audioSenderIdentity({ provider: 'zavu', senderId: connection.zavu_sender_id }),
           dispatch: async ({ audioUrl, mimeType }) => {
-            await requireLicensedChannel(params.site_id, params.channel, connection.id, connection.zavu_sender_id);
+            await requireLicensedChannel(params.site_id, params.channel, connection.id, connection.zavu_sender_id, undefined, implicit);
             await checkAudioWindow();
             await checkAudioBinding();
             const result = await sendChannelMessage({ to: params.to, channel: params.channel,
@@ -323,7 +326,7 @@ export class ChannelSendService {
             throw Object.assign(new Error('Channel reply binding changed before dispatch'), { status: 409 });
           }
         } else {
-          await requireLicensedChannel(params.site_id, params.channel, connection.id, connection.zavu_sender_id);
+          await requireLicensedChannel(params.site_id, params.channel, connection.id, connection.zavu_sender_id, undefined, implicit);
           await assertAutomationSendAllowed(params);
         }
 

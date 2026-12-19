@@ -1,11 +1,11 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { z } from 'zod';
 import { EmbeddingsService } from '@/lib/services/embeddings-service';
+import { createRecordFields } from '../write-input';
 
 const CreateRecordSchema = z.object({
   site_id: z.string().uuid(),
-  category_id: z.string().uuid().optional().nullable(),
-  title: z.string(),
+  ...createRecordFields,
   description: z.string().optional(),
   summary: z.string().optional(),
   data: z.record(z.any()).optional().default({}),

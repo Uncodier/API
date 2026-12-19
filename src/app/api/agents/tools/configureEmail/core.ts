@@ -1,165 +1,37 @@
-import {
-  createDomain,
-  createInbox,
-  deleteInbox,
-  verifyDomain,
-  checkDomainExists,
-  getDomainInfo,
-  getZoneFile,
-} from '@/lib/integrations/agentmail/agentmail-service';
+import { deleteInbox, verifyDomain, getZoneFile } from '@/lib/integrations/agentmail/agentmail-service';
+import { z } from 'zod';
+import { authorizeChannelSetup, setupSiteId, SiteSetupError } from '@/lib/billing/channel-setup-access';
+import { boundDomain, requireBoundInbox, domainName, inboxAddress, inboxUsername, displayName, createSiteDomain, createSiteInbox } from '@/lib/integrations/agentmail/provisioning';
 
-export type ConfigureEmailAction =
-  | 'create_domain'
-  | 'create_inbox'
-  | 'delete_inbox'
-  | 'verify_domain'
-  | 'check_domain_exists'
-  | 'get_domain_info'
-  | 'get_zone_file';
+export const configureEmailSchema = z.object({
+  site_id: setupSiteId,
+  action: z.enum(['create_domain', 'create_inbox', 'delete_inbox', 'verify_domain', 'check_domain_exists', 'get_domain_info', 'get_zone_file']),
+  domain: domainName.optional(), domain_id: domainName.optional(), inbox_id: inboxAddress.optional(),
+  username: inboxUsername.optional(), display_name: displayName.optional(), feedback_enabled: z.boolean().optional(),
+}).strict();
+export type ConfigureEmailBody = z.infer<typeof configureEmailSchema>;
+export type ConfigureEmailAction = ConfigureEmailBody['action'];
 
-export interface ConfigureEmailBody {
-  site_id: string;
-  action: ConfigureEmailAction;
-  /** For create_domain: domain name and feedback_enabled */
-  domain?: string;
-  feedback_enabled?: boolean;
-  /** For create_inbox: username, domain, display_name, client_id */
-  username?: string;
-  display_name?: string;
-  client_id?: string;
-  /** For delete_inbox, get_domain_info, get_zone_file, verify_domain */
-  inbox_id?: string;
-  domain_id?: string;
-}
-
-export interface ConfigureEmailResult {
-  success: boolean;
-  action: ConfigureEmailAction;
-  data?: unknown;
-  error?: string;
-}
-
-/**
- * Core logic: run the requested AgentMail configuration action.
- * Callable directly (assistant) or via HTTP.
- */
-export async function configureEmailCore(
-  params: ConfigureEmailBody
-): Promise<ConfigureEmailResult> {
-  const { action } = params;
-
-  if (!process.env.AGENTMAIL_API_KEY) {
-    return {
-      success: false,
-      action,
-      error: 'AGENTMAIL_API_KEY is not configured',
-    };
+export async function configureEmailCore(input: ConfigureEmailBody, userId: string) {
+  const p = configureEmailSchema.parse(input);
+  const { site_id: siteId, action } = p;
+  await authorizeChannelSetup(siteId, userId);
+  const success = (data: unknown) => ({ success: true, action, data });
+  const invalid = (message: string): never => { throw new SiteSetupError(400, 'INVALID_REQUEST', message); };
+  if (action === 'create_domain') return success(await createSiteDomain(siteId, p.domain ?? invalid('Domain is required.'), p.feedback_enabled ?? false));
+  if (action === 'create_inbox') return success(await createSiteInbox(siteId, p.domain ?? invalid('Domain is required.'), p.username ?? invalid('Username is required.'), p.display_name));
+  if (action === 'delete_inbox') {
+    const inbox = p.inbox_id ?? invalid('Inbox is required.');
+    await requireBoundInbox(siteId, inbox);
+    await deleteInbox(inbox);
+    return success({ deleted: true, inbox_id: inbox });
   }
-
-  try {
-    switch (action) {
-      case 'create_domain': {
-        const domain = params.domain;
-        const feedback_enabled = params.feedback_enabled ?? false;
-        if (!domain) {
-          return { success: false, action, error: 'domain is required for create_domain' };
-        }
-        const data = await createDomain({ domain, feedback_enabled });
-        return { success: true, action, data };
-      }
-
-      case 'create_inbox': {
-        const username = params.username;
-        const domain = params.domain;
-        if (!username || !domain) {
-          return {
-            success: false,
-            action,
-            error: 'username and domain are required for create_inbox',
-          };
-        }
-        const data = await createInbox({
-          username,
-          domain,
-          display_name: params.display_name,
-          client_id: params.client_id,
-        });
-        return { success: true, action, data };
-      }
-
-      case 'delete_inbox': {
-        const inbox_id = params.inbox_id;
-        if (!inbox_id) {
-          return { success: false, action, error: 'inbox_id is required for delete_inbox' };
-        }
-        await deleteInbox(inbox_id);
-        return { success: true, action, data: { deleted: true, inbox_id } };
-      }
-
-      case 'verify_domain': {
-        const domain_id = params.domain_id ?? params.domain;
-        if (!domain_id) {
-          return {
-            success: false,
-            action,
-            error: 'domain_id or domain is required for verify_domain',
-          };
-        }
-        const data = await verifyDomain(domain_id);
-        return { success: true, action, data };
-      }
-
-      case 'check_domain_exists': {
-        const domain = params.domain ?? params.domain_id;
-        if (!domain) {
-          return {
-            success: false,
-            action,
-            error: 'domain is required for check_domain_exists',
-          };
-        }
-        const exists = await checkDomainExists(domain);
-        return { success: true, action, data: { domain, exists } };
-      }
-
-      case 'get_domain_info': {
-        const domain_id = params.domain_id ?? params.domain;
-        if (!domain_id) {
-          return {
-            success: false,
-            action,
-            error: 'domain_id or domain is required for get_domain_info',
-          };
-        }
-        const data = await getDomainInfo(domain_id);
-        return { success: true, action, data: data ?? { domain_id, not_found: true } };
-      }
-
-      case 'get_zone_file': {
-        const domain_id = params.domain_id ?? params.domain;
-        if (!domain_id) {
-          return {
-            success: false,
-            action,
-            error: 'domain_id or domain is required for get_zone_file',
-          };
-        }
-        const zone_file = await getZoneFile(domain_id);
-        return { success: true, action, data: { domain_id, zone_file } };
-      }
-
-      default: {
-        const unknown = action as string;
-        return {
-          success: false,
-          action: unknown as ConfigureEmailAction,
-          error: `Unknown action: ${unknown}. Use one of: create_domain, create_inbox, delete_inbox, verify_domain, check_domain_exists, get_domain_info, get_zone_file`,
-        };
-      }
-    }
-  } catch (err: any) {
-    const message = err?.message ?? String(err);
-    console.error(`[configureEmail] ${action} error:`, err);
-    return { success: false, action, error: message };
+  const domain = p.domain_id ?? p.domain ?? invalid('Domain is required.');
+  const row = await boundDomain(siteId, domain);
+  switch (action) {
+    case 'verify_domain': return success(await verifyDomain(domain));
+    case 'get_zone_file': return success({ domain_id: domain, zone_file: await getZoneFile(domain) });
+    case 'check_domain_exists': return success({ domain, exists: true });
+    case 'get_domain_info': return success(row);
   }
 }

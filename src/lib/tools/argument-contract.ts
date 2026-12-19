@@ -49,11 +49,11 @@ export function argumentFailure(issue: ToolArgumentIssue) {
 
 type Check = ToolArgumentIssue | null | undefined; // invalid, checked, or defer to the executor
 const keywords = new Set(['type','properties','required','additionalProperties','items','enum','const','minimum','maximum',
-  'minItems','maxItems','minLength','maxLength','description','title','default','examples','$schema','anyOf','oneOf','allOf']);
+  'minItems','maxItems','minLength','maxLength','description','title','default','examples','$schema','anyOf','oneOf','allOf','if','then','else']);
 const scalar = (v: unknown) => v === null || typeof v === 'boolean' || typeof v === 'string' || finite(v);
 
 /** A bounded preflight, not an authorization decision or a replacement for the tool's actual validator.
- * Unsupported dialects ($ref, conditionals, regexes, etc.) and over-budget inputs defer. No IO or coercion. */
+ * Unsupported dialects ($ref, regexes, etc.) and over-budget inputs defer. No IO or coercion. */
 export function findToolArgumentIssue(schema: unknown, input: unknown, options: {allowNativeWireCompatibility?: boolean; strictPaths?: readonly string[]} = {}): ToolArgumentIssue | null {
   let left = 4096;
   function visit(s: unknown, v: unknown, path: string, depth: number): Check {
@@ -139,9 +139,43 @@ export function findToolArgumentIssue(schema: unknown, input: unknown, options: 
         if (child) return child; uncertain ||= child===undefined;
       }
     }
+    if (s.if !== undefined) {
+      const condition = visit(s.if, v, path, depth + 1);
+      if (condition === undefined) return undefined;
+      const branch = condition === null ? s.then : s.else;
+      if (branch !== undefined) {
+        const issue = visit(branch, v, path, depth + 1);
+        if (issue) return issue;
+        uncertain ||= issue === undefined;
+      }
+    }
     return uncertain ? undefined : null;
   }
   return visit(schema,input,'arguments',0) ?? null;
+}
+
+/** Obligations are not corrections. Keep provider function declarations flat, but publish
+ * and validate the same conditional JSON Schema for native discovery and MCP. */
+export type ActionRequirements = Record<string, string[] | {
+  required?: string[];
+  anyOf?: { required: string[] }[];
+  allOf?: object[];
+  properties?: Record<string, object>;
+}>;
+
+export function withActionRequirements(schema: Record<string, any>, rules?: ActionRequirements) {
+  if (!rules) return schema;
+  const action = schema.properties?.action;
+  const conditions = Object.entries(rules).flatMap(([name, fields]) => {
+    // Hosts can restrict a tool to a subset of its actions (e.g. unattended plans).
+    if (!action?.enum?.includes(name)) return [];
+    return [{
+      if: { properties: { action: { const: name } }, ...(action.default !== name && { required: ['action'] }) },
+      then: Array.isArray(fields) ? { required: fields } : fields,
+    }];
+  });
+  if (!conditions.length) return schema;
+  return { ...schema, allOf: [...(schema.allOf ?? []), ...conditions] };
 }
 
 /** Host-owned opt-ins on a native tool definition, never options supplied by a caller.

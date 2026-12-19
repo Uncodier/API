@@ -38,6 +38,7 @@ export interface SalesToolParams {
 export function salesTool(current_site_id?: string) {
   return {
     name: 'sales',
+    requiredByAction: { create: ['customer_id', 'product_ids', 'payment_method', 'total_amount'], update: ['sale_id'], delete: ['sale_id'] },
     description: 'Legacy CRM transaction recording tool. Do not use for checkouts, Stripe payment links, catalog purchases, or new commerce flows. For creating orders with payment links, use the `checkout` tool instead.',
     parameters: {
       type: 'object',

@@ -78,7 +78,7 @@ beforeEach(() => {
     connections: [{ type: 'whatsapp', status: 'connected', license_suspended: false, id: 'other-provider', zavu_sender_id: 'other-sender' }],
     whatsapp: { status: 'active', account_sid: account, from_number: business },
     agent_whatsapp: { status: 'active', account_sid: account, from_number: '+14155550102' },
-  }, social_media: [], effective_plan: 'foundry' });
+  }, social_media: [], legacy_channels_allowed: true, effective_plan: 'foundry' });
   jest.mocked(attemptRoutedText).mockImplementation(async input => {
     await input.verifyBinding(); return { kind: 'accepted', providerMessageId: 'test-receipt' };
   });
@@ -163,7 +163,7 @@ it('re-checks the original signed business number even if the legacy settings sl
   await webhook(); await save();
   jest.mocked(getSiteLicensedResources).mockResolvedValue({ channels: { connections: [],
     whatsapp: { status: 'active', account_sid: account, from_number: '+14155550109' },
-  }, social_media: [], effective_plan: 'foundry' });
+  }, social_media: [], legacy_channels_allowed: true, effective_plan: 'foundry' });
   expect(await sendRoutedText(identity())).toMatchObject({ success: false, status: 'failed' });
   expect(attemptRoutedText).not.toHaveBeenCalled();
 });

@@ -18,6 +18,10 @@ export interface SubscriptionsToolParams {
 export function subscriptionsTool(current_site_id?: string) {
   return {
     name: 'subscriptions',
+    requiredByAction: {
+      create: { required: ['catalog_item_id'], anyOf: [{ required: ['lead_id'] }, { required: ['buyer_user_id'] }] },
+      get: ['id'], update: ['id'],
+    },
     description:
       'Manage commercial subscriptions. Use action="create" to manually register an active subscription (e.g., when paid outside Stripe). Use action="list" to find subscriptions. Use action="get" to read a single subscription. Use action="update" to change status.',
     parameters: {

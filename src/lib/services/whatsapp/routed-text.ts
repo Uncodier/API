@@ -1,3 +1,4 @@
+import { allowsDefaultChannels } from '@/lib/billing/default-channels';
 import { createHash, randomUUID } from 'node:crypto';
 import { getSiteLicensedResources } from '@/lib/billing/licensed-resources';
 import { assertAutomationSendAllowed, AutomationSendSuppressed } from '../channels/automation-send-guard';
@@ -50,8 +51,9 @@ function freshSendAllowed(ctx: Pick<RoutedContext, 'metadata' | 'role'>) {
 }
 
 async function currentPlan(siteId: string, ctx: RoutedContext) {
-  const { channels } = await getSiteLicensedResources(siteId);
-  return textRoutePlan(textRoutes(channels), ctx.metadata, ctx.conversation, ctx.inbound, channels);
+  const resources = await getSiteLicensedResources(siteId);
+  const { channels } = resources;
+  return textRoutePlan(textRoutes(channels), ctx.metadata, ctx.conversation, ctx.inbound, channels, allowsDefaultChannels(resources));
 }
 
 export async function sendRoutedText(id: RoutedIdentity, owner?: WorkflowOwner) {

@@ -17,7 +17,8 @@ import { validateResponseFormat } from '@/lib/services/channels/response-format'
 import { resolveEmailMediaAttachment } from '@/lib/services/channels/email-media';
 import { requireSavedOutboundMedia } from '@/lib/services/channels/saved-outbound-media';
 import { dispatchNativeMedia } from '@/lib/services/channels/native-media-delivery';
-import { getSiteLicensedResources, isLicensedChannelConnection } from '@/lib/billing/licensed-resources';
+import { ResourceLicenseError, isLicensedChannelConnection } from '@/lib/billing/licensed-resources';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
 import { exactEmailContent } from '@/lib/messaging/exact-email-content';
 import { isAcceptedZavuMessage } from '@/lib/messaging/exact-zavu-response';
 import { sendChannelMessage } from '@/lib/services/zavu/client';
@@ -58,6 +59,12 @@ export interface SendEmailCoreResult {
   error?: { code: string; message: string };
 }
 
+function licenseFailure(error: unknown): SendEmailCoreResult {
+  return error instanceof ResourceLicenseError && error.status === 403
+    ? { success: false, error: { code: 'EXPLICIT_CHANNEL_REQUIRED', message: 'Select an explicitly licensed email connection.' } }
+    : { success: false, error: { code: 'EMAIL_CHANNEL_LOOKUP_FAILED', message: 'Could not verify the site email channels.' } };
+}
+
 /**
  * Core logic to send email from agent - callable directly (assistant) or via HTTP (API).
  * Avoids fetch round-trip when assistant runs server-side.
@@ -76,6 +83,12 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
     omit_signature = false,
     placeholder_policy,
   } = params;
+
+  if (typeof site_id !== 'string' || !site_id) return { success: false, error: { code: 'INVALID_REQUEST', message: 'site_id is required' } };
+  // This adapter has no exact connection parameter. All three paths (including
+  // automatically selecting the only Zavu sender) are default channel sends.
+  let siteSettings;
+  try { siteSettings = await requireDefaultChannels(site_id); } catch (error) { return licenseFailure(error); }
 
   let attachments: EmailAttachment[] | undefined;
   try {
@@ -149,19 +162,6 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
     effectiveMessage = merged.message;
   }
 
-  const { data: siteSettings, error: settingsError } = await supabaseAdmin
-    .from('settings')
-    .select('channels')
-    .eq('site_id', site_id)
-    .single();
-
-  if (settingsError || !siteSettings) {
-    return {
-      success: false,
-      error: { code: 'SITE_CONFIG_NOT_FOUND', message: 'Site configuration not found' },
-    };
-  }
-
   const agentEmailConfig = siteSettings.channels?.agent_email || siteSettings.channels?.agent_mail || siteSettings.channels?.agent;
   const isAgentEmailActive = agentEmailConfig && (String(agentEmailConfig.status) === 'active' || String(agentEmailConfig.status) === 'synced') && agentEmailConfig.enabled !== false;
   const configuredEmail = siteSettings.channels?.email?.email;
@@ -215,23 +215,26 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
           ? { formatted: '' as string }
           : await EmailSignatureService.generateAgentSignature(site_id, from).catch(() => ({ formatted: '' }));
 
-        const dispatch = () => AgentMailSendService.sendViaAgentMail({
-          attachments,
-          automationIdentity: params,
-          email,
-          subject: effectiveSubject,
-          message: effectiveMessage,
-          agent_id,
-          conversation_id,
-          lead_id,
-          site_id,
-          username,
-          domain,
-          senderEmail: `${username}@${domain}`,
-          signatureHtml: omit_signature ? undefined : signature.formatted,
-          trackingId,
-          preserveMessageMetadata: Boolean(params.message_id),
-        });
+        const dispatch = async () => {
+          await requireDefaultChannels(site_id);
+          return AgentMailSendService.sendViaAgentMail({
+            attachments,
+            automationIdentity: params,
+            email,
+            subject: effectiveSubject,
+            message: effectiveMessage,
+            agent_id,
+            conversation_id,
+            lead_id,
+            site_id,
+            username,
+            domain,
+            senderEmail: `${username}@${domain}`,
+            signatureHtml: omit_signature ? undefined : signature.formatted,
+            trackingId,
+            preserveMessageMetadata: Boolean(params.message_id),
+          });
+        };
         const result = attachments?.length ? await dispatchNativeMedia(params, 'agentmail', dispatch,
           sent => ({ id: sent.success ? sent.external_message_id : undefined })) : await dispatch();
 
@@ -240,6 +243,10 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
         if (error instanceof AutomationSendSuppressed) {
           await releaseEmailSendPermit(sendPermit);
           return automationSkippedResult(error);
+        }
+        if (error instanceof ResourceLicenseError) {
+          await releaseEmailSendPermit(sendPermit);
+          return licenseFailure(error);
         }
         console.error(`[SEND_EMAIL] AgentMail error:`, error);
         // An ambiguous native attachment attempt must never resend via SMTP.
@@ -258,7 +265,7 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
   if (hasZavuEmail) {
     let senderId: string | undefined;
     try {
-      const { channels } = await getSiteLicensedResources(site_id);
+      const { channels } = await requireDefaultChannels(site_id);
       senderId = channels.connections.find(connection => isLicensedChannelConnection('email', connection)
         && connection.metadata?.emailChannelActive !== false
         && typeof connection.zavu_sender_id === 'string' && connection.zavu_sender_id.trim())?.zavu_sender_id;
@@ -281,6 +288,9 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
             if (error instanceof AutomationSendSuppressed) return automationSkippedResult(error);
             throw error;
           }
+          const live = await requireDefaultChannels(site_id);
+          if (!live.channels.connections.some(row => isLicensedChannelConnection('email', row)
+            && row.zavu_sender_id === senderId && row.metadata?.emailChannelActive !== false)) throw new ResourceLicenseError();
           attempted = true;
           const sent = await sendChannelMessage({ to: email, channel: 'email', senderId, subject: effectiveSubject,
             text, htmlBody, ...(attachments?.length ? { attachments } : {}),
@@ -360,11 +370,15 @@ export async function sendEmailCore(params: SendEmailCoreParams): Promise<SendEm
 
   let result;
   try {
-    const dispatch = () => EmailSendService.sendEmail(emailParams);
+    const dispatch = async () => {
+      await requireDefaultChannels(site_id);
+      return EmailSendService.sendEmail(emailParams);
+    };
     result = attachments?.length ? await dispatchNativeMedia(params, 'smtp', dispatch,
       sent => ({ id: sent.success ? sent.envelope_id || sent.email_id : undefined, skipped: sent.skipped })) : await dispatch();
   } catch (error) {
     await releaseEmailSendPermit(sendPermit);
+    if (error instanceof ResourceLicenseError) return licenseFailure(error);
     throw error;
   }
   if (!result.success) {

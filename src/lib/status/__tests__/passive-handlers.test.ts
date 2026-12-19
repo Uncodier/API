@@ -9,6 +9,8 @@ import type { SystemHealthHandler } from '@/lib/status/types';
 import { claimProviderWebhookEvent, finishProviderWebhookEvent } from '@/lib/services/provider-webhook-claims';
 import { headers } from 'next/headers';
 
+jest.mock('@/lib/billing/default-channels', () => ({ requireDefaultChannels: jest.fn() }));
+jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: {} }));
 jest.mock('@/lib/status/telemetry', () => ({
   getLatestTelemetry: jest.fn(),
   recordTelemetry: jest.fn(),
@@ -240,12 +242,14 @@ describe('webhook telemetry lifetime and isolation', () => {
     const body = JSON.stringify({
       object: 'whatsapp_business_account',
       entry: [{ changes: [{ field: 'messages', value: {
-        metadata: { phone_number_id: randomUUID() },
-        messages: [{ id: randomUUID(), from: randomUUID(), type: 'text' }],
+        metadata: { phone_number_id: '12345678901234' },
+        messages: [{ id: randomUUID(), from: '15555550123', type: 'text' }],
       } }] }],
     });
     const url = new URL('https://example.test/api/integrations/whatsapp/webhook');
     url.searchParams.set('site_id', randomUUID());
+    process.env.WHATSAPP_WEBHOOK_URL = url.toString();
+    process.env.WHATSAPP_PHONE_NUMBER_ID = '12345678901234';
     const signature = createHmac('sha256', process.env.WHATSAPP_APP_SECRET!).update(body).digest('hex');
     return new NextRequest(url, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}` } });
   }

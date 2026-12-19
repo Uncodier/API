@@ -1,3 +1,4 @@
+import { allowsDefaultChannels } from '@/lib/billing/default-channels';
 import { getSiteLicensedResources } from '@/lib/billing/licensed-resources';
 import { selectedOutreachAccounts, type OutreachAccount, type OutreachPolicy } from '@/lib/services/outreach/policy';
 
@@ -114,8 +115,11 @@ export function resolveDeliveryRoutesFromSettings(channels: unknown, input: Deli
 }
 
 export async function resolveDeliveryRoutes(siteId: string, input: DeliveryRoutingInput): Promise<DeliveryRoute[]> {
-  parseDeliveryRoutes(input);
+  const routes = parseDeliveryRoutes(input);
   if (!siteId) throw new Error('An authorized site is required.');
   const data = await getSiteLicensedResources(siteId);
+  if (!allowsDefaultChannels(data) && routes.some(route => !route.connection_id || route.connection_id.startsWith('legacy:'))) {
+    throw new Error('Select an explicitly licensed connection for every delivery route.');
+  }
   return resolveDeliveryRoutesFromSettings(data.channels, input);
 }

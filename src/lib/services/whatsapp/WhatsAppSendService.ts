@@ -3,7 +3,9 @@ import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippe
 import { v4 as uuidv4 } from 'uuid';
 import { WhatsAppTemplateService } from './WhatsAppTemplateService';
 import { attemptPhoneRescue } from '@/lib/utils/phone-normalizer';
-import { decryptToken } from '@/lib/utils/token-decryption';
+import { getLegacyWhatsAppConfig } from './legacy-whatsapp-config';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
+import { ResourceLicenseError } from '@/lib/billing/licensed-resources';
 import { formatMarkdownForWhatsApp } from '@/lib/utils/whatsapp-formatter';
 import { sendTwilioWhatsAppMessage } from './twilio-whatsapp-transport';
 import { tryPrepareLongReplyAudio } from '@/lib/services/channels/long-reply-audio';
@@ -62,23 +64,17 @@ export interface SendWhatsAppResult {
   message_type?: 'text' | OutboundMediaType;
   media_url?: string;
   mime_type?: string;
-  whatsapp_config?: {
-    phone_number_id: string;
-    access_token: string;
-    from_number: string;
-  };
 }
 
-interface SiteInfo {
-  name: string;
-  url?: string;
-}
+// The symbol is not representable in JSON or in assistant tool input. Gear
+// authenticates its own session/recipient before calling its reply adapter.
+export const authenticatedGearReply = Symbol('authenticatedGearReply');
 
 export class WhatsAppSendService {
   /**
    * Envía un mensaje de WhatsApp usando la API de WhatsApp Business
    */
-  static async sendMessage(params: SendWhatsAppParams): Promise<SendWhatsAppResult> {
+  static async sendMessage(params: SendWhatsAppParams, scope?: typeof authenticatedGearReply): Promise<SendWhatsAppResult> {
     validateResponseFormat(params.response_format, 'whatsapp');
     const requestedMediaUrls = await validateWhatsAppMedia(params);
     await requireSavedOutboundMedia(params, 'whatsapp', await validateOutboundMedia(params, 'whatsapp'));
@@ -133,8 +129,10 @@ export class WhatsAppSendService {
     }
 
     try {
-      // Obtener información del sitio
-      const siteInfo = await this.getSiteInfo(site_id);
+      const checkChannel = async () => {
+        if (scope !== authenticatedGearReply) await requireDefaultChannels(site_id);
+      };
+      await checkChannel();
       
       // Obtener configuración de WhatsApp para el sitio
       await assertAutomationSendAllowed({ ...params, message: originalMessage });
@@ -169,7 +167,7 @@ export class WhatsAppSendService {
       const normalizedPhone = this.normalizePhoneNumber(validatedPhone);
 
       // Formatear el mensaje con información del sitio
-      let formattedMessage = this.formatMessage(message, siteInfo, from);
+      let formattedMessage = formatMarkdownForWhatsApp(message);
 
       // ** NUEVA FUNCIONALIDAD: Verificar ventana de respuesta y usar templates si es necesario **
       console.log('🕐 [WhatsAppSendService] Verificando ventana de respuesta...');
@@ -205,6 +203,7 @@ export class WhatsAppSendService {
             const currentWindow = await WhatsAppTemplateService.checkResponseWindow(conversation_id || null, normalizedPhone, site_id);
             if (!currentWindow.withinWindow) throw new AudioDeliveryError('WhatsApp response window closed during audio preparation');
             await assertAutomationSendAllowed({ ...params, message: originalMessage });
+            await checkChannel();
             const sent = await sendTwilioWhatsAppMessage({ phoneNumber: normalizedPhone, message: '',
               accountSid: whatsappConfig.phoneNumberId, authToken: whatsappConfig.accessToken,
               fromNumber: whatsappConfig.fromNumber, mediaUrls: [audioUrl],
@@ -242,6 +241,7 @@ export class WhatsAppSendService {
 
       if (!windowCheck.withinWindow) {
         await assertAutomationSendAllowed({ ...params, message: originalMessage });
+        await checkChannel();
         // Fuera de ventana de respuesta - retornar que se requiere template
         console.log('📝 [WhatsAppSendService] Fuera de ventana de respuesta, se requiere template...');
         
@@ -269,11 +269,6 @@ export class WhatsAppSendService {
           message_type: params.message_type,
           media_url: params.media_url,
           mime_type: params.mime_type,
-          whatsapp_config: {
-            phone_number_id: whatsappConfig.phoneNumberId,
-            access_token: whatsappConfig.accessToken,
-            from_number: whatsappConfig.fromNumber
-          }
         };
       } else {
         // Dentro de ventana de respuesta - enviar mensaje regular
@@ -295,15 +290,18 @@ export class WhatsAppSendService {
         }
 
         await assertAutomationSendAllowed({ ...params, message: originalMessage });
-        const dispatch = () => sendTwilioWhatsAppMessage({
-          phoneNumber: normalizedPhone,
-          message: finalMessage,
-          accountSid: whatsappConfig.phoneNumberId,
-          authToken: whatsappConfig.accessToken,
-          fromNumber: whatsappConfig.fromNumber,
-          mediaUrls: finalMediaUrls.length > 0 ? finalMediaUrls : undefined,
-          messagingServiceSid: whatsappConfig.messagingServiceSid,
-        });
+        const dispatch = async () => {
+          await checkChannel();
+          return sendTwilioWhatsAppMessage({
+            phoneNumber: normalizedPhone,
+            message: finalMessage,
+            accountSid: whatsappConfig.phoneNumberId,
+            authToken: whatsappConfig.accessToken,
+            fromNumber: whatsappConfig.fromNumber,
+            mediaUrls: finalMediaUrls.length > 0 ? finalMediaUrls : undefined,
+            messagingServiceSid: whatsappConfig.messagingServiceSid,
+          });
+        };
         const regularResult = requestedMediaUrls.length
           ? await dispatchNativeMedia(params, 'twilio', dispatch, sent => ({ id: sent.success ? sent.messageId : undefined }))
           : await dispatch();
@@ -379,6 +377,9 @@ export class WhatsAppSendService {
       };
 
     } catch (error) {
+      if (error instanceof ResourceLicenseError) return { success: false, error: {
+        code: error.status === 403 ? 'EXPLICIT_CHANNEL_REQUIRED' : 'CHANNEL_LICENSE_UNAVAILABLE', message: error.message,
+      } };
       if (error instanceof AutomationSendSuppressed) return automationSkippedResult(error);
       if (params.response_format === 'audio') await markAudioPreflightFailed({
         siteId: site_id, conversationId: conversation_id, messageId: params.message_id,
@@ -403,262 +404,7 @@ export class WhatsAppSendService {
     }
   }
 
-  /**
-   * Obtiene la configuración de WhatsApp desde las variables de entorno o secure_tokens
-   */
-  static async getWhatsAppConfig(siteId: string): Promise<{
-    phoneNumberId: string;
-    accessToken: string;
-    fromNumber: string;
-    messagingServiceSid?: string;
-  }> {
-    // Validar que siteId no sea undefined o null
-    if (!siteId) {
-      throw new Error('Site ID is required');
-    }
-
-    console.log(`🔍 [WhatsAppSendService] Buscando configuración de WhatsApp para site_id: ${siteId}`);
-
-    // Ya no usar variables de entorno; sólo settings + secure_tokens
-
-    // Si no están en env, buscar y desencriptar desde secure_tokens
-    try {
-      console.log('🔎 [WhatsAppSendService] Buscando en secure_tokens...');
-      
-      const decryptedToken = await this.getTokenFromService(siteId);
-      
-      if (decryptedToken) {
-        console.log('✅ [WhatsAppSendService] Token desencriptado exitosamente desde secure_tokens');
-        
-        console.log('🔍 [WhatsAppSendService] Contenido del token desencriptado:');
-        console.log('- Tipo:', typeof decryptedToken);
-        console.log('- Longitud:', decryptedToken?.length || 'N/A');
-        console.log('- Primeros 20 caracteres:', typeof decryptedToken === 'string' ? decryptedToken.substring(0, 20) + '...' : JSON.stringify(decryptedToken).substring(0, 20));
-        
-        // El token desencriptado es directamente el auth token de Twilio
-        const authToken = typeof decryptedToken === 'string' ? decryptedToken : String(decryptedToken);
-        
-        // Obtener el Account SID desde settings.channels.whatsapp
-        console.log('🔍 [WhatsAppSendService] Obteniendo Account SID desde settings...');
-        
-        const { data: siteSettings, error: settingsError } = await supabaseAdmin
-          .from('settings')
-          .select('channels')
-          .eq('site_id', siteId)
-          .single();
-          
-        if (settingsError || !siteSettings?.channels?.whatsapp) {
-          console.error('❌ [WhatsAppSendService] No se pudo obtener settings para Account SID:', settingsError);
-          throw new Error('No se pudo obtener Account SID desde settings');
-        }
-        
-        const accountSid = siteSettings.channels.whatsapp.account_sid;
-        
-        console.log('📋 [WhatsAppSendService] Credenciales obtenidas:', {
-          hasAccountSid: !!accountSid,
-          hasAuthToken: !!authToken,
-          accountSidPreview: accountSid ? accountSid.substring(0, 10) + '...' : 'No encontrado',
-          authTokenPreview: authToken ? authToken.substring(0, 10) + '...' : 'No encontrado',
-          whatsappConfig: siteSettings.channels.whatsapp
-        });
-        
-        if (!accountSid || !authToken) {
-          throw new Error('AccountSid or AuthToken missing - accountSid debe estar en settings.channels.whatsapp.account_sid');
-        }
-        
-        return {
-          phoneNumberId: accountSid, 
-          accessToken: authToken,
-          fromNumber: siteSettings.channels.whatsapp.existingNumber,
-          messagingServiceSid: siteSettings.channels.whatsapp.messaging_service_sid || undefined
-        };
-      } else {
-        console.log('❌ [WhatsAppSendService] No se pudo desencriptar el token desde secure_tokens');
-        throw new Error('WhatsApp configuration not found in secure_tokens');
-      }
-
-    } catch (error) {
-      console.error('❌ [WhatsAppSendService] Error obteniendo configuración de WhatsApp:', error);
-      
-      // Si falla secure_tokens, intentar fallback con settings
-      try {
-        console.log('🔄 [WhatsAppSendService] Intentando fallback con settings...');
-        
-        const { data: siteSettings, error: settingsError } = await supabaseAdmin
-          .from('settings')
-          .select('channels')
-          .eq('site_id', siteId)
-          .single();
-          
-        if (settingsError || !siteSettings?.channels?.whatsapp) {
-          throw new Error('WhatsApp not configured in settings either');
-        }
-        
-        const whatsappSettings = siteSettings.channels.whatsapp;
-        
-        if (!whatsappSettings.account_sid || !whatsappSettings.access_token) {
-          throw new Error('WhatsApp configuration incomplete in settings');
-        }
-        
-        console.log('✅ [WhatsAppSendService] Usando configuración de settings como fallback');
-        
-        return {
-          phoneNumberId: whatsappSettings.account_sid,
-          accessToken: whatsappSettings.access_token,
-          fromNumber: whatsappSettings.existingNumber || whatsappSettings.from_number,
-          messagingServiceSid: whatsappSettings.messaging_service_sid || undefined
-        };
-      } catch (fallbackError) {
-        console.error('❌ [WhatsAppSendService] Fallback también falló:', fallbackError);
-        throw new Error(`WhatsApp configuration not found: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      }
-    }
-  }
-
-  /**
-   * Obtiene y desencripta el token directamente desde la base de datos
-   */
-  private static async getTokenFromService(siteId: string): Promise<any | null> {
-    try {
-      console.log('🔓 [WhatsAppSendService] Obteniendo token directamente desde base de datos...');
-      
-      // 1. PRIMERO: Intentar obtener directamente de la base de datos (MÁS RÁPIDO)
-      const { data, error } = await supabaseAdmin
-        .from('secure_tokens')
-        .select('*')
-        .eq('site_id', siteId)
-        .eq('token_type', 'twilio_whatsapp')
-        .maybeSingle();
-      
-      if (error || !data) {
-        if (error) {
-          console.error('❌ [WhatsAppSendService] Error consultando secure_tokens:', error);
-        } else {
-          console.log('⚠️ [WhatsAppSendService] No se encontró token en secure_tokens, intentando servicio HTTP...');
-        }
-        
-        // 2. FALLBACK: Intentar obtener del servicio de desencriptación HTTP (MÁS LENTO)
-        try {
-          const baseUrl = process.env.NEXT_PUBLIC_ORIGIN || process.env.VERCEL_URL || 'http://localhost:3000';
-          const decryptUrl = new URL('/api/secure-tokens/decrypt', baseUrl).toString();
-          
-          const response = await fetch(decryptUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              site_id: siteId,
-              token_type: 'twilio_whatsapp'
-            })
-          });
-          
-          const result = await response.json();
-          
-          if (response.ok && result.success && result.data?.tokenValue) {
-            console.log('✅ [WhatsAppSendService] Token obtenido del servicio HTTP como fallback');
-            const decryptedValue = result.data.tokenValue;
-            return typeof decryptedValue === 'object' ? decryptedValue : JSON.parse(decryptedValue);
-          }
-        } catch (httpError) {
-          console.log('❌ [WhatsAppSendService] Servicio HTTP también falló:', httpError);
-        }
-        
-        return null;
-      }
-      
-      console.log('📊 [WhatsAppSendService] Token encontrado en base de datos:', {
-        id: data.id,
-        hasEncryptedValue: !!data.encrypted_value,
-        hasValue: !!data.value,
-        hasTokenValue: !!data.token_value
-      });
-      
-      // 3. Determinar qué campo usar para desencriptar
-      let encryptedValue;
-      if (data.encrypted_value) {
-        encryptedValue = data.encrypted_value;
-      } else if (data.value && typeof data.value === 'string' && data.value.includes(':')) {
-        encryptedValue = data.value;
-      } else if (data.token_value && typeof data.token_value === 'string' && data.token_value.includes(':')) {
-        encryptedValue = data.token_value;
-      } else {
-        console.log('❌ [WhatsAppSendService] No se encontró valor encriptado válido');
-        return null;
-      }
-      
-      console.log('🔐 [WhatsAppSendService] Desencriptando token...');
-      
-      // 4. Desencriptar el token
-      const decryptedValue = this.decryptToken(encryptedValue);
-      
-      if (!decryptedValue) {
-        console.log('❌ [WhatsAppSendService] Falló la desencriptación');
-        return null;
-      }
-      
-      console.log('✅ [WhatsAppSendService] Token desencriptado exitosamente');
-      
-      // 5. Actualizar last_used si el campo existe
-      if (data.hasOwnProperty('last_used')) {
-        await supabaseAdmin
-          .from('secure_tokens')
-          .update({ last_used: new Date().toISOString() })
-          .eq('id', data.id);
-      }
-      
-      // 6. Intentar parsear como JSON
-      try {
-        return JSON.parse(decryptedValue);
-      } catch (jsonError) {
-        // Si no es JSON, retornar como string
-        console.log('⚠️ [WhatsAppSendService] Token no es JSON, retornando como string:', decryptedValue);
-        return decryptedValue;
-      }
-      
-    } catch (error) {
-      console.error('❌ [WhatsAppSendService] Error obteniendo/desencriptando token:', error);
-      return null;
-    }
-  }
-
-  /**
-   * Desencripta un token usando la utilidad compartida de desencriptación
-   */
-  private static decryptToken(encryptedValue: string): string | null {
-    return decryptToken(encryptedValue);
-  }
-
-  /**
-   * Obtiene información del sitio desde la base de datos
-   */
-  private static async getSiteInfo(siteId: string): Promise<SiteInfo> {
-    try {
-      const { data: site, error } = await supabaseAdmin
-        .from('sites')
-        .select('name, url')
-        .eq('id', siteId)
-        .single();
-
-      if (error || !site) {
-        console.warn(`No se pudo obtener información del sitio ${siteId}, usando valores por defecto`);
-        return { name: 'Nuestro sitio' };
-      }
-
-      return {
-        name: site.name || 'Nuestro sitio',
-        url: site.url
-      };
-    } catch (error) {
-      console.warn(`Error obteniendo información del sitio ${siteId}:`, error);
-      return { name: 'Nuestro sitio' };
-    }
-  }
-
-  /**
-   * Formatea el mensaje (actualmente sin modificaciones)
-   */
-  private static formatMessage(message: string, siteInfo: SiteInfo, from?: string): string {
-    return formatMarkdownForWhatsApp(message);
-  }
+  static getWhatsAppConfig = getLegacyWhatsAppConfig;
 
   /**
    * Guarda el log del mensaje enviado en la base de datos

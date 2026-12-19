@@ -36,7 +36,7 @@ describe("placeTrackedVoiceCall idempotency", () => {
     jest.clearAllMocks();
     mockRpc.mockImplementation(() => ({ abortSignal: async () => {
       const result = await mockFrom('settings').select('channels').eq('site_id', 'site-1').maybeSingle();
-      return { ...result, data: { ...result.data, effective_plan: 'engine', social_media: [], channels: {
+      return { ...result, data: { ...result.data, legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: {
         connections: (result.data?.channels?.connections || []).map((c: any, i: number) => ({ id: `voice-${i}`, ...c, license_suspended: false })),
       } } };
     } }));

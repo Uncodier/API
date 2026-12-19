@@ -43,7 +43,7 @@ describe('licensed Voice status contract at real placement boundaries', () => {
     delivery = null;
     filters = [];
     mockRpc.mockImplementation(() => ({ abortSignal: async () => ({ error: null, data: {
-      effective_plan: 'foundry', social_media: [], channels: { connections },
+      legacy_channels_allowed: true, effective_plan: 'foundry', social_media: [], channels: { connections },
     } }) }));
     mockPlace.mockResolvedValue({ id: 'call-1', status: 'queued', to: input.to });
     mockGetSenderAgent.mockResolvedValue({ id: 'agent-1', includeContactMetadata: true });

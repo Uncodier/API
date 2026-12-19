@@ -33,7 +33,7 @@ describe('manual-disabled workflow connection boundaries', () => {
       messages: null, conversations: null,
     };
     mockRpc.mockImplementation(() => ({ abortSignal: async () => ({ data: {
-      effective_plan: 'engine', social_media: [], channels: { connections },
+      legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: { connections },
     }, error: null }) }));
     mockFrom.mockImplementation((table: string) => {
       const result = () => ({ data: rows[table], error: null });
@@ -57,6 +57,16 @@ describe('manual-disabled workflow connection boundaries', () => {
       expect(await bound()).toBeNull();
     },
   );
+  it('leaves Web unmetered and rejects one unpinned paid sender while expired monthly looks like Commission', async () => {
+    mockRpc.mockImplementation(() => ({ abortSignal: async () => ({ data: {
+      effective_plan: 'commission', legacy_channels_allowed: false, social_media: [], channels: { connections },
+    } }) }));
+    expect(await resolveMessageConnection(SITE, 'web')).toBeUndefined();
+    expect(mockRpc).not.toHaveBeenCalled();
+    expect(await resolveMessageConnection(SITE, 'telegram')).toBeUndefined();
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps wildcard workflows for an enabled external connection', async () => {
     expect(await prepare()).toEqual([{ runPlanId: PLAN, status: 'completed' }]);
     expect(mockMaterialize).toHaveBeenCalledWith(expect.objectContaining({

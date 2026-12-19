@@ -47,6 +47,22 @@ const listParameters = { type: 'object', required: ['action'], properties: {
 } };
 const listPolicy = { listPageSize: { action: 'list', field: 'limit' }, publicEnums: { 'arguments.action': ['list', 'update'] } } as const;
 
+test('an eligible correction never supplies a missing action requirement or bypasses it', async () => {
+  const tool = { ...definition({ ...listParameters, properties: { ...listParameters.properties, parent_id: { type: 'string' } } }),
+    requiredByAction: { list: ['parent_id'] }, argumentPolicy: listPolicy };
+  const router = toolsRouterTool([tool]);
+  const args = Object.freeze({ action: 'list', limit: 19 });
+  const result = await router.execute({ action: 'call', name: tool.name, args });
+  rejected(result, { path: 'arguments.parent_id', rule: 'required' });
+  expect(result).not.toHaveProperty('corrections');
+  expect(tool.execute).not.toHaveBeenCalled();
+  const parent_id = randomUUID();
+  expect(await router.execute({ action: 'call', name: tool.name, args: { ...args, parent_id } }))
+    .toMatchObject({ status: 'succeeded_with_corrections' });
+  expect(tool.execute).toHaveBeenCalledWith({ action: 'list', limit: 5, parent_id });
+  expect(tool.execute).toHaveBeenCalledTimes(1);
+});
+
 test('only a corrected successful call adds a receipt; the handler and hoisted results keep their original shape', async () => {
   const receipt = Object.freeze({ success: true, results: ['page'] });
   const execute = jest.fn(async (_args: unknown) => receipt);

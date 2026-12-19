@@ -1,3 +1,6 @@
+import { templateAccess } from '../template-access';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
+import { canAccessSite } from '@/lib/security/site-access';
 import { NextRequest, NextResponse } from 'next/server';
 import { assertAutomationSendAllowed, AutomationSendSuppressed, automationSkippedResult } from '@/lib/services/channels/automation-send-guard';
 import { WhatsAppTemplateService } from '@/lib/services/whatsapp/WhatsAppTemplateService';
@@ -186,8 +189,13 @@ export async function POST(request: NextRequest) {
       } as SendTemplateResponse, { status: 400 });
     }
 
-    const guard = () => assertAutomationSendAllowed({ site_id, message_id,
-      conversation_id: body.conversation_id, message: original_message });
+    const denied = await templateAccess(request, site_id);
+    if (denied) return denied;
+
+    const guard = async () => {
+      await requireDefaultChannels(site_id);
+      await assertAutomationSendAllowed({ site_id, message_id, conversation_id: body.conversation_id, message: original_message });
+    };
     await guard();
     console.log(`📝 [SendTemplate] Enviando plantilla: ${template_id} a ${phone_number.substring(0, 6)}***`);
 
@@ -437,6 +445,8 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
+    const siteId = searchParams.get('site_id');
+    if (!siteId || !isValidUUID(siteId) || !await canAccessSite(request, siteId)) return NextResponse.json({ error: 'Valid authorized site required' }, { status: 403 });
     const messageId = searchParams.get('message_id');
     const templateId = searchParams.get('template_id');
 
@@ -451,7 +461,7 @@ export async function GET(request: NextRequest) {
 
     let query = supabaseAdmin
       .from('whatsapp_template_tracking')
-      .select('*');
+      .select('*').eq('site_id', siteId);
 
     if (messageId) {
       query = query.eq('message_id', messageId);

@@ -38,7 +38,7 @@ async function findSiteIdsByInboxPath(
     .limit(2)
 
   if (error) {
-    console.error("[AgentMail] Failed to resolve webhook inbox owner:", error)
+    console.error("[AgentMail] Failed to resolve webhook inbox owner")
     throw new Error('Could not resolve AgentMail inbox owner')
   }
 
@@ -63,7 +63,11 @@ export async function resolveAgentMailWebhookVerificationContext(
   const inboxId = inboxIdFromUntrustedBody(rawBody)
   if (!inboxId) return { secret: fallbackSecret, siteId: null }
 
-  const siteId = await findAgentMailSiteIdByInbox(inboxId)
+  // The platform inbox never selects a signing secret from arbitrary tenant
+  // settings, even if a site lists the reserved address. GEAR_SITE_ID, when
+  // configured, is the operator's owner of this mailbox, not the email sender.
+  const platform = inboxId.toLowerCase() === 'gear@makinari.email'
+  const siteId = platform ? process.env.GEAR_SITE_ID || null : await findAgentMailSiteIdByInbox(inboxId)
   if (!siteId) return { secret: fallbackSecret, siteId: null }
 
   const { data, error } = await supabaseAdmin
@@ -76,7 +80,7 @@ export async function resolveAgentMailWebhookVerificationContext(
     .maybeSingle()
 
   if (error) {
-    console.error("[AgentMail] Failed to load the site webhook secret:", error)
+    console.error("[AgentMail] Failed to load the site webhook secret")
     return { secret: null, siteId }
   }
   if (!data?.encrypted_value) {

@@ -1,3 +1,4 @@
+import { allowsDefaultChannels } from '@/lib/billing/default-channels';
 import { createHash } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { materializeRunFromGraph } from './materialize';
@@ -116,7 +117,7 @@ export async function resolveMessageConnection(siteId: string, channel: string, 
   // through Temporal prepare. A same-type ambiguity is never resolved by an
   // unverified request body, conversation ID, or arbitrary first connection.
   const inventory = connections.filter(connection => normalizeMessageChannel(connection.type) === normalizedChannel);
-  return inventory.length === 1 && matches.length === 1 ? matches[0].id as string : undefined;
+  return allowsDefaultChannels(data) && inventory.length === 1 && matches.length === 1 ? matches[0].id as string : undefined;
 }
 
 export function channelMessageIdempotencyKey(siteId: string, messageId: string, workflowInstanceId: string): string {

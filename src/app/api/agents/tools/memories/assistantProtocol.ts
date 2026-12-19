@@ -43,6 +43,7 @@ export interface MemoriesToolParams {
 export function memoriesTool(site_id: string, user_id: string, instance_id?: string) {
   return {
     name: 'memories',
+    requiredByAction: { save: ['content'], update: ['memory_id'], delete: ['memory_id'] },
     description:
       'Manage saved agent memories, not native Records. For workspace Records use record.list (filters) or record.search (semantic query plus filters). Memory actions: save, list, update, delete.',
     parameters: {

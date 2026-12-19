@@ -1,6 +1,6 @@
 'use step';
 
-import { WhatsAppSendService } from '@/lib/services/whatsapp/WhatsAppSendService';
+import { authenticatedGearReply, WhatsAppSendService } from '@/lib/services/whatsapp/WhatsAppSendService';
 import { formatMarkdownForWhatsApp } from '@/lib/utils/whatsapp-formatter';
 import { tryPrepareLongReplyAudio } from '@/lib/services/channels/long-reply-audio';
 import { canDeliverGearResponse } from '../delivery-guard';
@@ -292,7 +292,7 @@ export async function sendWhatsAppResponse(
           site_id: siteId,
           responseWindowEnabled: true,
           media_urls: i === 0 ? finalMediaUrls : undefined // Add media only to the first chunk
-        });
+        }, authenticatedGearReply);
         if (!delivery.success) return false;
 
         console.log(`[GearAgent] Chunk ${i + 1} sent successfully via platform WhatsAppSendService`);

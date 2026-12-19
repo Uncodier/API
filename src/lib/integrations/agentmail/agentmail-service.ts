@@ -378,6 +378,7 @@ export async function deleteInbox(inbox_id: string): Promise<void> {
 }
 
 export interface CreateDomainParams {
+  client_id?: string;
   domain: string;
   feedback_enabled: boolean;
 }
@@ -428,6 +429,7 @@ export async function createDomain(
   const payload = {
     domain: params.domain,
     feedback_enabled: params.feedback_enabled,
+    ...(params.client_id && { client_id: params.client_id }),
   };
 
   const url = `${AGENTMAIL_BASE_URL}/v0/domains`;

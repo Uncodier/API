@@ -23,14 +23,32 @@ export async function prepareOrphan(claim: OrphanClaim, token: string) {
     .eq('id', claim.plan_id).eq('instance_id', claim.instance_id).eq('site_id', claim.site_id).eq('user_id', claim.user_id)
     .eq('status', 'in_progress').single();
   if (error || !plan?.updated_at || !Array.isArray(plan.steps) || !plan.steps.length ||
-      plan.steps.some((s: any) => !s || typeof s.id !== 'string' || !s.id || !Number.isInteger(s.order) || s.status !== 'pending') ||
+      plan.steps.some((s: any) => !s || typeof s.id !== 'string' || !s.id || !Number.isInteger(s.order)) ||
       new Set(plan.steps.map((s: any) => s.id)).size !== plan.steps.length) throw new Error('Invalid orphan plan definition');
+  const ordered = plan.steps.slice().sort((a: any,b: any) => a.order - b.order);
+  const start = claim.resume_step ? ordered.findIndex((s: any) => s.id === claim.resume_step) : 0;
+  if (start < 0 || ordered.some((s: any, i: number) => {
+    if (i < start) return s.status !== 'completed' || s.result?.assistant_execution !== null || !s.completed_at;
+    if (i !== start || !claim.resume_step) return s.status !== 'pending';
+    const cp = s.result?.assistant_execution;
+    return s.status !== 'in_progress' || cp?.state !== 'exhausted' || cp.orphan_plan_claim_id !== claim.claim_id;
+  })) throw new Error('Invalid orphan recovery sequence');
   const instruction = [plan.title, plan.instructions, plan.description, plan.expected_output].filter(Boolean).join('\n');
   const routing = await getPlanRouting(claim.plan_id, claim.site_id);
   const context = await prepareAssistantContext(claim.instance_id, instruction, claim.site_id, claim.user_id, [], false,
     undefined, undefined, undefined, undefined, 1, undefined, undefined, undefined, undefined, undefined, 'harness', routing, claim.plan_id);
-  return { context, stepIds: plan.steps.slice().sort((a: any, b: any) => a.order - b.order).map((s: any) => s.id as string) as string[] };
+  return { context, stepIds: ordered.slice(start).map((s: any) => s.id as string) as string[] };
 }
+
+export async function deferOrphanRead(claim: OrphanClaim, stepId: string, delay: number) {
+  'use step';
+  const {data,error} = await supabaseAdmin.rpc('defer_orphan_read', {
+    p_plan_id:claim.plan_id, p_claim_id:claim.claim_id, p_step:stepId, p_delay_ms:Math.ceil(delay),
+  });
+  if (error || typeof data !== 'boolean') throw new Error('Recovery handoff unconfirmed');
+  return data;
+}
+deferOrphanRead.maxRetries = 0;
 
 prepareOrphan.maxRetries = 0;
 

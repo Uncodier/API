@@ -13,6 +13,7 @@ import { resolveOutreachRecipient } from './recipients';
 import { getVoiceCallEligibility } from '@/lib/services/zavu/voice-call-consent';
 import { placeTrackedVoiceCall } from '@/lib/services/zavu/voice-call-service';
 import { assertSafeRemoteUrl } from '@/lib/security/safe-remote-url';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
 import { requireLicensedChannel } from '@/lib/billing/licensed-resources';
 import { validateOutboundMedia } from '@/lib/services/channels/outbound-media';
 import { resolveEmailMediaAttachment } from '@/lib/services/channels/email-media';
@@ -22,6 +23,7 @@ export type PreparedDelivery = { reason: string } | { send: (reference?: string)
 
 /** Preparation is read-only. The returned closure is the sole dispatch point. */
 export async function prepareOutreachDelivery(ctx: DeliveryContext): Promise<PreparedDelivery> {
+  if (ctx.account.provider !== 'zavu') await requireDefaultChannels(ctx.siteId);
   const prepared = await prepareDelivery(ctx);
   if ('reason' in prepared) return prepared;
   return { send: async reference => {
@@ -34,6 +36,8 @@ export async function prepareOutreachDelivery(ctx: DeliveryContext): Promise<Pre
         const { license_suspended: _saved, ...savedConfig } = ctx.account.config;
         if (JSON.stringify(liveConfig) !== JSON.stringify(savedConfig)) throw new Error('Selected outreach connection changed');
       }
+    } else {
+      await requireDefaultChannels(ctx.siteId);
     }
     await assertAutomationSendAllowed({ site_id: ctx.siteId, conversation_id: ctx.conversation.id,
       [ownedOutreachReference]: reference, message_id: ctx.message.id, message: ctx.message.content });

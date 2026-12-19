@@ -3,7 +3,7 @@ jest.mock('@/lib/services/channels/automation-send-guard', () => ({
 }));
 const mockFrom = jest.fn();
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { rpc: jest.fn(() => ({ abortSignal: async () => ({
-  data: { effective_plan: 'engine', social_media: [], channels: { connections: [
+  data: { legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: { connections: [
     { id: 'voice', type: 'voice', status: 'connected', zavu_sender_id: 'sender', license_suspended: false },
   ] } }, error: null,
 }) })) } }));

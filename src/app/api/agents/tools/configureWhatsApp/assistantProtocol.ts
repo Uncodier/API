@@ -20,9 +20,10 @@ const ACTION_DESCRIPTION = `One of: get_config (check if WhatsApp is configured 
  * Creates the configure_whatsapp tool for OpenAI/assistant compatibility.
  * Use this to check WhatsApp config status or to set Twilio/WhatsApp Business credentials.
  */
-export function configureWhatsAppTool(site_id: string) {
+export function configureWhatsAppTool(site_id: string, userId: string) {
   return {
     name: 'configure_whatsapp',
+    requiredByAction: { set_credentials: ['account_sid', 'access_token'] },
     description:
       'Configure WhatsApp for the site: get_config (check if WhatsApp is set up and which number is used) or set_credentials (save Twilio/WhatsApp Business account_sid, access_token, and optional from_number). Required: action. For set_credentials also provide account_sid, access_token, and optionally from_number (e.g. +1234567890).',
     parameters: {
@@ -58,7 +59,7 @@ export function configureWhatsAppTool(site_id: string) {
         account_sid: args.account_sid,
         access_token: args.access_token,
         from_number: args.from_number,
-      });
+      }, userId);
       if (!result.success && result.error) {
         throw new Error(result.error);
       }

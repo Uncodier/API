@@ -33,6 +33,7 @@ export interface CampaignsToolParams {
 export function campaignsTool(site_id: string, user_id?: string) {
   return {
     name: 'campaigns',
+    requiredByAction: { create: ['title'], update: ['campaign_id'] },
     description:
       'Manage marketing campaigns. Use action="create" to create a new campaign (requires title). Use action="update" to update an existing campaign (requires campaign_id). Use action="list" to get campaigns with filters.',
     parameters: {

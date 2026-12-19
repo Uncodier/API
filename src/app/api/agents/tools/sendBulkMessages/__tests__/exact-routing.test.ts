@@ -45,7 +45,7 @@ beforeEach(() => {
     expect(args).toEqual({ p_site_id: siteId });
     return { abortSignal: async (signal) => {
       expect(signal).toBeInstanceOf(AbortSignal);
-      return { data: { channels, social_media: [], effective_plan: 'engine' }, error: null };
+      return { data: { channels, social_media: [], legacy_channels_allowed: true, effective_plan: 'engine' }, error: null };
     } };
   });
   audience.mockResolvedValue({ id: audienceId, site_id: siteId, status: 'ready', total_count: 1, page_size: 100 });

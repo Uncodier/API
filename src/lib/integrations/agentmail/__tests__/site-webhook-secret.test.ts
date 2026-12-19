@@ -129,4 +129,27 @@ describe("resolveAgentMailWebhookVerificationContext", () => {
       .resolves.toEqual({ secret: globalSecret, siteId: null })
     expect(mockFrom).not.toHaveBeenCalledWith('site_secrets')
   })
+
+  it('never selects a project-controlled signing secret for the shared Gear inbox', async () => {
+    const previous = process.env.GEAR_SITE_ID
+    const global = randomBytes(32).toString('hex')
+    const gear = JSON.stringify({ message: { inbox_id: 'Gear@makinari.email' } })
+    try {
+      delete process.env.GEAR_SITE_ID
+      await expect(resolveAgentMailWebhookVerificationContext(gear, global)).resolves.toEqual({ secret: global, siteId: null })
+      expect(mockFrom).not.toHaveBeenCalled()
+      process.env.GEAR_SITE_ID = 'operator-project'
+      // Only the operator's configured site gets a secret lookup. No tenant
+      // settings (including duplicate/ambiguous claims) participate.
+      mockFrom.mockReturnValueOnce(queryReturning({ data: { encrypted_value: randomBytes(32).toString('hex') }, error: null }))
+      const operatorSecret = randomBytes(32).toString('base64')
+      mockDecryptToken.mockReturnValue(operatorSecret)
+      await expect(resolveAgentMailWebhookVerificationContext(gear, global)).resolves.toEqual({ secret: operatorSecret, siteId: 'operator-project' })
+      expect(mockFrom).toHaveBeenCalledTimes(1)
+      expect(mockFrom).toHaveBeenCalledWith('site_secrets')
+    } finally {
+      if (previous === undefined) delete process.env.GEAR_SITE_ID
+      else process.env.GEAR_SITE_ID = previous
+    }
+  })
 })

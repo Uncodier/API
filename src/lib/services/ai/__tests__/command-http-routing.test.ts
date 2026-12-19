@@ -91,9 +91,8 @@ it.each(routes)('pins the %s HTTP entrypoint and keeps split route/helper files 
   }
 });
 
-it('covers service callers through scoped parent and authenticates conversation-derived WhatsApp site', () => {
-  const whatsapp = readFileSync(join(process.cwd(), 'src/app/api/integrations/whatsapp/agent/route.ts'), 'utf8');
-  expect(whatsapp).toContain('authorizeInferenceRequest(request, metadata.siteId)');
-  expect(whatsapp).toContain('withHttpExecutionRouting(request, routing!');
-  expect(whatsapp).toContain(".eq('conversation_id', conversation_id)");
+it('the retired unbound WhatsApp adapter cannot submit inference', async () => {
+  const { POST } = await import('@/app/api/integrations/whatsapp/agent/route');
+  expect(POST().status).toBe(410);
+  expect(getCustomerSelection).not.toHaveBeenCalled();
 });

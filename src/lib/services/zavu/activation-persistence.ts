@@ -65,18 +65,18 @@ export async function requireActivationLicense(siteId: string, channelId: string
 async function requireFreeActivationSlot(siteId: string, projection: LicensedResources) {
   // Mirror the existing set_site_agent_channel_enabled admission formula. This is
   // a preflight, not a reservation; the database remains the final admission gate.
-  const limits = { commission: [1, 0], engine: [3, 1], foundry: [6, 3], enterprise: [10, 10] } as const;
+  const limits = { commission: [1, 0], credits: [3, 0], engine: [3, 1], foundry: [6, 3], enterprise: [10, 10] } as const;
   const [socialLimit, agentLimit] = limits[projection.effective_plan];
   const socialUsed = projection.social_media.filter((row) => [true, 1].includes(row.isActive) && row.license_suspended === false).length;
   const agentUsed = projection.channels.connections.filter((row) =>
     isChannelActiveStatus(row.type, row.status) && row.enabled !== false && row.license_suspended === false
   ).length;
   const { data: billing, error } = await supabaseAdmin.from("billing")
-    .select("addons_count,stripe_subscription_id,paid_subscription_invoice_id,paid_subscription_period_start,paid_subscription_period_end,subscription_status")
+    .select("plan,addons_count,stripe_subscription_id,paid_subscription_invoice_id,paid_subscription_period_start,paid_subscription_period_end,subscription_status")
     .eq("site_id", siteId).maybeSingle();
   if (error) throw new Error("Could not verify channel capacity");
   const now = Date.now();
-  const paid = billing && (!billing.stripe_subscription_id || (
+  const paid = billing && (billing.plan !== "credits" || projection.effective_plan === "credits") && (!billing.stripe_subscription_id || (
     billing.paid_subscription_invoice_id && Date.parse(billing.paid_subscription_period_start) <= now
     && Date.parse(billing.paid_subscription_period_end) > now
     && !["canceled", "cancelled", "incomplete_expired"].includes(String(billing.subscription_status || "").toLowerCase())

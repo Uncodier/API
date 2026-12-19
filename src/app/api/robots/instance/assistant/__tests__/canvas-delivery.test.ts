@@ -34,9 +34,17 @@ it.each([true,false])('reports only the receipt, without invented prose (changed
 it('delivers a public Canvas diagnostic as an error, not as model text or a shared detail',async()=>{
   const conflict=new ScreenError('version_conflict',11);jest.mocked(fulfillCanvasRequest).mockRejectedValueOnce(conflict);
   expect(await finishCanvasAsk(request,scope)).toEqual({canvas_private:true,canvas_outcome:'failed',error:conflict.publicError()});
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,message:'Robots could not complete the Canvas request.'}));
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,message:'Canvas: The head changed. Compare revisions before making a new edit.'}));
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'failed',0);
   expect(fulfillCanvasRequest).toHaveBeenCalledTimes(1);
+});
+it('returns a safe actionable denial and a history of completed phases without private data',async()=>{
+  const reason=new ScreenError('forbidden');reason.message=randomUUID();
+  jest.mocked(fulfillCanvasRequest).mockImplementationOnce(async(_,input)=>{input.step?.('clip');throw reason;});
+  const result=await finishCanvasAsk(request,scope);
+  expect(result).toMatchObject({canvas_outcome:'failed',error:{code:'forbidden',message:expect.stringMatching(/workspace assistant access/i)}});
+  expect(insert.mock.calls[0][0].message).toMatch(/Checked clip audio.*permissions/);
+  expect(JSON.stringify([result,insert.mock.calls])).not.toContain(reason.message);
 });
 it('a lost response is never retried or logged as saved; cancellation withholds even already-computed private text',async()=>{
   jest.mocked(fulfillCanvasRequest).mockRejectedValueOnce(new ScreenError('unknown_outcome'));

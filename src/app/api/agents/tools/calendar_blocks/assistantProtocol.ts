@@ -13,6 +13,9 @@ export interface CalendarBlocksToolParams {
 export function calendarBlocksTool(current_site_id?: string) {
   return {
     name: 'block_calendar_time',
+    requiredByAction: { create: { allOf: [
+      { if: { properties: { entity_type: { enum: ['catalog_item', 'user'] } } }, then: { required: ['entity_id'] } },
+    ] } },
     description:
       'Block time in the calendar to prevent reservations. Use this to schedule vacations, maintenance, holidays, or any administrative blocks. entity_type can be "catalog_item" (to block a specific service), "user" (to block a staff member), or "global" (to block the entire site).',
     parameters: {

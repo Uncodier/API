@@ -1,17 +1,17 @@
+import { z } from 'zod';
+import { authorizeChannelSetup, setupSiteId } from '@/lib/billing/channel-setup-access';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 
 export type ConfigureWhatsAppAction = 'get_config' | 'set_credentials';
 
-export interface ConfigureWhatsAppBody {
-  site_id: string;
-  action: ConfigureWhatsAppAction;
-  /** For set_credentials: Twilio Account SID (used as phone number ID for WhatsApp API) */
-  account_sid?: string;
-  /** For set_credentials: Twilio Auth Token / WhatsApp API token (stored encrypted in secure_tokens) */
-  access_token?: string;
-  /** For set_credentials: WhatsApp Business phone number (e.g. +1234567890) */
-  from_number?: string;
-}
+export const configureWhatsAppSchema = z.object({
+  site_id: setupSiteId,
+  action: z.enum(['get_config', 'set_credentials']),
+  account_sid: z.string().trim().min(1).max(128).optional(),
+  access_token: z.string().trim().min(1).max(2048).optional(),
+  from_number: z.string().trim().regex(/^\+[1-9]\d{6,14}$/).optional(),
+}).strict();
+export type ConfigureWhatsAppBody = z.infer<typeof configureWhatsAppSchema>;
 
 export interface ConfigureWhatsAppResult {
   success: boolean;
@@ -27,9 +27,11 @@ const TOKEN_TYPE_WHATSAPP = 'twilio_whatsapp';
  * Callable directly (assistant) or via HTTP.
  */
 export async function configureWhatsAppCore(
-  params: ConfigureWhatsAppBody
+  input: ConfigureWhatsAppBody, userId: string
 ): Promise<ConfigureWhatsAppResult> {
+  const params = configureWhatsAppSchema.parse(input);
   const { action, site_id } = params;
+  await authorizeChannelSetup(site_id, userId);
 
   try {
     switch (action) {

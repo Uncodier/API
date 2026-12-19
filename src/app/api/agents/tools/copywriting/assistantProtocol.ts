@@ -33,6 +33,9 @@ export interface CopywritingToolParams {
 export function copywritingTool(site_id: string, user_id?: string) {
   return {
     name: 'copywriting',
+    requiredByAction: {
+      create: ['title', 'copy_type', 'content'], get: ['copywriting_id'], update: ['copywriting_id'], delete: ['copywriting_id'],
+    },
     description:
       'Manage copywriting templates and approved copies. Use action="create" to create new copy (requires title, copy_type, content). Use action="update" to update existing copy (requires copywriting_id). Use action="list" to get copies with filters. Use action="get" to get a single copy by id. Use action="delete" to remove a copy.',
     parameters: {

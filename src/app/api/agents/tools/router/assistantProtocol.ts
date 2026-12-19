@@ -15,7 +15,7 @@
 
 import {
   acceptedArgumentConstraints, argumentCorrectionOutcome, argumentFailure, confirmsArgumentCorrection, findToolArgumentIssue, prepareToolArguments,
-  type NativeArgumentPolicy, type ToolArgumentIssue,
+  withActionRequirements, type ActionRequirements, type NativeArgumentPolicy, type ToolArgumentIssue,
 } from '@/lib/tools/argument-contract';
 import { screenToolNames, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
 export { screenToolNames, DEFAULT_ALWAYS_ON_TOOL_NAMES, isAlwaysOnToolName } from './tool-routing-policy';
@@ -35,6 +35,7 @@ export type RoutedTool = {
   effect?: 'read' | 'write';
   parameters: Record<string, any>;
   argumentPolicy?: NativeArgumentPolicy;
+  requiredByAction?: ActionRequirements;
   [NATIVE_ARGUMENT_SCHEMA]?: unknown;
   execute: (args: any, ...context: any[]) => Promise<any> | any;
 };
@@ -56,7 +57,7 @@ const isObject = (input: unknown): input is Record<string, unknown> =>
 
 // Don't turn an absent tool definition into a published zero-argument schema.
 function publishedParameters(tool: RoutedTool) {
-  return isObject(tool.parameters) ? publicInputSchema(tool.parameters) : undefined;
+  return isObject(tool.parameters) ? withActionRequirements(publicInputSchema(tool.parameters), tool.requiredByAction) : undefined;
 }
 
 const summaryHint = 'For a native tool name without its full parameters, use action="describe" by name. No search is needed.';
@@ -92,7 +93,15 @@ function nativeArgumentIssue(tool: RoutedTool, args: unknown, strictPaths?: read
     const { thought_process: _metadata, ...input } = args;
     args = input;
   }
-  return findToolArgumentIssue(schema, args, { allowNativeWireCompatibility: true, strictPaths });
+  const options = { allowNativeWireCompatibility: true, strictPaths };
+  const issue = findToolArgumentIssue(schema, args, options);
+  if (issue || !tool.requiredByAction || schema !== tool.parameters) return issue;
+  if (!isObject(args)) return null;
+  const action = args.action ?? tool.parameters.properties?.action?.default;
+  if (typeof action !== 'string' || !Object.hasOwn(tool.requiredByAction, action) ||
+      !tool.parameters.properties?.action?.enum?.includes(action)) return null;
+  const rule = tool.requiredByAction[action];
+  return findToolArgumentIssue(Array.isArray(rule) ? { required: rule } : rule, args, options);
 }
 
 /** Only trusted native policy can publish choices; the remaining schema is available via authorized discovery. */
@@ -102,10 +111,13 @@ function routedArgumentFailure(tool: RoutedTool, issue: ToolArgumentIssue) {
   const schema = tool[NATIVE_ARGUMENT_SCHEMA] ?? tool.parameters;
   const accepted = issue.rule !== 'json_object' && schema === tool.parameters
     ? acceptedArgumentConstraints(schema, issue, tool.argumentPolicy?.publicEnums) : {};
+  const hint = tool.name === 'record' && issue.path.endsWith('.category_id')
+    ? 'Use record_category.list to find an unambiguous active category UUID in this site. Never guess an ID.'
+    : `For the full parameters, use tools(action="describe", name="${tool.name}").`;
   return {
     name: tool.name, ...failure,
     ...(Object.keys(accepted).length > 0 && { accepted }),
-    recovery: { ...failure.recovery, message: `${failure.recovery.message} For the full parameters, use tools(action="describe", name="${tool.name}").` },
+    recovery: { ...failure.recovery, message: `${failure.recovery.message} ${hint}` },
   };
 }
 

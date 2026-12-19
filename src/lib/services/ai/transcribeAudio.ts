@@ -10,6 +10,8 @@ const LOG_PREFIX = '[TranscribeAudio]';
 export type TranscriptionAttempt = { provider: 'azure-direct'; model: string };
 
 export interface TranscribeAudioInput {
+  timedSegments?: boolean;
+  signal?: AbortSignal;
   executionRouting?: ExecutionRoutingReference;
   operationId?: string;
   buffer: Buffer;
@@ -17,6 +19,7 @@ export interface TranscribeAudioInput {
 }
 
 export interface TranscribeAudioResult {
+  segments?: unknown;
   success: boolean;
   text?: string;
   provider?: string;
@@ -61,8 +64,8 @@ async function runAttempt(
   attempt: TranscriptionAttempt,
   buffer: Buffer,
   mimeType: string,
-  env: NodeJS.Dict<string>
-): Promise<{ text: string; usage?: Record<string, unknown>; generationId?: string }> {
+  env: NodeJS.Dict<string>, timed = false, signal?: AbortSignal
+): Promise<{ text: string; segments?: unknown; usage?: Record<string, unknown>; generationId?: string }> {
   const config = getAzureTranscriptionConfig(env);
   const path = config.apiVersion === 'v1' || config.apiVersion === 'preview'
     ? '/openai/v1/audio/transcriptions'
@@ -72,19 +75,20 @@ async function runAttempt(
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), `audio.${audioFileExtension(mimeType)}`);
   form.append('model', attempt.model);
-  form.append('response_format', 'json');
+  form.append('response_format', timed ? 'verbose_json' : 'json');
+  if (timed) form.append('timestamp_granularities[]', 'segment');
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'api-key': config.apiKey },
     body: form,
     redirect: 'error',
-    signal: AbortSignal.timeout(120_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new Error('Azure transcription request failed');
-  const data = await response.json() as { text?: string; usage?: Record<string, unknown> };
+  const data = await response.json() as { text?: string; segments?: unknown; usage?: Record<string, unknown> };
   const text = typeof data?.text === 'string' ? data.text.trim() : '';
   if (!text) throw new Error('Azure returned empty transcription');
-  return { text, usage: data.usage, generationId: response.headers.get('apim-request-id') || undefined };
+  return { text, ...(timed && {segments:data.segments}), usage: data.usage, generationId: response.headers.get('apim-request-id') || undefined };
 }
 
 export async function transcribeAudioBuffer(
@@ -94,7 +98,10 @@ export async function transcribeAudioBuffer(
   if (input.executionRouting) return withExecutionRouting(input.executionRouting, input.executionRouting.siteId,
     () => transcribeAudioBuffer({ ...input, executionRouting: undefined }, env));
   const mimeType = normalizeAudioMimeType(input.contentType);
-  if (getExecutionRouting()?.payer === 'customer') return transcribeCustomerAudio(input.buffer, mimeType, input.operationId);
+  if (getExecutionRouting()?.payer === 'customer') {
+    if (input.timedSegments) return {success:false,error:'Timed transcription is unsupported on this route.'};
+    return transcribeCustomerAudio(input.buffer, mimeType, input.operationId);
+  }
   const plan = buildTranscriptionPlan(env);
 
   if (plan.length === 0) {
@@ -127,7 +134,7 @@ export async function transcribeAudioBuffer(
   for (const attempt of plan) {
     try {
       console.log(`${LOG_PREFIX} Attempting transcription via ${attempt.provider} (${attempt.model})...`);
-      const result = await runAttempt(attempt, input.buffer, mimeType, env);
+      const result = await runAttempt(attempt, input.buffer, mimeType, env, input.timedSegments, input.signal);
       console.log(`${LOG_PREFIX} ${attempt.provider} transcription successful.`);
       await observe(attempt.model, 'up');
       return {

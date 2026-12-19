@@ -48,7 +48,11 @@ async function prepareOutreachDelivery(ctx: DeliveryContext) {
   }
   return prepareActualDelivery(ctx);
 }
-beforeEach(() => { jest.clearAllMocks(); suspended = false; });
+beforeEach(() => {
+  jest.clearAllMocks(); suspended = false;
+  (supabaseAdmin.rpc as jest.Mock).mockReturnValue({ abortSignal: async () => ({ error: null,
+    data: { legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: { connections: [] } } }) });
+});
 
 test('prepared outreach cannot send after trial expires while raw sender remains connected', async () => {
   const prepared = await prepareOutreachDelivery(context());
@@ -236,4 +240,15 @@ test('missing approved template defers without creating or sending', async () =>
   (WhatsAppTemplateService.findExistingTemplate as jest.Mock).mockResolvedValue({});
   expect(await prepareOutreachDelivery(ctx)).toEqual({ reason: 'approved_template_required' });
   expect(sendTwilioWhatsAppMessage).not.toHaveBeenCalled();
+});
+
+it.each(['agent_email', 'email', 'agent_whatsapp', 'whatsapp'] as const)('refuses even an explicitly named unmetered %s sender', async provider => {
+  const ctx = context();
+  ctx.account = { ...ctx.account, provider };
+  (supabaseAdmin.rpc as jest.Mock).mockReturnValue({ abortSignal: async () => ({ data: {
+    legacy_channels_allowed: false, effective_plan: 'commission', social_media: [], channels: { connections: [] },
+  } }) });
+  await expect(prepareActualDelivery(ctx)).rejects.toMatchObject({ status: 403 });
+  expect(sendTwilioWhatsAppMessage).not.toHaveBeenCalled(); expect(AgentMailSendService.sendViaAgentMail).not.toHaveBeenCalled();
+  expect(EmailSendService.sendEmail).not.toHaveBeenCalled(); expect(sendChannelMessage).not.toHaveBeenCalled();
 });

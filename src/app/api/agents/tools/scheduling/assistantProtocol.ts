@@ -167,6 +167,11 @@ export function schedulingTool(site_id: string, instanceId?: string, source?: Re
     source.userId, source.actionId]), uuidv5.URL);
   return {
     name: 'scheduling',
+    requiredByAction: {
+      check_availability: ['date', 'duration', 'timezone'],
+      schedule: { required: ['title', 'start_datetime', 'duration', 'timezone'], anyOf: [{ required: ['context_id'] }, { required: ['lead_id'] }] },
+      update: { anyOf: [{ required: ['appointment_id'] }, { required: ['id'] }] },
+    },
     description:
       'First calendars action="list" for calendar_id (team) or user_id (person); never agent ID as team_id. For team/person appointments, not catalog inventory. Check availability with date, duration, timezone; copy verified slot start_utc and actual returned participant IDs to book. List caller appointments before schedule/update. On failure, recovery dates are NOT slots: confirm date then check; never book suggestions. Failed writes may have completed: list before retry. A replay is not a new booking: report its current status and time, not the requested state. Voice: get_call_context is the live clock.',
     parameters: {

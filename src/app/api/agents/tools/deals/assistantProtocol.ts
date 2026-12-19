@@ -37,6 +37,7 @@ export interface DealsToolParams {
 export function dealsTool(current_site_id?: string) {
   return {
     name: 'deals',
+    requiredByAction: { create: ['name'], update: ['deal_id'], delete: ['deal_id'] },
     description:
       'Manage sales deals and opportunities. Use action="create" to record a new deal. Use action="update" to modify a deal. Use action="list" to search deals. Use action="delete" to remove a deal record. Use only the advertised stage/status identifiers. For Qualified, use stage="qualification", never "qualified". Invalid stage/status values fail before any changes; use the returned allowed values to correct the arguments and retry. Do not report creation or update as successful after a validation failure.',
     parameters: {

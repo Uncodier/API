@@ -37,7 +37,7 @@ describe("sendBulkMessages Voice context", () => {
       expect(args).toEqual({ p_site_id: 'site-1' });
       return { abortSignal: async (signal: AbortSignal) => {
         expect(signal).toBeInstanceOf(AbortSignal);
-        return { data: { effective_plan: 'engine', social_media: [], channels: { connections: [{
+        return { data: { legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: { connections: [{
           id: 'voice-1', type: 'voice', status: 'connected', license_suspended: false, zavu_sender_id: 'voice-sender-1',
         }] } }, error: null };
       } };

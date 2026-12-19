@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { EmbeddingsService } from '@/lib/services/embeddings-service';
 import { recordTool } from '../../record/assistantProtocol';
 import { routeTools } from '../assistantProtocol';
 import { loadToolScreenAccess } from '../screen-access';
 
-jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { rpc: jest.fn() } }));
+jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { rpc: jest.fn(), from: jest.fn() } }));
 jest.mock('@/lib/services/embeddings-service', () => ({ EmbeddingsService: { generateEmbeddings: jest.fn() } }));
 jest.mock('@/lib/services/workflow-robot/dispatch', () => ({ fireWorkflowDispatch: jest.fn() }));
 jest.mock('../screen-access', () => ({ ...jest.requireActual('../screen-access'), loadToolScreenAccess: jest.fn() }));
@@ -22,6 +23,54 @@ const call = (args: unknown, outer: object = {}) => router.execute({ action: 'ca
 beforeEach(() => {
   jest.clearAllMocks();
   access.mockResolvedValue({ isAdmin: true, isSiteOwner: true, blockedScreens: [] });
+});
+
+it('publishes create requirements and rejects the missing category before dispatch, including a later bulk item', async () => {
+  const category_id = randomUUID();
+  const ad = { title: 'Ad', content: 'Pay once.' };
+  const description = await router.execute({ action: 'describe', name: 'record' });
+  expect(description.parameters.required).toEqual(['action']);
+  const validate = new AjvJsonSchemaValidator().getValidator(description.parameters);
+  expect(validate({ action: 'list' }).valid).toBe(true);
+  expect(validate({ action: 'update', record_id: randomUUID(), content: 'Edit' }).valid).toBe(true);
+  expect(validate({ action: 'bulk_create', items: [{ ...ad, category_id }] }).valid).toBe(true);
+  expect(description.parameters.allOf).toEqual(expect.arrayContaining([
+    expect.objectContaining({ if: expect.objectContaining({ properties: { action: { const: 'create' } } }),
+      then: { required: ['title', 'category_id'] } }),
+  ]));
+  for (const [args, path] of [
+    [{ action: 'create', ...ad }, 'arguments.category_id'],
+    [{ action: 'bulk_create', category_id, items: [{ ...ad, category_id }, ad] }, 'arguments.items[1].category_id'],
+  ] as const) {
+    expect(validate(args).valid).toBe(false);
+    const result = await call(JSON.stringify(args));
+    expect(result).toMatchObject({ code: 'INVALID_TOOL_ARGUMENTS', success: false, executed: false, effectStarted: false,
+      automatic_retry: false, argument_issue: { path, rule: 'required' },
+      recovery: { action: 'fix_arguments', message: expect.stringContaining('record_category.list') } });
+    expect(result).not.toHaveProperty('corrections');
+  }
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(supabaseAdmin.from).not.toHaveBeenCalled();
+  expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+
+  const row = { id: randomUUID(), site_id: scope.siteId };
+  const chain = { insert: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), single: jest.fn().mockResolvedValue({ data: row }) };
+  jest.mocked(supabaseAdmin.from).mockReturnValueOnce(chain as never);
+  jest.mocked(EmbeddingsService.generateEmbeddings).mockResolvedValueOnce({ embeddings: [], model: 'offline' });
+  expect(await call({ action: 'create', ...ad, category_id })).toMatchObject({ success: true, result: { data: row } });
+  expect(chain.insert).toHaveBeenCalledWith(expect.objectContaining({ category_id, description: ad.content, status: 'draft' }));
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it('does not recast a lost write acknowledgement as an argument correction', async () => {
+  const insert = jest.fn().mockReturnThis();
+  const chain = { insert, select: jest.fn().mockReturnThis(), single: jest.fn().mockRejectedValue(new Error('No acknowledgement')) };
+  jest.mocked(supabaseAdmin.from).mockReturnValueOnce(chain as never);
+  jest.mocked(EmbeddingsService.generateEmbeddings).mockResolvedValueOnce({ embeddings: [], model: 'offline' });
+  const result = await call({ action: 'create', title: 'Ad', category_id: randomUUID() });
+  expect(result).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN', automatic_retry: false, recovery: { action: 'reconcile' } });
+  expect(result).not.toHaveProperty('executed');
+  expect(insert).toHaveBeenCalledTimes(1);
 });
 
 it.each(['list', 'search'])('rejects misplaced outer fields on record.%s without exposing keys or values', async action => {

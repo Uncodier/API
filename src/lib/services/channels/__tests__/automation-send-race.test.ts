@@ -18,7 +18,7 @@ jest.mock('../long-reply-audio', () => ({ tryPrepareLongReplyAudio: jest.fn() })
 jest.mock('../explicit-audio-delivery', () => ({ deliverExplicitAudio: jest.fn(), markAudioPreflightFailed: jest.fn(), AudioDeliveryError: class extends Error {} }));
 jest.mock('@/lib/services/whatsapp/zavu-template-delivery', () => ({ deliverZavuTemplate: jest.fn(), TemplateDeliveryError: class extends Error {} }));
 jest.mock('@/lib/billing/licensed-resources', () => ({
-  getSiteLicensedResources: jest.fn(async () => ({ channels: { connections: [{ id: 'connection', type: 'telegram', zavu_sender_id: 'sender' }] } })),
+  getSiteLicensedResources: jest.fn(async () => ({ legacy_channels_allowed: true, channels: { connections: [{ id: 'connection', type: 'telegram', zavu_sender_id: 'sender' }] } })),
   isLicensedChannelConnection: jest.fn(() => true), requireLicensedChannel: jest.fn(),
 }));
 const input = { site_id: 'site', conversation_id: 'conversation', message_id: 'message',

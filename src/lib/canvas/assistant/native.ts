@@ -11,6 +11,7 @@ import { MediaEvidence, mediaInput } from './media-reader';
 import { NativeSources, titleInput } from './native-sources';
 import { delegatedStore, type ScreenStore } from './store';
 import type { AskCanvasContext } from './ask-hint';
+import type { LiveOptions } from './live-speech';
 
 type Scope={siteId:string;instanceId:string;actorId:string;actionId:string;ownerProof:string;context?:AskCanvasContext;message?:string;signal?:AbortSignal};
 const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean(),media:z.boolean()});
@@ -91,7 +92,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     if(hint && row)try{summary={...resolveCanvasSelection(hint,row.html,row.duration_ms),...(assets.length?{assets}:{})};}catch{fail('stale_selection');}
     await evidence.recheck(state.data.assets && state.data.media);
     const media=!!row && state.data.assets && state.data.media && await evidence.available(row,layers);
-    signal.throwIfAborted();return {row,summary,caps,media};
+    signal.throwIfAborted();return {row,summary,caps,media,canProcess:state.data.assets && state.data.media};
   }
   async function validateWrite(raw:unknown) {
     const {caps,row}=await authorize();if(readOnly)fail('forbidden');
@@ -151,7 +152,49 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         }catch(e){return privateError(e);}finally{dispatching=false;}
       }}));
   }
-  return {inspect,receipt:async()=>{
+  // A confirmed operation is narrower than an arbitrary model edit. Use the
+  // same native source reader, CAS writer, journal and receipt checks. Audio
+  // and transcript never enter the outer workflow or a second language model.
+  let speechStarted=false;
+  async function transcribe(options:LiveOptions) {
+    const approval=scope.context?.speech;
+    if(!approval || !bound || readOnly || writeTried || speechStarted || assetRefs.length)fail('forbidden');
+    speechStarted=true;
+    const target=bound;
+    const check=async()=>{
+      const {row,caps,canProcess}=await authorize();
+      if(!canProcess)fail('transcription_disabled');
+      if(!row || !caps.update || !row.permissions.update)fail('forbidden');
+      if(row.head_version!==target.version)fail('version_conflict');
+      return row;
+    };
+    const row=await check();
+    const {workspaceClip,captionSource}=await import('./timed-captions');
+    const parsed=workspaceClip(row.html,approval.layer,layers);
+    if(approval.mode!=='transcript') {
+      if(row.bytes>96000 || parsed.doc.layers.length>=512)fail('payload_too_large');
+      let offset:number|null=0;
+      do {offset=(await sources.read({canvas_id:target.id,version:target.version,offset})).next_offset;}while(offset!==null);
+    }
+    const {liveSpeech}=await import('./live-speech');
+    const {lines,check:recheck}=await liveSpeech(store,args,target,parsed,options,async()=>{await check();},signal);
+    const text=lines.map(line=>line.text).join('\n');
+    if(approval.mode==='transcript')return {text,receipt:undefined};
+    const html=captionSource(parsed.doc,lines,approval.mode,operation);
+    options.step?.('captions');
+    await recheck();
+    const receipt=await write({action:'replace',canvas_id:target.id,expected_version:target.version,html,summary:'Add timed captions'});
+    try {
+      const saved=await sources.row(target.id,receipt.version);
+      if(!receipt.changed || saved.html!==html)fail('unknown_outcome');
+      await options.assertActive();
+      const state=await authorize();
+      if(!state.canProcess)fail('unknown_outcome');
+      options.step?.('verified');
+      return {text:'',receipt};
+    }catch{fail('unknown_outcome');}
+  }
+  return {inspect,transcribe,receipt:async()=>{
     if(!committed){await authorize();return;}
     // A write has already committed. Losing visibility of its clip, journal or
     // revision now forbids delivery; it cannot prove that the edit failed.

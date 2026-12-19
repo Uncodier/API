@@ -28,6 +28,12 @@ export interface ReservationsToolParams {
 export function reservationsTool(current_site_id?: string) {
   return {
     name: 'reservations',
+    requiredByAction: {
+      create: ['catalog_item_id', 'lead_id', 'start_time', 'end_time'],
+      get_available_slots: ['catalog_item_id', 'from_date', 'to_date'],
+      get: { anyOf: [{ required: ['id'] }, { required: ['reservation_id'] }] },
+      update: { anyOf: [{ required: ['id'] }, { required: ['reservation_id'] }] },
+    },
     description:
       'Manage capacity slots for catalog items with is_reservation=true (not for team meetings). To check availability, you MUST ALWAYS use get_available_slots first. Do not assume availability based on business hours. create books the slot AND creates a pending sale_order (same commercial path as checkout for a single reservable line); the result includes order_id and sale_id. Note: compatible discounts are applied automatically; you will receive any automatically applied discounts in the tool result, which you must communicate to the customer. Do not also call checkout.create_order for that same slot — use checkout.create_payment_link with the returned order_id to charge. Mixed carts (product + slot) still use checkout.create_order. get/update require the reservation UUID in id (alias: reservation_id) — never catalog_item_id. catalog_item_id is only for create, get_available_slots, and list. lead_id is required on create and can be reassigned on update. If get_available_slots fails, retry with the catalog_item_id from the error, then update with id and new times. Slot start/end are UTC ISO instants — copy them as-is; never append Z to a wall-clock hour (12:00 CDMX is not 12:00Z). On update, keep quantity as the real seat count (usually 1); do not send 0 to bypass capacity — the current reservation is already excluded from the slot check. Occupancy crosses the parent and all variants of the same resource. If the parent redeem_assignment_mode is round_robin, a slot is free only when at least one user_choice peer (named barber) is free. create/update auto-assign a free named peer when catalog_item_id is the round-robin parent or one of its sibling services; do not book the pool item itself. If the lead has an active pass, create attaches entitlement_id.',
     parameters: {

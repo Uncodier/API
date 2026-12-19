@@ -4,6 +4,7 @@ import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assis
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 const platform = jest.fn<AsyncMock>();
+const gearReply = Symbol('authenticatedGearReply');
 const audio = jest.fn<AsyncMock>();
 const from = jest.fn();
 let latest: any;
@@ -12,7 +13,7 @@ let queryError: any;
 const scope: AssistantRecoveryScope = { instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'action' };
 const originalEnv = process.env;
 
-jest.unstable_mockModule('@/lib/services/whatsapp/WhatsAppSendService', () => ({ WhatsAppSendService: { sendMessage: platform } }));
+jest.unstable_mockModule('@/lib/services/whatsapp/WhatsAppSendService', () => ({ authenticatedGearReply: gearReply, WhatsAppSendService: { sendMessage: platform } }));
 jest.unstable_mockModule('@/lib/utils/whatsapp-formatter', () => ({ formatMarkdownForWhatsApp: (text: string) => text }));
 jest.unstable_mockModule('@/lib/services/channels/long-reply-audio', () => ({ tryPrepareLongReplyAudio: audio }));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));

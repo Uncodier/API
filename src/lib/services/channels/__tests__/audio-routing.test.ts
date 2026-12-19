@@ -24,7 +24,7 @@ describe('authoritative audio routing', () => {
     historyError = null;
     filters = [];
     channels = { connections: [connection('first'), connection('second')] };
-    (getSiteLicensedResources as jest.Mock).mockImplementation(async () => ({ channels }));
+    (getSiteLicensedResources as jest.Mock).mockImplementation(async () => ({ channels, legacy_channels_allowed: true }));
     mockFrom.mockImplementation((table: string) => {
       const q: any = {
         select: jest.fn(() => q), eq: jest.fn((k, v) => { filters.push([k, v]); return q; }),
@@ -57,6 +57,14 @@ describe('authoritative audio routing', () => {
 
   it('rejects an unbound multi-account conversation rather than defaulting to first', async () => {
     await expect(resolveAudioRouting(input)).rejects.toThrow(AudioRoutingError);
+  });
+
+  it('does not promote a sole paid sender to default, but honors a saved binding', async () => {
+    channels.connections = [connection('paid')];
+    (getSiteLicensedResources as jest.Mock).mockResolvedValue({ channels, effective_plan: 'commission', legacy_channels_allowed: false });
+    await expect(resolveAudioRouting(input)).rejects.toThrow(AudioRoutingError);
+    conversation.custom_data.connection_id = 'paid';
+    await expect(resolveAudioRouting(input)).resolves.toMatchObject({ connectionId: 'paid' });
   });
 
   it('accepts a sole configured licensed sender when no binding exists', async () => {

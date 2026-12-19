@@ -20,6 +20,7 @@ export interface TransactionsToolParams {
 export function transactionsTool(current_site_id?: string, current_user_id?: string) {
   return {
     name: 'transactions',
+    requiredByAction: { create: ['amount', 'type'], get: ['id'], update: ['id'], delete: ['id'] },
     description:
       'Manage general expenses, salaries, and financial transactions. Use this tool when the user asks to register an expense (gasto) or salary. DO NOT use purchases for this. Use action="create" to record a new expense. Use list/get/update/delete for CRUD.',
     parameters: {

@@ -48,9 +48,8 @@ changes.
 ## Boundaries and known limitations
 
 - The legacy `/api/agents/whatsapp/send` named by older workers does **not** exist
-  in this API tree. `/api/integrations/whatsapp/send` is a different old Cloud API
-  path without a site-scoped request contract; it is **not covered** by this
-  change. Do not route automatic conversation replies there.
+  in this API tree. The separate legacy Meta Cloud API [raw send/agent
+  endpoints are retired](LEGACY_AGENT_CHANNELS.md); never route automatic replies there.
 - Requests without either a saved message ID or conversation ID cannot be
   related to a snooze and remain outside this guard (for example standalone
   campaigns, setup tests, and notifications). No caller actor flag fixes this.

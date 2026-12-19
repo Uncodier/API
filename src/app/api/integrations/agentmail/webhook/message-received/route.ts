@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifySvixWebhook } from '@/lib/integrations/agentmail/svix-verification';
 import { supabaseAdmin } from '@/lib/database/supabase-server';
 import { WorkflowService } from '@/lib/services/workflow-service';
-import { findMessageByAgentMailId } from '@/lib/integrations/agentmail/message-updater';
+import { projectedAgentInbox, requireSiteAgentInbox } from '@/lib/integrations/agentmail/site-inbox';
+import { ResourceLicenseError } from '@/lib/billing/licensed-resources';
+import { SiteSetupError } from '@/app/api/site/setup/setup-request';
+import { readBoundedText, BodyTooLargeError } from '@/lib/security/request-body';
 import { ConversationService } from '@/lib/services/conversation-service';
 import { resolveAgentMailWebhookVerificationContext } from '@/lib/integrations/agentmail/site-webhook-secret';
 import { handleProviderDeliveryNotice } from '@/lib/services/email/provider-delivery-notice';
@@ -19,13 +22,7 @@ export async function POST(request: NextRequest) {
     console.log('📩 [AgentMail] message.received webhook received');
 
     // Get raw body for signature verification
-    const body = await request.text();
-    if (body.length > 1_000_000) {
-      return NextResponse.json(
-        { success: false, error: 'Webhook payload is too large' },
-        { status: 413 },
-      );
-    }
+    const body = await readBoundedText(request, 1_000_000);
 
     // Verify the Svix signature before parsing or processing the payload.
     const verificationContext = await resolveAgentMailWebhookVerificationContext(
@@ -56,15 +53,13 @@ export async function POST(request: NextRequest) {
     }
 
     const message = payload.message;
-    if (!message || !message.message_id) {
+    if (typeof message?.message_id !== 'string' || !message.message_id || message.message_id.length > 512) {
       return NextResponse.json(
         { success: false, error: 'Missing message.message_id in payload' },
         { status: 400 }
       );
     }
     processingAuthenticatedEvent = true;
-
-    console.log(`📨 [AgentMail] Processing incoming message: ${message.message_id}`);
 
     // Inspect the original notice, before chat text cleanup, deduplication or Gear routing.
     // Never use a domain guess or a site identifier supplied by the sender for suppression.
@@ -83,23 +78,6 @@ export async function POST(request: NextRequest) {
     })) {
       await recordTelemetry('integrations_agentmail', 'up', 'Authenticated AgentMail delivery notice acknowledged', Date.now() - startedAt);
       return NextResponse.json({ success: true, message_id: message.message_id, event_type: 'message.received', handled_by: 'delivery_notice' });
-    }
-
-    // Check if message was already processed (prevent duplicates)
-    const existingMessage = await findMessageByAgentMailId(message.message_id);
-    if (existingMessage) {
-      console.log(`⚠️ [AgentMail] Message ${message.message_id} already processed, skipping duplicate`);
-      await recordTelemetry('integrations_agentmail', 'up', 'Authenticated AgentMail duplicate acknowledged', Date.now() - startedAt);
-      return NextResponse.json(
-        { 
-          success: true, 
-          message_id: message.message_id, 
-          event_type: 'message.received', 
-          skipped: 'duplicate',
-          existing_message_id: existingMessage.id
-        },
-        { status: 200 }
-      );
     }
 
     // Extract email and name from message.from field
@@ -150,60 +128,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Get site_id from inbox_id or domain
-    let siteId: string | undefined = verificationContext.siteId || undefined;
-    let userId: string | undefined;
+    // No address/domain, sender-based site discovery or implicit paid channel.
+    // No exact licensed path is carried by this legacy workflow contract.
+    const siteId = verificationContext.siteId;
+    if (!siteId || typeof message.inbox_id !== 'string') throw new ResourceLicenseError();
+    await requireSiteAgentInbox(siteId, message.inbox_id);
 
-    // First try to find by inbox_id
-    if (!siteId && message.inbox_id) {
-      const { data: settings, error: settingsError } = await supabaseAdmin
-        .from('settings')
-        .select('site_id')
-        .filter('channels->agent_email->>inbox_id', 'eq', message.inbox_id)
-        .single();
-
-      if (!settingsError && settings) {
-        siteId = settings.site_id;
-      } else {
-        console.warn(`⚠️ [AgentMail] inbox_id not found in settings: ${message.inbox_id}`);
-        
-        // Si inbox_id lookup failed, try to find by domain
-        // Extract domain from inbox_id (format: username@domain.com)
-        const inboxIdStr = String(message.inbox_id);
-        const domainMatch = inboxIdStr.match(/@(.+)$/);
-        if (domainMatch && domainMatch[1]) {
-          const domain = domainMatch[1].toLowerCase().trim();
-          console.log(`🔍 [AgentMail] Trying to find site_id by domain: ${domain}`);
-          
-          const { data: settingsByDomain, error: domainError } = await supabaseAdmin
-            .from('settings')
-            .select('site_id')
-            .filter('channels->agent_email->>domain', 'eq', domain)
-            .single();
-
-          if (!domainError && settingsByDomain) {
-            siteId = settingsByDomain.site_id;
-            console.log(`✅ [AgentMail] Found site_id by domain: ${siteId}`);
-          } else {
-            console.warn(`⚠️ [AgentMail] Domain not found in settings: ${domain}`);
-          }
-        }
-      }
+    const existing = await supabaseAdmin.from('messages').select('id,conversations!inner(site_id)')
+      .eq('conversations.site_id', siteId).eq('role', 'user')
+      .eq('custom_data->>origin_message_id', message.message_id).limit(1);
+    if (existing.error) throw new Error('Could not verify incoming message');
+    if (existing.data?.length) {
+      await recordTelemetry('integrations_agentmail', 'up', 'Authenticated AgentMail duplicate acknowledged', Date.now() - startedAt);
+      return NextResponse.json({ success: true, skipped: 'duplicate' });
     }
-
-
-    // Get user_id from site if we found a site_id
-    if (siteId) {
-      const { data: site, error: siteError } = await supabaseAdmin
-        .from('sites')
-        .select('user_id')
-        .eq('id', siteId)
-        .single();
-      
-      if (!siteError && site) {
-        userId = site.user_id;
-      }
-    }
+    const { data: site, error: siteError } = await supabaseAdmin.from('sites').select('user_id').eq('id', siteId).single();
+    if (siteError || !site?.user_id) throw new Error('Could not verify incoming message owner');
+    const userId = site.user_id;
 
     // Extract message content from payload
     let messageContent = '';
@@ -229,14 +170,6 @@ export async function POST(request: NextRequest) {
       console.warn(`⚠️ [AgentMail] Message content is empty, skipping workflow`);
       return NextResponse.json(
         { success: true, message_id: message.message_id, event_type: 'message.received', skipped: 'no_content' },
-        { status: 200 }
-      );
-    }
-
-    if (!siteId && !userId && !email) {
-      console.warn(`⚠️ [AgentMail] No identifiers found (site_id, userId, or email), skipping workflow`);
-      return NextResponse.json(
-        { success: true, message_id: message.message_id, event_type: 'message.received', skipped: 'no_identifiers' },
         { status: 200 }
       );
     }
@@ -275,7 +208,7 @@ export async function POST(request: NextRequest) {
             console.log(`ℹ️ [AgentMail] No existing email conversation found for lead ${leadId}`);
           }
         } else {
-          console.log(`ℹ️ [AgentMail] No lead found for email: ${email}`);
+          console.log('[AgentMail] No existing lead found');
         }
       } catch (error: any) {
         console.warn(`⚠️ [AgentMail] Error finding lead/conversation:`, error.message);
@@ -283,6 +216,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Extraction and conversation lookups can be slow. Recheck the same inbox
+    // at workflow admission, without accepting a changed default.
+    await projectedAgentInbox(siteId, message.inbox_id);
     // Trigger customerSupportWorkflow asynchronously (non-blocking)
     (async () => {
       try {
@@ -355,12 +291,16 @@ export async function POST(request: NextRequest) {
       { status: 200 }
     );
   } catch (error: any) {
+    if (error instanceof BodyTooLargeError) return NextResponse.json({ success: false, error: 'Payload too large' }, { status: 413 });
+    if (error instanceof ResourceLicenseError || error instanceof SiteSetupError) {
+      return NextResponse.json({ success: false, error: 'Agent channel unavailable' }, { status: error.status });
+    }
     if (processingAuthenticatedEvent) {
       await recordTelemetry('integrations_agentmail', 'down', 'Authenticated AgentMail webhook processing failed', Date.now() - startedAt);
     }
-    console.error('❌ [AgentMail] Error processing message.received webhook:', error);
+    console.error('[AgentMail] Incoming message processing failed');
     return NextResponse.json(
-      { success: false, error: 'Internal server error', details: error.message },
+      { success: false, error: 'Internal server error' },
       { status: 500 }
     );
   }

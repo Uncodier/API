@@ -180,7 +180,7 @@ Los tests cubren:
 Este servicio es utilizado por:
 
 - `/api/agents/tools/sendWhatsApp` - Herramienta para agentes
-- `/api/integrations/whatsapp/send` - Envío directo de WhatsApp
+- `/api/integrations/whatsapp/send` is retired and cannot send. See [legacy agent channels](../../../../docs/LEGACY_AGENT_CHANNELS.md).
 
 ## Consideraciones de WhatsApp Business API
 

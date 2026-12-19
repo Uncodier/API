@@ -12,6 +12,7 @@ const site = randomUUID();
 const first = randomUUID();
 const second = randomUUID();
 const actor = randomUUID();
+const category_id = randomUUID();
 const tool = recordTool(site, actor);
 
 function query(data: unknown, error: { message: string } | null = null) {
@@ -75,11 +76,29 @@ it('keeps individual batch updates distinct and reports database failures per it
   expect(fireWorkflowDispatch).toHaveBeenCalledTimes(1);
 });
 
+it('checks every create before dispatching a write, embedding, plan or workflow', async () => {
+  const gate = jest.fn(), write = jest.fn();
+  const valid = { title: 'Ad', category_id };
+  for (const target of [tool, recordTool(site, actor, gate), recordTool(site, actor, undefined, write)]) {
+    for (const bad of [{ title: 'Ad' }, { ...valid, category_id: null }, { ...valid, category_id: 'Ads' },
+      { ...valid, category_id: '' }, { ...valid, title: ' ' }, { category_id }]) {
+      for (const args of [{ action: 'create', ...bad }, { action: 'bulk_create', category_id, items: [valid, bad] }]) {
+        expect(await target.execute(args as never)).toMatchObject({ success: false, code: 'INVALID_TOOL_ARGUMENTS',
+          executed: false, effectStarted: false, automatic_retry: false,
+          recovery: { action: 'fix_arguments', message: expect.stringContaining('record_category.list') } });
+      }
+    }
+  }
+  for (const mock of [gate, write, supabaseAdmin.from, EmbeddingsService.generateEmbeddings, fireWorkflowDispatch]) {
+    expect(mock).not.toHaveBeenCalled();
+  }
+});
+
 it('returns the created IDs and uses the trusted site for each insert', async () => {
   const create = query({ id: first, site_id: site });
-  expect(await tool.execute({ action: 'bulk_create', items: [{ title: 'First', content: 'Body' }] }))
+  expect(await tool.execute({ action: 'bulk_create', items: [{ title: 'First', category_id, content: 'Body' }] }))
     .toEqual({ success: true, results: [{ index: 0, record_id: first, success: true }] });
-  expect(create.insert).toHaveBeenCalledWith({ title: 'First', description: 'Body', site_id: site, created_by_user_id: actor, status: 'draft', data: {}, relations: {} });
+  expect(create.insert).toHaveBeenCalledWith({ title: 'First', category_id, description: 'Body', site_id: site, created_by_user_id: actor, status: 'draft', data: {}, relations: {} });
 });
 
 it('requires explicit IDs for bulk delete; no filter-based deletion', async () => {

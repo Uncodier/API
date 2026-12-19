@@ -67,6 +67,7 @@ it('defers legacy native encoded payloads without disabling unrelated field chec
 it('agrees with the SDK validator on the documented shared JSON schema subset',()=>{
   const sdk=new AjvJsonSchemaValidator();
   const schemas=[
+    {type:'object',if:{properties:{kind:{const:'safe'}},required:['kind']},then:{required:['a']},else:{required:['b']}},
     {type:'object',properties:{count:{type:'integer',minimum:1,maximum:4},enabled:{type:'boolean'}},required:['count'],additionalProperties:false},
     field({anyOf:[{type:'string',minLength:1,maxLength:3},{type:'null'}]}),
     {type:'object',properties:{choice:{enum:[false,1,'short']},kind:{const:'safe'}},additionalProperties:false},

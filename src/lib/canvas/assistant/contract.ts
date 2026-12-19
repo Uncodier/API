@@ -6,6 +6,11 @@ export const uuid = z.string().uuid().transform(id=>id.toLowerCase());
 export const nodeClock = z.string().max(40).datetime({offset:true});
 export const version = z.number().int().positive().max(2147483647);
 export const errorCodes = {
+  transcription_disabled:[403,'Timed transcription is not enabled for this workspace. Ask an administrator to check media processing, or supply timed captions.'],
+  clip_unavailable:[422,'Select one visible workspace video with audio, up to two minutes long, in the editable Canvas.'],
+  no_audio:[422,'The selected clip has no usable audio. Select another clip or supply timed captions.'],
+  timing_unavailable:[422,'Speech timing could not be verified. Check usage before trying again or supply timed captions.'],
+  transcription_unconfirmed:[503,'Transcription or its charge is unconfirmed. Check usage before making another request.'],
   invalid_input: [400,'Invalid screen request.'], unauthorized:[401,'A verified user session is required.'],
   forbidden:[403,'Screen access is unavailable.'], not_found:[404,'The bound resource is unavailable.'],
   stale_selection:[409,'The selected object or revision has changed. Select it again.'],

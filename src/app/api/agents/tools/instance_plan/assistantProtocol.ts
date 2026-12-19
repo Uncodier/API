@@ -62,6 +62,7 @@ export function instancePlanTool(
   definitionOnly ||= !requirement_id;
   return {
     name: 'instance_plan',
+    requiredByAction: { update: ['plan_id'], execute_step: ['plan_id', 'step_status'] },
     description:
       'Manage instance plans. Plans are strict execution paths composed of steps that the system delegates to specialized sub-agents. Use action="create" to define a new plan — each step SHOULD set "skill" (preferred, any SKILL.md slug such as makinari-rol-frontend, makinari-rol-qa, makinari-obj-template-selection) and/or "role" (legacy slug such as frontend/backend/devops/content/investigate/plan/validate/report/qa/template_selection/orchestrator) so the system injects the right skill. Use action="list" in the current instance to get plan UUIDs, titles and statuses, including paused plans; use limit/offset for additional pages. Use action="update" to add steps or modify an existing plan. The harness may execute eligible steps after planning. Creating or editing a plan in direct Ask does not start it. Note: You can create a workflow template (repeatable process) instead of a one-off plan by passing is_template: true and an array of triggers.' +
       (definitionOnly ? ' Here you may edit an unstarted step definition, not set execution state. For an explicit lifecycle request use the native plan controls when available.' : '') +

@@ -36,6 +36,7 @@ export function skillLookupTool(ctx?: SkillLookupToolContext) {
 
   return {
     name: 'skill_lookup',
+    requiredByAction: { search: ['query'], get: ['skill_name'] },
     description:
       'Browse and load Agent Skills (SKILL.md procedures) on demand. Recommended flow: (1) action=search with a natural language description of what you want to achieve or 3-10 concise English keywords from objective, stack, domain, and deliverable. (2) action=get for top skill_name candidates. (3) action=list only when discovery is unclear. Current categories (frontmatter types): develop, automation, content, design, task, integration, planning, research, marketing_campaign, optimization, strategy. When requirement_type is known, list/search are automatically scoped to that type.',
     parameters: {

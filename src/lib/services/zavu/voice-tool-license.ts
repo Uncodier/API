@@ -1,3 +1,4 @@
+import { allowsDefaultChannels } from '@/lib/billing/default-channels';
 import {
   getSiteLicensedResources, isLicensedChannelConnection, requireLicensedChannel, ResourceLicenseError,
 } from '@/lib/billing/licensed-resources';
@@ -7,7 +8,9 @@ import {
  * connection's authorization. No provider I/O is needed for this admission.
  */
 export async function requireVoiceToolLicense(siteId: string): Promise<() => Promise<void>> {
-  const { channels } = await getSiteLicensedResources(siteId);
+  const resources = await getSiteLicensedResources(siteId);
+  if (!allowsDefaultChannels(resources)) throw new ResourceLicenseError();
+  const { channels } = resources;
   const rows = channels.connections.filter(row => row.type === 'voice' && row.zavu_sender_id);
   if (!rows.length || rows.some(row => !isLicensedChannelConnection('voice', row)
     || typeof row.id !== 'string' || !row.id || typeof row.zavu_sender_id !== 'string')
@@ -17,6 +20,6 @@ export async function requireVoiceToolLicense(siteId: string): Promise<() => Pro
   }
   // Pin identities and refresh after argument/context preparation, before execution.
   return async () => {
-    for (const row of rows) await requireLicensedChannel(siteId, 'voice', row.id, row.zavu_sender_id);
+    for (const row of rows) await requireLicensedChannel(siteId, 'voice', row.id, row.zavu_sender_id, undefined, true);
   };
 }

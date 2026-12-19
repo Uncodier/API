@@ -20,6 +20,11 @@ export interface ReservationSchedulesToolParams {
 export function reservationSchedulesTool(current_site_id?: string) {
   return {
     name: 'reservation_schedules',
+    requiredByAction: {
+      upsert: ['catalog_item_id', 'timezone', 'days'],
+      get: { anyOf: [{ required: ['id'] }, { required: ['catalog_item_id'] }] },
+      delete: { anyOf: [{ required: ['id'] }, { required: ['catalog_item_id'] }] },
+    },
     description:
       'Manage reservation schedules (weekly windows for catalog items only, not for team meetings). Use action="upsert" to configure a schedule for an item (requires catalog_item_id, timezone, days, and optionally duration_minutes, capacity). Use action="list" or "get" to read schedules. Use action="delete" to remove a schedule.',
     parameters: {

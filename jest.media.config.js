@@ -5,6 +5,7 @@ export default {
   testMatch: [
     '<rootDir>/src/lib/services/channels/__tests__/outbound-media.test.ts',
     '<rootDir>/src/lib/services/channels/__tests__/ChannelSendService.test.ts',
+    '<rootDir>/src/lib/services/channels/__tests__/channel-send-*.test.ts',
     '<rootDir>/src/lib/services/channels/__tests__/*media*.test.ts',
     '<rootDir>/src/lib/services/whatsapp/__tests__/WhatsAppSendService.test.ts',
     '<rootDir>/src/app/api/agents/tools/sendWhatsApp/__tests__/*.test.ts',

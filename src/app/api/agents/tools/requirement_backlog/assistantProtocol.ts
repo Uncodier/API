@@ -51,6 +51,13 @@ const acceptanceClaimSchema = {
 export function requirementBacklogTool(_siteId: string, defaultRequirementId?: string) {
   return {
     name: 'requirement_backlog',
+    requiredByAction: {
+      get: ['item_id'], start: ['item_id'], downgrade: ['item_id'],
+      upsert: { required: ['title', 'kind', 'phase_id', 'acceptance'], properties: { acceptance: { minItems: 1 } } },
+      log_assumption: ['item_id', 'assumption'], set_status: ['item_id', 'status'],
+      report_blocker: ['item_id', 'blocker_category', 'reason', 'resolution_actor'],
+      resolve_blocker: ['item_id', 'blocker_id'],
+    },
     argumentPolicy: { listPageSize: { action: 'list', field: 'limit' }, publicEnums: { 'arguments.list_status': BACKLOG_LIST_STATUSES } } as const,
     description:
       'Canonical backlog for a requirement. Every actionable work item lives here — Producer adds them, Consumer starts one (WIP=1), and the runner moves it through review to a terminal outcome. Model actions: list | get | upsert | start | downgrade | log_assumption | report_blocker | resolve_blocker | set_status. list is a read-only, paginated summary (open items by default, active first); get with item_id returns full acceptance, constraints, evidence and history. Always get the selected item before planning or modifying it. Check summary.total_items, not just backlog.items, before deciding the backlog is empty. Do not clone an existing task as a numbered remediation. report_blocker pauses only the affected item, propagates blocked_by to dependency descendants, and releases WIP so independent items can continue. It never blocks the whole requirement. Terminal transitions (done, rejected, needs_review) are runner-owned; finish plan work with instance_plan action="execute_step" so the gate and Judge can decide the outcome.',

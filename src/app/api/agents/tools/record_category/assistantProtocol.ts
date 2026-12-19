@@ -18,8 +18,9 @@ export interface RecordCategoryToolParams {
 export function recordCategoryTool(site_id: string) {
   return {
     name: "record_category",
+    requiredByAction: { create: ['name'], update: ['category_id'], delete: ['category_id'] },
     description:
-      'Find Record categories with list and a partial name, or manage their dynamic schemas (template_fields). To read records inside a category, use record.list or record.search with category_name or category_id.',
+      'Find active Record categories with list and a partial name. Use the matching id as category_id for record.create. Also manage dynamic schemas (template_fields). To read records use record.list or record.search with category_name or category_id.',
     parameters: {
       type: "object",
       properties: {

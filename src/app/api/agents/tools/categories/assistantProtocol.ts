@@ -17,6 +17,7 @@ export interface CategoriesToolParams {
 export function categoriesTool(current_site_id?: string, current_user_id?: string) {
   return {
     name: 'categories',
+    requiredByAction: { create: ['name'], get: ['id'], update: ['id'], delete: ['id'] },
     description:
       'Manage catalog categories. Used to retrieve category UUIDs for assigning to catalog items (category_id). Action "list" can filter by search. Returns id, name, and description.',
     parameters: {

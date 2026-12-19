@@ -6,6 +6,12 @@ The normal workflow asks the original HTTP request to execute the tool. Only the
 
 Rollout: review and install `20261216010000_native_canvas_tools.sql` after the existing Canvas and Robots admission migrations, then deploy the API, its workflow bundle/skill and the matching web client. No flag, deployment or database change is applied by installing the local code. Preserve the existing assistant/media rollout, actor, asset and version checks. A key-only, scheduled, replayed or background execution has no live user delegation. Inspecting existing evidence does not generate a new transcript or charge for video analysis.
 
+## Pending interactive transcription
+
+After `20261219020000_canvas_assistant_default.sql`, missing workspace settings enable Canvas Ask only for otherwise authorized users. Explicit denials still apply. Install `20261219020100_canvas_live_transcription.sql` once in the shared database before the matching application release. No site is opted into media by this change. See the web checkout's `docs/CANVAS_MEDIA.md` for the operator approval, paid route and validation gates. Never enable the scheduled worker for this path.
+
+Only the live editor can supply `canvas_hint.speech` (`layer`, `mode`: `transcript`, `classic` or `bold`) on a fresh interactive request. The server resolves one current workspace clip, checks source bytes and actor access, and obtains one metered grant under the locked turn head. The original request retains the selector; no speech data goes to the workflow. The caption writer reuses the native revision CAS and journal, then compares the stored HTML to the expected source. Fixed progress labels and safe diagnostics are the only new shared history. Verify with the Canvas assistant Jest configuration; provider calls in tests use synthetic results.
+
 ## Compatibility: screen-bound turns
 
 For ordinary Ask edits outside the editor, the original message must supply an editor link or exactly one full title in double quotes (straight, curly or guillemets). Unquoted discovery is read-only; a catalog match or a title invented by the model cannot authorize a write. If the request contains other quoted text, ask for the editor link instead.

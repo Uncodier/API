@@ -10,6 +10,14 @@ export function leadBulkOperationsTool(host: RequirementCommandSource) {
   const scope = hostSchema.safeParse(host);
   return {
     name: 'leads_bulk_operations',
+    requiredByAction: {
+      create: ['leads'], assign_to_me: ['lead_ids'], assign_to_member: ['lead_ids', 'assignee_id'],
+      change_status: ['lead_ids', 'status'], delete: ['lead_ids'],
+      job_open: ['operation'], job_select: ['operation', 'selection_filter'],
+      job_add: { required: ['job_id', 'batch_number'], anyOf: [{ required: ['leads'] }, { required: ['lead_ids'] }] },
+      job_preview: ['job_id', 'batch_number'], job_seal: ['job_id', 'expected_count'], job_submit: ['job_id', 'expected_count'],
+      job_status: ['job_id'], job_cancel: ['job_id'],
+    },
     description: [
       'Bulk CRM lead operations: create, assign, change status, or delete. Up to 50 leads per request; durable jobs accept multiple batches.',
       'For existing leads, use leads(list) to resolve the exact UUIDs; never guess, infer all leads from a partial page, or silently narrow a requested selection.',

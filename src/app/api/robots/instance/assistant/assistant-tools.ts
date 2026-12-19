@@ -143,7 +143,7 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => tool?.name !== 'canvas' && tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
+  const filteredCustomTools = customTools.filter(tool => !isChannelSetupName(tool?.name) && tool?.name !== 'canvas' && tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
     !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
@@ -173,8 +173,6 @@ export const getAssistantToolDefinitions = (
     leadsTool(siteId, userId),
     contentTool(siteId, userId),
     sendEmailTool(siteId, instanceId),
-    configureEmailTool(siteId),
-    configureWhatsAppTool(siteId),
     salesOrderTool(siteId),
     salesTool(siteId),
     dealsTool(siteId),
@@ -323,10 +321,12 @@ export const getAssistantTools = (
 
 // Apply decorators before routeTools captures the catalog. A generic decorator
 // cannot introduce a privileged name; controls enter only via the private native branch.
+const isChannelSetupName = (name: unknown) => name === 'configure_email' || name === 'configure_whatsapp';
+
 function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
   decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: RoutedTool[] = []) {
   const decorated = decorate ? decorate(definitions) : definitions;
-  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isPlanControlName(tool?.name) &&
+  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isChannelSetupName(tool?.name) && !isPlanControlName(tool?.name) &&
     tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool?.name !== 'canvas'), ...nativeTools], scope));
 }
 
@@ -405,5 +405,8 @@ export async function getInstanceAssistantTools(
   const canvas = directAsk?.requestCanvas && connectorHost === 'assistant' && connectorIdHint === undefined &&
     !agentType && !uiMediaOutputType && commandSource && commandSource.siteId === siteId && commandSource.userId === userId && commandSource.instanceId === instanceId
     ? [(await import('./canvas-tool')).canvasTool(directAsk.requestCanvas)] : [];
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support, ...canvas]);
+  // Never grant project provisioning from a background actor, Gear, or tool-supplied IDs.
+  const channelSetup = interactiveAction && !connectorIdHint && !agentType && !uiMediaOutputType && !requirementId && !decorateHostTools
+    ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support, ...canvas, ...channelSetup]);
 }

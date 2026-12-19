@@ -11,7 +11,7 @@ let rows: any;
 
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from,
   rpc: () => ({ abortSignal: async () => ({ error: null, data: {
-    effective_plan: 'engine', social_media: [], channels: { connections:
+    legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: { connections:
       rows.settings.channels.connections.map((c: any) => ({ license_suspended: false, ...c })) },
   } }) }),
 } }));

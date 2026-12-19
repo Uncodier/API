@@ -8,6 +8,7 @@ import type { BindingAttestation } from '../media/binding-challenge';
 export interface ScreenStore {
   actor: string;
   verify(): Promise<void>;
+  downloadVideo?(key:string,size:number,signal:AbortSignal):Promise<Uint8Array>;
   attestBindings?(args: BindingAttestation): Promise<boolean>;
   rpc(name:string, args:Record<string,unknown>): Promise<any>;
   visibleCanvases(siteId:string,ids:string[]):Promise<boolean>;
@@ -36,6 +37,19 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
   }
   const actor=await actorId();
   return {actor,verify:async()=>{if(await actorId()!==actor) fail('unauthorized');},
+    downloadVideo:async(key,size,signal)=>{
+      if(!Number.isInteger(size)||size<1||size>16777216||!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9]{64}\.(mp4|webm)$/.test(key))fail('asset_unavailable');
+      const opts={cache:'no-store',redirect:'error',signal} satisfies RequestInit;
+      const {data,error}=await db.storage.from('canvas-sources').download(key,{},opts).asStream();
+      if(error||!data)fail('asset_unavailable');
+      const bytes=new Uint8Array(size), reader=data.getReader();let offset=0;
+      try {
+        for(;;){const {done,value}=await reader.read();if(done)break;
+          if(offset+value.length>size){await reader.cancel();fail('asset_unavailable');}
+          bytes.set(value,offset);offset+=value.length;}
+      } finally {reader.releaseLock();}
+      if(offset!==size)fail('asset_unavailable');return bytes;
+    },
     attestBindings:async args=>{
       if(args.p_actor!==actor) return false;
       const {attestScreenBindings}=await import('../media/attest-bindings');
@@ -48,6 +62,7 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
         if (error.code==='22023') fail('invalid_input');
         // Known deployment absence or rejected permission never selects an alternative RPC.
         if(error.code==='PGRST202' || error.code==='42883') fail('unavailable');
+        if(name==='begin_native_canvas_speech')fail('transcription_unconfirmed');
         if(name==='admit_screen_turn' || name==='write_screen_canvas' || name==='write_native_canvas' || name==='finish_screen_turn') fail('unknown_outcome');
         fail('unavailable');
       }

@@ -19,7 +19,7 @@ jest.mock('@/lib/integrations/outstand/client', () => ({ getOutstandClient: jest
 jest.mock('@/lib/integrations/outstand/conversation-access', () => ({ authorizeOutstandConversation: jest.fn() }));
 jest.mock('@/lib/services/social-comments/delivery', () => ({ sendCommentReply: jest.fn() }));
 jest.mock('@/lib/billing/licensed-resources', () => ({
-  getSiteLicensedResources: jest.fn(async () => ({ channels: { connections: [
+  getSiteLicensedResources: jest.fn(async () => ({ legacy_channels_allowed: true, channels: { connections: [
     { id: 'connection', type: 'telegram', zavu_sender_id: 'sender' },
   ] } })),
   isLicensedChannelConnection: () => true,

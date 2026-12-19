@@ -13,7 +13,6 @@ export interface ConfigureEmailToolParams {
   feedback_enabled?: boolean;
   username?: string;
   display_name?: string;
-  client_id?: string;
   inbox_id?: string;
   domain_id?: string;
 }
@@ -24,11 +23,16 @@ const ACTION_DESCRIPTION = `One of: create_domain (add a domain for sending), cr
  * Creates the configure_email tool for OpenAI/assistant compatibility.
  * Use this to configure AgentMail: create/verify domains, create/delete inboxes, get DNS info.
  */
-export function configureEmailTool(site_id: string) {
+export function configureEmailTool(site_id: string, userId: string) {
+  const domainTarget = { anyOf: [{ required: ['domain_id'] }, { required: ['domain'] }] };
   return {
     name: 'configure_email',
+    requiredByAction: {
+      create_domain: ['domain'], create_inbox: ['domain', 'username'], delete_inbox: ['inbox_id'],
+      verify_domain: domainTarget, check_domain_exists: domainTarget, get_domain_info: domainTarget, get_zone_file: domainTarget,
+    },
     description:
-      'Configure email (AgentMail): create or verify domains, create or delete inboxes, check domain existence, get domain info or DNS zone file. Required: action. Then provide the params for that action (e.g. domain and feedback_enabled for create_domain; username and domain for create_inbox; inbox_id for delete_inbox; domain_id or domain for verify_domain, get_domain_info, get_zone_file, check_domain_exists).',
+      'Configure this site’s bound AgentMail resources: create or verify domains, create or delete inboxes, check domain existence, get domain info or DNS zone file. Required: action. Then provide the params for that action (e.g. domain and feedback_enabled for create_domain; username and domain for create_inbox; inbox_id for delete_inbox; domain_id or domain for verify_domain, get_domain_info, get_zone_file, check_domain_exists).',
     parameters: {
       type: 'object',
       properties: {
@@ -67,10 +71,6 @@ export function configureEmailTool(site_id: string) {
           type: 'string',
           description: 'For create_inbox: optional display name for the inbox.',
         },
-        client_id: {
-          type: 'string',
-          description: 'For create_inbox: optional client identifier.',
-        },
         inbox_id: {
           type: 'string',
           description: 'For delete_inbox: AgentMail inbox ID to delete.',
@@ -87,12 +87,8 @@ export function configureEmailTool(site_id: string) {
         feedback_enabled: args.feedback_enabled,
         username: args.username,
         display_name: args.display_name,
-        client_id: args.client_id,
         inbox_id: args.inbox_id,
-      });
-      if (!result.success && result.error) {
-        throw new Error(result.error);
-      }
+      }, userId);
       return result;
     },
   };

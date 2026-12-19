@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const recordWriteProperties = {
-  category_id: { type: 'string', description: 'Category UUID' },
+  category_id: { type: 'string', description: 'Active category UUID, required for create and EACH bulk_create item. Use record_category.list to find it. Never guess or use a category name here.' },
   title: { type: 'string', description: 'Record title (required for create)' },
   content: { type: 'string', description: 'Native Texto/Contenido: the Markdown body of the record document. Stored in description, not summary or data. Use an empty string to clear.' },
   text: { type: 'string', description: 'Alias of content for the native document body.' },
@@ -19,7 +19,11 @@ const fields = z.object({
   summary: z.string().optional(), data: z.record(z.unknown()).optional(),
   relations: z.record(z.unknown()).optional(), status: z.string().optional(),
 });
-const create = fields.extend({ title: z.string().min(1) });
+export const createRecordFields = {
+  title: z.string().refine(value => value.trim().length > 0),
+  category_id: recordId,
+};
+const create = fields.extend(createRecordFields);
 const update = fields.extend({ record_id: recordId });
 const remove = z.object({ record_id: recordId });
 

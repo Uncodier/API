@@ -23,7 +23,7 @@ beforeEach(() => {
   ctx = { role: 'team_member', content: 'Your appointment is tomorrow.', text: 'Your appointment is tomorrow.',
     recipient: '+15555550100', metadata: { status: 'sending' }, conversation: {}, inbound: [] };
   jest.mocked(loadRoutedText).mockImplementation(async () => snap(ctx));
-  jest.mocked(getSiteLicensedResources).mockResolvedValue({ effective_plan: 'foundry', social_media: [],
+  jest.mocked(getSiteLicensedResources).mockResolvedValue({ legacy_channels_allowed: true, effective_plan: 'foundry', social_media: [],
     channels: { connections: [zavu('A'), zavu('B')], whatsapp: twilio } });
   jest.mocked(writeRoutedText).mockImplementation(async (_, expected, previous, next) => {
     if (expected.content !== ctx.content || JSON.stringify(previous) !== JSON.stringify(ctx.metadata)) throw new Error('CAS lost');
@@ -185,14 +185,14 @@ it('never uses another provider after a negative delivery event for an accepted 
 });
 
 it('stops when there are no configured senders (no environment/global fallback)', async () => {
-  jest.mocked(getSiteLicensedResources).mockResolvedValue({ effective_plan: 'foundry', social_media: [], channels: { connections: [] } });
+  jest.mocked(getSiteLicensedResources).mockResolvedValue({ legacy_channels_allowed: true, effective_plan: 'foundry', social_media: [], channels: { connections: [] } });
   expect(await sendRoutedText(id)).toMatchObject({ status: 'failed', success: false });
   expect(attempt).not.toHaveBeenCalled();
 });
 
 it('rechecks snooze and connection immediately before sender effects', async () => {
   attempt.mockImplementationOnce(async input => {
-    jest.mocked(getSiteLicensedResources).mockResolvedValue({ effective_plan: 'foundry', social_media: [],
+    jest.mocked(getSiteLicensedResources).mockResolvedValue({ legacy_channels_allowed: true, effective_plan: 'foundry', social_media: [],
       channels: { connections: [zavu('B')] } });
     await input.verifyBinding();
     throw new Error('Must not dispatch');

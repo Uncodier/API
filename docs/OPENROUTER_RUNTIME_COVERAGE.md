@@ -129,8 +129,8 @@ service modules), with the support parent as an additional receiving boundary.
 enters routing before the unchanged handler-specific validation and resource
 checks. It limits request bodies to 1 MiB. Support also accepts cryptographically
 verified visitor sessions; its existing session/grant/conversation checks remain.
-WhatsApp derives the site from persisted conversation metadata and verifies that
-the message belongs to that conversation, never a caller-supplied payer.
+The legacy `integrations/whatsapp/agent` submitter in that historical inventory
+has since been [retired](LEGACY_AGENT_CHANNELS.md); it no longer starts inference.
 Oversized route context/persistence helpers and tool schemas were extracted into
 bounded files without replacing their backend behavior.
 

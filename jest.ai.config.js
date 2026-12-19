@@ -14,6 +14,7 @@ export default {
     '<rootDir>/src/lib/services/channels/__tests__/audio-routing.test.ts',
     '<rootDir>/src/lib/services/channels/__tests__/audio-message-routing.test.ts',
     '<rootDir>/src/lib/services/channels/__tests__/ChannelSendService.test.ts',
+    '<rootDir>/src/lib/services/channels/__tests__/channel-send-*.test.ts',
     '<rootDir>/src/lib/services/whatsapp/__tests__/WhatsAppSendService.test.ts',
     '<rootDir>/src/lib/services/whatsapp/__tests__/zavu-template-delivery.test.ts',
     '<rootDir>/src/lib/services/zavu/__tests__/templates.test.ts',

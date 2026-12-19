@@ -108,3 +108,14 @@ it("counts social overage against shared add-ons and denies commission without c
   ] });
   await expect(requireActivationLicense("site", "channel", expected)).rejects.toMatchObject({ code: "ACCOUNT_LIMIT" });
 });
+it('requires an explicit paid slot for a custom connection on Credits Monthly', async () => {
+  const projection = { effective_plan: 'credits', social_media: Array.from({ length: 3 }, () => ({ isActive: true, license_suspended: false })),
+    channels: { connections: [{ ...channels.connections[0], license_suspended: false }] } };
+  (getSiteLicensedResources as jest.Mock).mockResolvedValue(projection);
+  billing = { plan: 'credits', addons_count: 0, stripe_subscription_id: null };
+  await expect(requireActivationLicense('site', 'channel', expected)).rejects.toMatchObject({ code: 'ACCOUNT_LIMIT' });
+  billing.addons_count = 1;
+  await expect(requireActivationLicense('site', 'channel', expected)).resolves.toBeDefined();
+  (getSiteLicensedResources as jest.Mock).mockResolvedValue({ ...projection, effective_plan: 'commission', social_media: [] });
+  await expect(requireActivationLicense('site', 'channel', expected)).rejects.toMatchObject({ code: 'ACCOUNT_LIMIT' });
+});

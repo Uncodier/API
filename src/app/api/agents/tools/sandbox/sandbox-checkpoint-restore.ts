@@ -63,6 +63,7 @@ export function sandboxRestoreCheckpointTool(sandbox: Sandbox, requirementId?: s
   const instanceId = toolsCtx?.instance_id;
   return {
     name: 'sandbox_restore_checkpoint',
+    requiredByAction: { restore: ['commit_sha'] },
     description:
       'List or restore git state inside the Vercel Sandbox only (does not change GitHub). Use action=list to see recent commits on the current branch with checkpoint labels; use action=restore with commit_sha to reset the workspace to that commit (git reset --hard). Destructive: uncommitted changes are discarded unless force=true. After a successful restore, the current tree is uploaded to Supabase Storage (same archive as checkpoints) when requirement_id is in context. Pair with sandbox_push_checkpoint after fixing if you need origin updated.',
     parameters: {

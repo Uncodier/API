@@ -100,3 +100,12 @@ it('does not reinterpret an inactive sender or an ambiguous duplicate slot as th
   const channels = { connections: [row('old', { enabled: false, zavu_sender_id: 'shared' }), row('new', { zavu_sender_id: 'shared' })] };
   expect(() => textRoutes(channels)).toThrow('Ambiguous WhatsApp sender');
 });
+
+
+it('requires a pinned paid sender without default selection, even with just one candidate', () => {
+  const channels = { connections: [row('paid')], whatsapp: legacy };
+  const inventory = textRoutes(channels);
+  expect(textRoutePlan(inventory, {}, {}, [], channels, false)).toEqual([]);
+  expect(textRoutePlan(inventory, { connection_id: 'legacy:whatsapp' }, {}, [], channels, false)).toEqual([]);
+  expect(textRoutePlan(inventory, {}, { connection_id: 'paid' }, [], channels, false)).toEqual([inventory[0]]);
+});

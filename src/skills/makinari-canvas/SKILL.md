@@ -11,7 +11,7 @@ Work on the actual workspace composition from the current Robots conversation. K
 
 ## Instructions
 1. Use the native `canvas` tool for workspace compositions. “Launch v 13” is a title, not necessarily revision 13. For edits to an existing Canvas, use a pinned editor selection, an editor link, or one full title in double quotes in the user's own request. If the title is unquoted or ambiguous, ask for a link or a quoted title; never pick a partial match or quote it on the user's behalf.
-2. For timed captions, read the existing clip references. Use composition intervals, not raw source offsets. Respect trims, uncovered intervals and partial transcripts. Do not invent word timings or start paid analysis.
+2. For transcription or timed captions, call canvas even when no transcript is provided. The live editor handles explicitly confirmed workspace video transcription. Otherwise use existing clip references only. Respect trims, uncovered intervals and partial transcripts. Do not invent word timings or initiate a charge from a prompt.
 3. Add only the requested layers. Preserve unrelated source, tracks, asset references and the original video. Do not generate a replacement HTML file or movie. A pinned revision is for inspection, not overwriting.
 4. Distinguish a verified saved revision from a request, draft, conflict or uncertain outcome. Do not replay an uncertain save. If evidence is missing, explain that separately from write access.
 

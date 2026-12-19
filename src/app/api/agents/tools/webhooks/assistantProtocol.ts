@@ -9,6 +9,7 @@ export interface WebhooksToolParams {
 export const webhooksTool = () => {
   return {
     name: 'webhooks',
+    requiredByAction: { create: { required: ['url', 'events'], properties: { events: { minItems: 1 } } } },
     description: 'Manage webhooks. Use action="list" to get all webhooks. Use action="create" with url and events (array of strings) to register a new webhook.',
     parameters: {
       type: 'object',

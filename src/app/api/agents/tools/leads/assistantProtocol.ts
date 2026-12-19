@@ -50,9 +50,13 @@ export interface LeadsToolParams {
 export function leadsTool(site_id: string, user_id?: string) {
   return {
     name: 'leads',
+    requiredByAction: {
+      create: ['name', 'email'], update: ['lead_id'], identify: ['visitor_id'],
+      qualify: { required: ['status'], anyOf: ['lead_id', 'email', 'phone'].map(field => ({ required: [field] })) },
+    },
     argumentPolicy: { normalizeListSortOrder: true, publicEnums: { 'arguments.sort_order': ['asc', 'desc'] } },
     description:
-      'Manage leads. Use action="create" to create a new lead (requires name, email). Use action="update" to update an existing lead (requires lead_id). Use action="list" to get leads with filters. Use action="qualify" to change status (requires status). Use action="identify" to identify a visitor (requires visitor_id).',
+      'Manage leads. Use action="create" to create a new lead (requires name, email). Use action="update" to update an existing lead (requires lead_id). Use action="list" to get leads with filters. Use action="qualify" to change status (requires status and one of lead_id, email or phone). Use action="identify" to identify a visitor (requires visitor_id).',
     parameters: {
       type: 'object',
       properties: {

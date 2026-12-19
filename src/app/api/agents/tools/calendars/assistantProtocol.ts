@@ -24,6 +24,14 @@ export type CalendarsToolParams = {
 export function calendarsTool(current_site_id?: string) {
   return {
     name: 'calendars',
+    requiredByAction: {
+      get: { anyOf: ['query', 'user_id', 'catalog_item_id', 'calendar_id'].map(field => ({ required: [field] })) },
+      update_member_calendar: { allOf: [
+        { anyOf: [{ required: ['user_id'] }, { required: ['query'] }] },
+        { anyOf: ['availability', 'days', 'timezone', 'enabled'].map(field => ({ required: [field] })) },
+      ] },
+      update_service_schedule: { required: ['catalog_item_id', 'timezone'], anyOf: [{ required: ['availability'] }, { required: ['days'] }] },
+    },
     description:
       'Find and configure team members, personal calendars/working hours, round-robin team calendars, and reservable catalog services in one tool. Use action="list" first (optional query="Mauricio") to see people, their weekly hours, team calendars, company business_hours, and bookable services. Use action="update_member_calendar" to set a person\'s hours and lunch breaks. Use action="update_team_calendar" ONLY for shared round-robin calendars. DO NOT use update_team_calendar for catalog services or individuals. Use action="update_service_schedule" for catalog items with is_reservation=true. Do NOT use scheduling to change weekly hours — scheduling only books a specific appointment.',
     parameters: {

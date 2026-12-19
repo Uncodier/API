@@ -1,3 +1,4 @@
+import { allowsDefaultChannels } from '@/lib/billing/default-channels';
 import { randomUUID } from "node:crypto";
 import { assertAutomationSendAllowed, AutomationSendSuppressed, ownedOutreachReference } from '@/lib/services/channels/automation-send-guard';
 import { supabaseAdmin } from "@/lib/database/supabase-server";
@@ -62,6 +63,7 @@ async function resolveVoiceSender(siteId: string, selectedConnectionId?: string,
     }
     return { connectionId: selectedConnectionId, senderId: selectedSenderId };
   }
+  if (!allowsDefaultChannels(data)) throw Object.assign(new Error('Select an explicitly licensed Voice sender.'), { status: 403 });
   const connection = connections.find(
     (candidate) =>
       candidate.type === "voice"
@@ -378,7 +380,7 @@ async function placeTrackedVoiceCallAttempt(
       additionalContext,
       followUpContext: followUp.context,
     });
-    await requireLicensedChannel(input.siteId, 'voice', connectionId, senderId);
+    await requireLicensedChannel(input.siteId, 'voice', connectionId, senderId, undefined, input.selectedConnectionId === undefined);
     await assertAutomationSendAllowed({ [ownedOutreachReference]: input[ownedOutreachReference], site_id: input.siteId, message_id: input.messageId,
       conversation_id: input.conversationId, message: input.greeting ?? input.objective });
     callPlacementAttempted = true;

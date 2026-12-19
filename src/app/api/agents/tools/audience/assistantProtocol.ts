@@ -273,6 +273,7 @@ export function audienceTool(siteId: string, userId: string, instanceId: string)
 
   return {
     name: 'audience',
+    requiredByAction: { create: ['name'], get: ['audience_id'], delete: ['audience_id'] },
     description: `Build and manage reusable lead audiences.
 
 Actions:

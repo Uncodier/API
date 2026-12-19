@@ -206,6 +206,21 @@ it('does not deliver the private answer when transcript permission changes durin
   expect(wire).not.toContain('canvas_receipt');expect(db.versions).toEqual([db.source]);
 });
 
+it('binds a confirmed transcription directly to its actor without giving the selector to a workflow model',async()=>{
+  db.state.media=false;
+  const hint={canvas_id:db.canvas,version:1,selection:[],read_only:false,speech:{layer:'take',mode:'bold'}};
+  const response=await POST(new NextRequest('https://api.example.invalid/api/robots/instance/assistant/canvas',{method:'POST',
+    headers:{Authorization:`Bearer ${db.token}`},body:JSON.stringify({instance_id:instanceId,site_id:siteId,request_id:randomUUID(),
+      message:'Transcribe this video and add captions',canvas_hint:hint})}));
+  const wire=await response.text();
+  expect(workflowResult).toEqual({execution_status:'canvas_requested',instance_id:instanceId,user_log_id:db.state.actionId});
+  expect(beginRecoveryStep).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(jest.mocked(start).mock.calls)).not.toContain(db.canvas);
+  expect(host.executor).not.toHaveBeenCalled();expect(provider).not.toHaveBeenCalled();
+  expect(wire).toContain('transcription_disabled');expect(wire).not.toContain(db.asset);
+  expect(db.versions).toEqual([db.source]);
+});
+
 it('a retry with the original request ID cannot repeat a private edit or replay the answer',async()=>{
   const id=randomUUID(), message=`Add captions to "${db.title}".`;
   ordinaryModel();privateModel(true);db.state.journalAvailable=false;

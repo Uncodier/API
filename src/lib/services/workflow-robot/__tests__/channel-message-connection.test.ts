@@ -27,7 +27,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   connections = [];
   rpc.mockImplementation(() => ({ abortSignal: async () => ({ error: null, data: {
-    social_media: [], effective_plan: 'engine', channels: { connections: connections.map(c => ({ license_suspended: false, ...c })) },
+    social_media: [], legacy_channels_allowed: true, effective_plan: 'engine', channels: { connections: connections.map(c => ({ license_suspended: false, ...c })) },
   } }) }));
   deliveries = [{ site_id: siteId, conversation_id: conversationId,
     zavu_call_id: messageId, zavu_sender_id: 'sender-2' }];

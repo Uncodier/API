@@ -40,7 +40,7 @@ These hit Makinari, not your app. Each route validates the provider signature â€
 | Provider | Route (approx.) | Auth |
 | :--- | :--- | :--- |
 | Stripe | `/api/integrations/stripe/webhook` | Stripe-Signature |
-| WhatsApp / Twilio | `/api/integrations/whatsapp/webhook` | Twilio request validation |
+| WhatsApp / Meta (legacy inbound history only) | `/api/integrations/whatsapp/webhook` | Meta signature and operator-bound recipient/site |
 | AgentMail | `/api/integrations/agentmail/.../webhook` | Svix |
 | Zavu | `/api/integrations/zavu/webhook` | HMAC |
 | Outstand | `/api/integrations/outstand/webhooks` | HMAC |

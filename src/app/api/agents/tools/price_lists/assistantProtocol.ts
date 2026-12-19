@@ -14,6 +14,7 @@ export interface PriceListsToolParams {
 export function priceListsTool(current_site_id?: string) {
   return {
     name: 'price_lists',
+    requiredByAction: { get: ['id'] },
     description:
       'Read price lists and their items. Use action="list" to find price lists for the site. Use action="get" with the price list UUID to get the list and all its overridden catalog prices (price_list_items).',
     parameters: {

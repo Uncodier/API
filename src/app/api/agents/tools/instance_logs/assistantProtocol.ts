@@ -19,11 +19,12 @@ function parseDetailsField(details: CreateInstanceLogParams['details']) {
 export function instanceLogsTool(site_id: string, user_id?: string, instance_id?: string) {
   return {
     name: 'instance_logs',
+    requiredByAction: { create: ['log_type', 'level', 'message'] },
     description: 'Logs important events or retrieves the history of logs for a specific instance/site. Use action="create" to save a new log entry, or action="list" to retrieve logs.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'list'], description: 'Action to perform. Default is "create"' },
+        action: { type: 'string', enum: ['create', 'list'], default: 'create', description: 'Action to perform. Default is "create"' },
         instance_id: { type: 'string', description: 'ID of the related instance (optional). Defaults to the current instance.' },
         user_id: { type: 'string', description: 'ID of the related user (optional). Defaults to the current user.' },
         log_type: { type: 'string', description: 'Type of log (e.g. system, agent_action, tool_call). user_action is reserved for authenticated external input. (required for create)' },

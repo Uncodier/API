@@ -114,3 +114,26 @@ test('caller cancellation rejects even when the RPC transport ignores abort', as
   controller.abort();
   await expect(pending).rejects.toMatchObject({ status: 503 });
 });
+
+it('allows a paid explicit sender, never a default or legacy alias, on a restricted site', async () => {
+  (supabaseAdmin.rpc as jest.Mock).mockReturnValue(rpcResult({ ...projection(), effective_plan: 'credits', legacy_channels_allowed: false }));
+  await expect(resolveDeliveryRoutes(input.site_id, { channel: 'telegram' })).rejects.toThrow(/explicitly licensed/);
+  await expect(resolveDeliveryRoutes(input.site_id, { channel: 'email', connection_id: 'legacy:email' })).rejects.toThrow(/explicitly licensed/);
+  expect(sendChannelMessage).not.toHaveBeenCalled();
+  expect(await sendExactDelivery(input)).toMatchObject({ success: true });
+  expect(sendChannelMessage).toHaveBeenCalledWith(expect.objectContaining({ senderId: raw.zavu_sender_id }));
+});
+
+
+it('strips legacy aliases even from an older or inconsistent RPC result, without losing web or the paid inventory', async () => {
+  for (const permission of [undefined, null, false, 'true']) {
+    const projected = projection();
+    (supabaseAdmin.rpc as jest.Mock).mockReturnValue(rpcResult({ ...projected,
+      effective_plan: 'commission', legacy_channels_allowed: permission,
+      channels: { ...projected.channels, web: { enabled: true }, email: { status: 'active', email: 'legacy@example.test' } },
+    }));
+    expect((await getSiteLicensedResources(input.site_id)).channels).toEqual({ ...projected.channels, web: { enabled: true } });
+    expect((await sendExactDelivery({ ...input, channel: 'email', connection_id: 'legacy:email', to: 'recipient@example.test' })).success).toBe(false);
+  }
+  expect(sendChannelMessage).not.toHaveBeenCalled();
+});

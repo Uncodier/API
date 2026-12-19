@@ -4,7 +4,9 @@ type Resource = Record<string, any>;
 export interface LicensedResources {
   social_media: Resource[];
   channels: Resource & { connections: Resource[] };
-  effective_plan: 'commission' | 'engine' | 'foundry' | 'enterprise';
+  /** Raw billing policy: an expired monthly binding remains restricted. */
+  legacy_channels_allowed?: boolean;
+  effective_plan: 'commission' | 'credits' | 'engine' | 'foundry' | 'enterprise';
 }
 
 export class ResourceLicenseError extends Error {
@@ -53,10 +55,18 @@ export async function getSiteLicensedResources(siteId: string, signal?: AbortSig
     signal.throwIfAborted();
     if (error || !object(data) || !resources(data.social_media) || !object(data.channels)
       || !resources(data.channels.connections)
-      || !['commission', 'engine', 'foundry', 'enterprise'].includes(data.effective_plan)
+      || !['commission', 'credits', 'engine', 'foundry', 'enterprise'].includes(data.effective_plan)
       || data.social_media.some(row => row.isActive != null && ![true, false, 0, 1].includes(row.isActive))
       || data.channels.connections.some(row => row.status != null && typeof row.status !== 'string')) {
       throw new ResourceLicenseError();
+    }
+    // Defense for old or inconsistent projections during rollout: no alias can
+    // resolve through an exact legacy ID without positive raw-SKU permission.
+    // Do not change social inventory or persisted settings.
+    if (data.legacy_channels_allowed !== true || data.effective_plan === 'credits') {
+      const { connections, web, website_chat } = data.channels;
+      return { ...data, channels: { connections, ...(web !== undefined ? { web } : {}),
+        ...(website_chat !== undefined ? { website_chat } : {}) } } as LicensedResources;
     }
     return data as LicensedResources;
   } catch {
@@ -78,9 +88,10 @@ export async function requireLicensedSocialAccounts(siteId: string, accountIds: 
 }
 
 export async function requireLicensedChannel(siteId: string, channel: string, connectionId: string,
-  senderId?: string, signal?: AbortSignal): Promise<Resource> {
+  senderId?: string, signal?: AbortSignal, implicit = false): Promise<Resource> {
   if (typeof connectionId !== 'string' || !connectionId) throw new ResourceLicenseError();
-  const { channels } = await getSiteLicensedResources(siteId, signal);
+  const { channels, legacy_channels_allowed, effective_plan } = await getSiteLicensedResources(siteId, signal);
+  if (implicit && (legacy_channels_allowed !== true || effective_plan === 'credits')) throw new ResourceLicenseError();
   const matches = channels.connections.filter(row => row.id === connectionId && row.type === channel);
   const row = matches[0];
   if (matches.length !== 1 || !isLicensedChannelConnection(channel, row)

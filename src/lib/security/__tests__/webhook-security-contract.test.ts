@@ -19,7 +19,7 @@ describe('webhook security contract', () => {
       'src/app/api/integrations/whatsapp/webhook/post-handler.ts'
     );
     expect(handler).toContain("request.headers.get('x-hub-signature-256')");
-    expect(handler).toContain("request.text()");
+    expect(handler).toContain("readBoundedText(request,");
     expect(handler.indexOf('hasValidMetaSignature(rawBody, signature)'))
       .toBeLessThan(handler.indexOf('await processMessage('));
   });

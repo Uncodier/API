@@ -178,10 +178,10 @@ it('preserves a terminal billing error for the tool host and never attempts a re
 });
 
 it.each([
-  { action: 'create', title: 'New document', category_name: 'Programs' },
+  { action: 'create', title: 'New document', category_id: categoryId, category_name: 'Programs' },
   { action: 'update', record_id: recordId, title: 'New title', query: 'find related records' },
   { action: 'delete', record_id: recordId, data_filter: { region: 'west' } },
-  { action: 'bulk_create', items: [{ title: 'New document' }], data_filter: { region: 'west' } },
+  { action: 'bulk_create', items: [{ title: 'New document', category_id: categoryId }], data_filter: { region: 'west' } },
 ])('rejects a read-only field on an otherwise valid $action without starting a write', async args => {
   const beforeEffect = jest.fn().mockResolvedValue(undefined);
   for (const target of [tool, recordTool(site, actor, beforeEffect)]) {

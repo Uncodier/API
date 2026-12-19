@@ -21,7 +21,7 @@ function confirmedReceipt(receipt: unknown, email: string): receipt is Receipt {
     && typeof r.messageId === 'string' && !!r.messageId.trim()
     && r.recipient === email && typeof r.sent_at === 'string' && Number.isFinite(Date.parse(r.sent_at));
 }
-const safeSkips = new Set(['INVALID_REQUEST', 'SITE_CONFIG_NOT_FOUND', 'RATE_LIMITED', 'EMAIL_NOT_CONFIGURED']);
+const safeSkips = new Set(['INVALID_REQUEST', 'SITE_CONFIG_NOT_FOUND', 'RATE_LIMITED', 'EMAIL_NOT_CONFIGURED', 'EXPLICIT_CHANNEL_REQUIRED']);
 
 /** Caller must verify the internal service credential before invoking this module. */
 export async function dispatchSetupEmail({ operation_key, payload }: SetupEmailRequest) {

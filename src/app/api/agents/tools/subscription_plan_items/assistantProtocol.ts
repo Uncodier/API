@@ -18,6 +18,7 @@ export interface SubscriptionPlanItemsToolParams {
 export function subscriptionPlanItemsTool(current_site_id?: string) {
   return {
     name: 'subscription_plan_items',
+    requiredByAction: { create: ['plan_catalog_item_id', 'digital_catalog_item_id'], delete: ['id'] },
     description:
       'Manage mappings between a subscription plan and its included digital assets. Use action="create" to map a digital asset to a plan. Use action="list" to read existing mappings. Use action="delete" to remove a mapping.',
     parameters: {

@@ -1,3 +1,4 @@
+import { allowsDefaultChannels } from '@/lib/billing/default-channels';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { getSiteLicensedResources, isLicensedChannelConnection } from '@/lib/billing/licensed-resources';
 
@@ -7,7 +8,7 @@ export class AudioRoutingError extends Error {
 }
 
 export type AudioRouting =
-  | { kind: 'zavu'; connectionId: string; senderId: string }
+  | { kind: 'zavu'; connectionId: string; senderId: string; implicit?: true }
   | { kind: 'legacy-whatsapp'; connectionId: 'legacy:whatsapp' };
 
 type RoutingInput = {
@@ -64,7 +65,11 @@ export async function resolveAudioRouting(input: RoutingInput): Promise<AudioRou
     selected = ids.values().next().value;
   }
 
-  const { channels } = await getSiteLicensedResources(input.siteId);
+  const resources = await getSiteLicensedResources(input.siteId);
+  const { channels } = resources;
+  if ((selected === undefined || selected.startsWith('legacy:')) && !allowsDefaultChannels(resources)) {
+    throw new AudioRoutingError('Audio requires an explicitly licensed sender');
+  }
   const legacyAllowed = input.allowLegacyWhatsApp === true && input.channel === 'whatsapp'
     && conversation.custom_data?.channel_delivery !== true;
   if (selected?.startsWith('legacy:') || (selected === undefined && legacyAllowed)) {
@@ -92,5 +97,5 @@ export async function resolveAudioRouting(input: RoutingInput): Promise<AudioRou
     || channels.connections.filter(row => row.id === usable[0]?.id).length !== 1) {
     throw new AudioRoutingError();
   }
-  return { kind: 'zavu', connectionId: usable[0].id, senderId: usable[0].zavu_sender_id };
+  return { kind: 'zavu', connectionId: usable[0].id, senderId: usable[0].zavu_sender_id, ...(selected === undefined ? { implicit: true as const } : {}) };
 }

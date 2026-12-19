@@ -22,6 +22,7 @@ export interface InstanceToolParams {
 export function instanceTool(site_id: string, instance_id?: string, user_id?: string) {
   return {
     name: 'instance',
+    requiredByAction: { create: ['activity'], ...(!instance_id && { update: ['instance_id'] }) },
     description: 'Manage AI assistant instances: create an instance for an activity, read or list instances, or update an instance. Rename only when the user asks for a title change. A generic title or change of topic is not a reason to call this tool.',
     parameters: {
       type: 'object',

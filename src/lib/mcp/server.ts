@@ -20,7 +20,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { shouldUseRemoteApi } from '@/lib/mcp/remote-client';
 import { DEFAULT_MCP_INSTANCE_ID, mcpContextSchema } from '@/lib/mcp/context';
-import { argumentCorrectionOutcome, confirmsArgumentCorrection, prepareToolArguments } from '@/lib/tools/argument-contract';
+import { argumentCorrectionOutcome, confirmsArgumentCorrection, prepareToolArguments, withActionRequirements, type ActionRequirements } from '@/lib/tools/argument-contract';
 import { invalidArgumentsResult, type DirectArgumentOverride } from '@/lib/mcp/invalid-arguments';
 
 /**
@@ -135,6 +135,7 @@ function topLevelIssue(schema: Record<string, unknown>, args: Record<string, unk
 export function getInputSchema(tool: {
   name: string;
   description?: string;
+  requiredByAction?: ActionRequirements;
   parameters?: Record<string, unknown> | z.ZodType<unknown>;
 }): Record<string, unknown> {
   const params = tool.parameters;
@@ -149,7 +150,7 @@ export function getInputSchema(tool: {
       $refStrategy: 'none',
     }) as Record<string, unknown>;
   }
-  return (params as Record<string, unknown>) ?? { type: 'object', properties: {} };
+  return withActionRequirements(params as Record<string, unknown>, tool.requiredByAction);
 }
 
 // Stateless HTTP proxy: never substitute a local catalog after remote admission fails.

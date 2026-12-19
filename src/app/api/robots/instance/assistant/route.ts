@@ -164,6 +164,10 @@ export async function POST(request: NextRequest) {
       checkedParent=parent;
     }
     const executionRouting = site_id_for_validation ? await admitAssistantRouting(site_id_for_validation) : undefined;
+    if (canvasContext?.speech && (!verifiedUserId || executionRouting?.payer !== 'platform')) {
+      return NextResponse.json({execution_started:false,error:{code:'transcription_disabled',
+        message:'Timed transcription requires an approved platform speech route. No audio was sent.'}},{status:403});
+    }
     if (site_id_for_validation && executionRouting) {
       const hasCredits = await validateAssistantInferenceAdmission(site_id_for_validation, executionRouting);
       if (!hasCredits) {
@@ -292,7 +296,11 @@ export async function POST(request: NextRequest) {
     // requirement execution, even for its owner. Changes and explicit retries go
     // through the requirements command queue, which arbitrates execution claims.
     // Start the interactive workflow with the trusted action identity only.
-    const workflowRun = await start(runAssistantWorkflow, [
+    const workflowRun = canvasContext?.speech && ownerProof && executionRouting && verifiedUserId
+      ? await start((await import('./canvas-speech-workflow')).runCanvasSpeechWorkflow,[{
+        instanceId,siteId,userId:verifiedUserId,userMessageLogId:userAction.id,generation:0,
+      },executionRouting])
+      : await start(runAssistantWorkflow, [
       instanceId,
       message,
       siteId,

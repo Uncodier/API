@@ -79,6 +79,7 @@ Read these first when changing the code-agent harness:
 - [CORS preflight admission](./CORS_PREFLIGHT_RATE_LIMITS.md) — independent preflight budgets and Finder `429` diagnosis.
 
 ## Active integration guides
+- [Legacy project agent channels](LEGACY_AGENT_CHANNELS.md) — raw send admission, inbox ownership, retired Meta utilities and callback rollout.
 - [Manual-disabled connection execution](./MANUAL_DISABLED_EXECUTION.md) — companion projection guards, inbound history, Voice tool admission, wildcard denial and residual boundaries.
 - [Trial execution resource freshness](./STARTUP_TRIAL_EXECUTION.md) — fail-closed live license projection at outgoing channel, social, outreach and voice boundaries; coordinated database rollout.
 

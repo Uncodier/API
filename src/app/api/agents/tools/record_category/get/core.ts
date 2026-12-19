@@ -20,7 +20,8 @@ export async function getRecordCategoriesCore(siteId: string, params: unknown) {
   let query = supabaseAdmin
     .from('record_categories')
     .select('*', { count: 'exact' })
-    .eq('site_id', siteId);
+    .eq('site_id', siteId)
+    .is('deleted_at', null);
 
   if (validated.category_id) {
     query = query.eq('id', validated.category_id);

@@ -13,6 +13,7 @@ export interface PassRedeemableItemsToolParams {
 export function passRedeemableItemsTool(current_site_id?: string) {
   return {
     name: 'pass_redeemable_items',
+    requiredByAction: { create: ['pass_catalog_item_id', 'reservable_catalog_item_id'], delete: ['id'] },
     description:
       'Manage which reservable items can be booked using a specific pass. Use action="create" to link a pass (digital_subtype="pass") to a reservable item (is_reservation=true). Use action="list" to view links, and "delete" to remove them.',
     parameters: {

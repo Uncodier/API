@@ -35,6 +35,7 @@ export interface CompaniesToolParams {
 export function companiesTool() {
   return {
     name: 'companies',
+    requiredByAction: { create: ['name'], update: ['company_id'], delete: ['company_id'] },
     description:
       'Manage companies (e.g. vendors, partners, clients). Use action="create" to record a new company. Use action="update" to modify a company. Use action="list" to search companies. Use action="delete" to remove a company record.',
     parameters: {

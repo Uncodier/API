@@ -76,6 +76,16 @@ describe('Azure direct transcription adapter', () => {
   });
   afterEach(() => { jest.restoreAllMocks(); });
 
+  it('requests segment timing only on explicit timed calls and preserves the returned source intervals',async()=>{
+    const segments=[{start:0.2,end:1.5,text:'Hello'}];
+    fetchMock.mockResolvedValue(Response.json({text:'Hello',segments}));
+    const result=await transcribeAudioBuffer({buffer:Buffer.from('sample'),contentType:'audio/wav',timedSegments:true},env);
+    expect(result).toMatchObject({success:true,segments});
+    const form=fetchMock.mock.calls[0][1].body as FormData;
+    expect(form.get('response_format')).toBe('verbose_json');
+    expect(form.get('timestamp_granularities[]')).toBe('segment');
+  });
+
   it('uploads original OGG bytes as multipart to Azure with no gateway headers or invented cost', async () => {
     const buffer = Buffer.from('test OGG bytes');
     fetchMock.mockResolvedValue(Response.json({ text: ' Transcripción ', usage: { duration: 2 } },

@@ -57,13 +57,13 @@ beforeEach(() => {
   search.mockResolvedValue({success:true, data:{answer:'Observed answer', results:[]}} as any);
 });
 
-it.each([{action:'create'}, {action:'create',title:''}, {action:'update',record_id:row}, {action:'update',record_id:'not-uuid',title:'Try'},
-  {action:'create',title:'Try',category_id:'not-uuid'}, {action:'create',title:'Try',items:[]}, {action:'update',record_id:row,node_id:row},
-  {action:'create',title:'Try',content:'One',text:'Other'}])('rejects invalid record args as correctable before any effect', async args => {
+it.each([{action:'create',title:'No category'}, {action:'create',category_id:row,title:''}, {action:'update',record_id:row}, {action:'update',record_id:'not-uuid',title:'Try'},
+  {action:'create',title:'Try',category_id:'not-uuid'}, {action:'create',category_id:row,title:'Try',items:[]}, {action:'update',record_id:row,node_id:row},
+  {action:'create',category_id:row,title:'Try',content:'One',text:'Other'}])('rejects invalid record args as correctable before any effect', async args => {
   const f = fixture();
   expect((await f.call('record', args)).reply.result).toMatchObject({code:'INVALID_TOOL_ARGUMENTS', executed:false, effectStarted:false, recovery:{action:'fix_arguments'}});
   expect(f.gate).not.toHaveBeenCalled(); expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled(); expect(insert).not.toHaveBeenCalled();
-  const {msg} = await f.call('record', {action:'create',title:'Fixed'});
+  const {msg} = await f.call('record', {action:'create',category_id:randomUUID(),title:'Fixed'});
   expect(f.gate).toHaveBeenCalledTimes(1); expect(insert).toHaveBeenCalledTimes(1); f.host.assertHistory([msg], []);
 });
 
@@ -98,7 +98,7 @@ it('executes the last A transition after B on the same orphan row; a later A/A i
 });
 
 it('does not invent a matching operation for a legacy receipt or cross the gate for the ambiguous write', async () => {
-  const args = {action:'create',title:'inventory'};
+  const args = {action:'create',category_id:randomUUID(),title:'inventory'};
   const first = await fixture().call('record',args);
   delete first.reply.result.orphan_effect_receipt;
   const f = fixture(jest.fn(ok),[first.request,{...first.msg,content:JSON.stringify(first.reply)}],true);

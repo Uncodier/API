@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
+import { ResourceLicenseError } from '@/lib/billing/licensed-resources';
+import { BodyTooLargeError, readBoundedText } from '@/lib/security/request-body';
 import { recordTelemetry } from '@/lib/status/telemetry';
 import {
   claimProviderWebhookEvent,
@@ -11,13 +14,12 @@ type MessageProcessor = (
   message: any,
   phoneNumber: string,
   businessAccountId: string,
-  siteId?: string,
-  agentId?: string,
+  siteId: string,
 ) => Promise<{ success: boolean } | null>;
 
 function hasValidMetaSignature(rawBody: string, signature: string | null): boolean {
   const secret = process.env.WHATSAPP_APP_SECRET;
-  if (!secret || !signature || !signature.startsWith('sha256=')) return false;
+  if (!secret || !signature || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
   const expected = `sha256=${crypto
     .createHmac('sha256', secret)
     .update(rawBody)
@@ -31,7 +33,7 @@ export async function handleMetaWebhookPost(
   processMessage: MessageProcessor,
 ) {
   try {
-    const rawBody = await request.text();
+    const rawBody = await readBoundedText(request, 1024 * 1024);
     const signature = request.headers.get('x-hub-signature-256');
     if (!process.env.WHATSAPP_APP_SECRET) {
       console.error('[WhatsApp webhook] WHATSAPP_APP_SECRET is not configured');
@@ -57,35 +59,37 @@ export async function handleMetaWebhookPost(
         { status: 400 },
       );
     }
-    const siteId = request.nextUrl.searchParams.get('site_id');
-    const agentId = request.nextUrl.searchParams.get('agent_id');
-    if (
-      !siteId
-      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(siteId)
-    ) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid site_id parameter' },
-        { status: 400 },
-      );
+    if (body?.object !== 'whatsapp_business_account' || !Array.isArray(body.entry)) {
+      return NextResponse.json({ success: false, error: 'Invalid webhook format' }, { status: 400 });
     }
-    if (!body?.object || !Array.isArray(body.entry)) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid webhook format' },
-        { status: 400 },
-      );
-    }
+
+    // Meta signs the body, not the callback query string. Only the server's
+    // registered callback and its paired sender ID can identify the project.
+    const configuredUrl = URL.canParse(process.env.WHATSAPP_WEBHOOK_URL || '')
+      ? new URL(process.env.WHATSAPP_WEBHOOK_URL!) : null;
+    const ids = configuredUrl?.searchParams.getAll('site_id') || [];
+    const siteId = ids.length === 1 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(ids[0]) ? ids[0] : null;
+    const numberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const requestSites = request.nextUrl.searchParams.getAll('site_id');
 
     for (const entry of body.entry) {
       if (!Array.isArray(entry?.changes)) continue;
       for (const change of entry.changes) {
         if (change?.field !== 'messages') continue;
-        const businessAccountId =
-          change.value?.metadata?.phone_number_id || 'unknown';
-        if (!Array.isArray(change.value?.messages)) continue;
+        if (!Array.isArray(change.value?.messages) || !change.value.messages.length) continue;
+        if (!siteId || !numberId || !/^\d{1,32}$/.test(numberId)) {
+          return NextResponse.json({ success: false, error: 'Webhook binding unavailable' }, { status: 503 });
+        }
+        if (requestSites.length !== 1 || requestSites[0] !== siteId || change.value.metadata?.phone_number_id !== numberId) {
+          return NextResponse.json({ success: false, error: 'Webhook binding mismatch' }, { status: 403 });
+        }
         for (const message of change.value.messages) {
-          if (!message?.from || !message?.type || typeof message.id !== 'string') {
-            continue;
+          if (typeof message?.from !== 'string' || !/^\d{1,16}$/.test(message.from)
+            || typeof message.type !== 'string' || !/^[a-z_]{1,40}$/.test(message.type)
+            || typeof message.id !== 'string' || !message.id || message.id.length > 512) {
+            return NextResponse.json({ success: false, error: 'Invalid webhook message' }, { status: 400 });
           }
+          await requireDefaultChannels(siteId);
           let claim: ProviderWebhookClaim;
           try {
             claim = await claimProviderWebhookEvent(
@@ -93,8 +97,8 @@ export async function handleMetaWebhookPost(
               message.id,
               `message.${message.type}`,
             );
-          } catch (error) {
-            console.error('[WhatsApp webhook] durable admission failed:', error);
+          } catch {
+            console.error('[WhatsApp webhook] Durable admission failed');
             return NextResponse.json(
               { success: false, error: 'Webhook admission unavailable' },
               { status: 503, headers: { 'Retry-After': '5' } },
@@ -111,9 +115,8 @@ export async function handleMetaWebhookPost(
             const result = await processMessage(
               message,
               message.from,
-              businessAccountId,
+              numberId,
               siteId,
-              agentId || undefined,
             );
             if (!result?.success) {
               throw new Error('WhatsApp message processing did not complete');
@@ -135,12 +138,9 @@ export async function handleMetaWebhookPost(
               message.id,
               claim.token,
               'failed',
-              error instanceof Error ? error.message : String(error),
-            ).catch((finishError) => {
-              console.error(
-                '[WhatsApp webhook] failed to record processing failure:',
-                finishError,
-              );
+              'WhatsApp message processing did not complete',
+            ).catch(() => {
+              console.error('[WhatsApp webhook] Failed to record processing failure');
             });
             throw error;
           }
@@ -152,7 +152,11 @@ export async function handleMetaWebhookPost(
       .catch(console.error);
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('[WhatsApp webhook] Processing failed:', error);
+    if (error instanceof ResourceLicenseError || error instanceof BodyTooLargeError) {
+      return NextResponse.json({ success: false, error: 'Webhook unavailable' },
+        { status: error instanceof ResourceLicenseError ? error.status : 413 });
+    }
+    console.error('[WhatsApp webhook] Processing failed');
     await recordTelemetry('integrations_whatsapp', 'down', 'WhatsApp Webhook error')
       .catch(console.error);
     return NextResponse.json(

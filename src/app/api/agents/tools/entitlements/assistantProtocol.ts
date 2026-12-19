@@ -25,6 +25,7 @@ export interface EntitlementsToolParams {
 export function entitlementsTool(current_site_id?: string) {
   return {
     name: 'entitlements',
+    requiredByAction: { get: ['id'], update: ['id'] },
     description:
       'Read and manage digital entitlements. Use action="list" to find entitlements by buyer or status. Use action="get" to read a single entitlement. Use action="update" to change status (e.g. to "revoked" or "used") or update expires_at. Do not invent grants here; entitlements are normally created via Stripe webhook after a checkout.',
     parameters: {

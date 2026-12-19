@@ -51,14 +51,12 @@ beforeEach(() => {
   process.env.AGENTMAIL_API_KEY = randomBytes(24).toString('hex');
   connections = [];
   smtpEmail = 'smtp@example.test';
-  inventory.mockReset();
-  zavu.mockReset().mockResolvedValue({ message: { id: 'zavu-id', status: 'queued' } });
-  from.mockImplementation(table => {
-    if (table !== 'settings') throw new Error(`Unexpected mutation of ${table}`);
-    return { select: () => ({ eq: () => ({ single: async () => ({ data: { channels: {
+  inventory.mockReset().mockImplementation(async () => ({
+    effective_plan: 'engine', legacy_channels_allowed: true, social_media: [], channels: {
       agent_email: { status: 'active', username: 'sender', domain: 'example.test' }, email: { email: smtpEmail }, connections,
-    } } }) }) }) };
-  });
+    },
+  }));
+  zavu.mockReset().mockResolvedValue({ message: { id: 'zavu-id', status: 'queued' } });
   (validateOutboundMedia as jest.Mock).mockResolvedValue(undefined);
   (resolveEmailMediaAttachment as jest.Mock).mockResolvedValue(attachment);
   agent.mockResolvedValue({ success: true, status: 'sent', email_id: 'provider-id', external_message_id: 'provider-id' });
@@ -66,8 +64,7 @@ beforeEach(() => {
 });
 
 function configureZavu(...eligibleInventory: Record<string, unknown>[]) {
-  connections = [zavuEmail];
-  inventory.mockResolvedValue({ channels: { connections: eligibleInventory }, social_media: [], effective_plan: 'engine' });
+  connections = eligibleInventory;
 }
 
 it('keeps AgentMail first even when Zavu is connected', async () => {
@@ -120,7 +117,7 @@ afterAll(() => { if (originalKey === undefined) delete process.env.AGENTMAIL_API
 it('reuses the saved tracking ID and preserves AgentMail message metadata without a tracking copy', async () => {
   await expect(sendEmailCore(params)).resolves.toMatchObject({ success: true, email_id: 'provider-id' });
   expect(agent).toHaveBeenCalledWith(expect.objectContaining({ trackingId: params.message_id, preserveMessageMetadata: true }));
-  expect(from).toHaveBeenCalledTimes(1);
+  expect(from).not.toHaveBeenCalled(); // No raw settings fallback or tracking mutation.
   expect(smtp).not.toHaveBeenCalled();
 });
 
@@ -149,7 +146,7 @@ it('still permits legacy text fallback without overwriting saved metadata', asyn
   agent.mockRejectedValue(new Error('provider unavailable'));
   await expect(sendEmailCore(params)).resolves.toMatchObject({ success: true, external_message_id: 'smtp-id' });
   expect(smtp).toHaveBeenCalledWith(expect.objectContaining({ trackingId: params.message_id }));
-  expect(from).toHaveBeenCalledTimes(1);
+  expect(from).not.toHaveBeenCalled(); // No raw settings fallback or tracking mutation.
 });
 
 it('reuses the saved ID on direct SMTP sends', async () => {
@@ -157,5 +154,30 @@ it('reuses the saved ID on direct SMTP sends', async () => {
   await sendEmailCore({ ...params, attachments: [attachment] });
   expect(agent).not.toHaveBeenCalled();
   expect(smtp).toHaveBeenCalledWith(expect.objectContaining({ trackingId: params.message_id, attachments: [attachment] }));
-  expect(from).toHaveBeenCalledTimes(1);
+  expect(from).not.toHaveBeenCalled(); // No raw settings fallback or tracking mutation.
+});
+
+
+it.each(['credits', 'commission'] as const)('rejects implicit AgentMail, SMTP and sole Zavu on restricted %s projection', async plan => {
+  inventory.mockResolvedValue({ effective_plan: plan, legacy_channels_allowed: false, social_media: [], channels: {
+    connections: [zavuEmail], agent_email: { status: 'active', username: 'sender', domain: 'example.test' }, email: { email: smtpEmail },
+  } });
+  await expect(sendEmailCore(params)).resolves.toMatchObject({ success: false, error: { code: 'EXPLICIT_CHANNEL_REQUIRED' } });
+  expect(agent).not.toHaveBeenCalled(); expect(zavu).not.toHaveBeenCalled(); expect(smtp).not.toHaveBeenCalled();
+  expect(from).not.toHaveBeenCalled();
+});
+
+it('denies a pre-migration or malformed policy, not a guess from effective_plan', async () => {
+  inventory.mockResolvedValue({ effective_plan: 'commission', social_media: [], channels: { connections: [zavuEmail] } });
+  await expect(sendEmailCore(params)).resolves.toMatchObject({ success: false, error: { code: 'EMAIL_CHANNEL_LOOKUP_FAILED' } });
+  expect(agent).not.toHaveBeenCalled(); expect(zavu).not.toHaveBeenCalled(); expect(smtp).not.toHaveBeenCalled();
+});
+
+it('cannot fall through to SMTP when legacy permission changes after AgentMail preparation', async () => {
+  agent.mockImplementationOnce(async () => {
+    inventory.mockResolvedValue({ effective_plan: 'commission', legacy_channels_allowed: false, social_media: [], channels: { connections: [] } });
+    throw new Error('unavailable');
+  });
+  await expect(sendEmailCore(params)).resolves.toMatchObject({ success: false, error: { code: 'EXPLICIT_CHANNEL_REQUIRED' } });
+  expect(smtp).not.toHaveBeenCalled();
 });

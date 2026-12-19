@@ -73,9 +73,26 @@ export interface CatalogCommerceToolParams extends Partial<Pick<BatchUpdateInput
   item_spec_id?: string;
 }
 
+// Omitted resource means item. A spec assignment is addressed by its pair, not an id.
+const specPair = ['catalog_item_id', 'item_spec_id'];
+const catalogTarget = {
+  allOf: [{ if: { required: ['resource'], properties: { resource: { const: 'catalog_item_spec' } } },
+    then: { required: specPair }, else: { required: ['id'] } }],
+};
+
 export function catalogCommerceTool(current_site_id?: string) {
   return {
     name: 'catalog_commerce',
+    requiredByAction: {
+      get: catalogTarget, update: catalogTarget, delete: catalogTarget,
+      create: { allOf: [
+        { if: { properties: { resource: { enum: ['item', 'modifier_group', 'tax', 'item_spec_category', 'item_spec'] } } }, then: { required: ['name'] } },
+        { if: { required: ['resource'], properties: { resource: { const: 'item_spec' } } }, then: { required: ['category_id'] } },
+        { if: { required: ['resource'], properties: { resource: { enum: ['modifier_group_item', 'item_modifier_group'] } } }, then: { required: ['catalog_item_id', 'modifier_group_id'] } },
+        { if: { required: ['resource'], properties: { resource: { const: 'catalog_item_tax' } } }, then: { required: ['catalog_item_id', 'tax_id'] } },
+        { if: { required: ['resource'], properties: { resource: { const: 'catalog_item_spec' } } }, then: { required: specPair } },
+      ] },
+    },
     argumentPolicy: { listPageSize: { action: 'list', field: 'limit' }, publicEnums: { 'arguments.status': ['active', 'archived'] } } as const,
     description:
       'Create, search, and manage catalog items, product modifiers, tech specs, and taxes. Default resource="item": use action="create"/"list"/"get"/"update" for products. For modifiers: resource="modifier_group", resource="modifier_group_item", resource="item_modifier_group". For specs: resource="item_spec_category", resource="item_spec", resource="catalog_item_spec". For taxes: resource="tax", resource="catalog_item_tax". Use get on an item with include_modifiers=true to read attached groups and options. If you need a category_id, use the "categories" tool to list and find the correct UUID. CRITICAL: A variant inherits its parent\'s availability; if a parent is archived or unavailable, you MUST NOT list, offer, or sell its variants. By default list/get returns only bookable items; to see archived ones, explicitly pass status="archived".',

@@ -316,6 +316,7 @@ async function actionTree(sandbox: Sandbox, args: { path?: string; max_depth?: n
 export function sandboxCodeSearchTool(sandbox: Sandbox, toolsCtx?: SandboxToolsContext) {
   return {
     name: 'sandbox_code_search',
+    requiredByAction: { grep: ['pattern'], find_symbol: ['pattern', 'lang'], vector_search: ['pattern'] },
     description:
       'Navigate and search the cloned repository inside the sandbox WITHOUT shelling out raw grep/find. Backed by ripgrep (text + file listing), ast-grep (AST-aware symbol search), and transformers.js (vector search). Actions: find_files | grep | find_symbol | tree | vector_search. Bootstrap runs once per sandbox on first call.',
     parameters: {

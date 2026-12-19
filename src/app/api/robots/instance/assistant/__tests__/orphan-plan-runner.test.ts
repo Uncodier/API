@@ -462,14 +462,15 @@ it.each(['failed', 'paused'])('continues the %s step with its actual receipt and
     return recordTurn(h, write)(ctx, messages);
   }).mockImplementationOnce(async (ctx, messages) => {
     expect(JSON.parse(messages.at(-1).content).orphan_effect_receipt.reused).toBe(true);
-    return h.reportTurn(ctx, messages, {status:'completed',summary:'Verified inventory. ' + 'row;'.repeat(300)});
+    return h.reportTurn(ctx, messages, {status:'completed',summary:'Verified inventory. ' + 'row;'.repeat(1100) + 'Final candidate'});
   });
   expect((await run()).executionStatus).toBe('checkpointed');
   expect((await run()).executionStatus).toBe('completed'); expect(write).toHaveBeenCalledTimes(1);
   h.processAssistantTurn.mockImplementationOnce(async (ctx, messages) => {
     const evidence = messages.at(-1);
     expect(evidence).toMatchObject({role:'user'});
-    for (const value of ['Prior completed steps', 'Verified inventory', id, '"output_is_preview":true', 'history in pages']) expect(evidence.content).toContain(value);
+    for (const value of ['Prior completed steps', 'Verified inventory', id, 'Final candidate', 'history in pages']) expect(evidence.content).toContain(value);
+    expect(evidence.content).not.toContain('"output_is_preview":true');
     expect(ctx.systemPrompt).not.toContain(id);
     return h.reportTurn(ctx, messages, {status:'completed',summary:'Review delivered'});
   });

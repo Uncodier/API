@@ -1,86 +1,18 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/database/supabase-server';
-import {
-  checkDomainExists,
-  createDomain,
-  createInbox,
-  CreateDomainParams,
-  CreateInboxParams,
-  CreateDomainResponse,
-  getDomainInfo,
-} from '@/lib/integrations/agentmail/agentmail-service';
+import { authenticateSetupUser, authorizeChannelSetup, channelSetupFailure, readChannelSetupBody, setupSiteId, SiteSetupError } from '@/lib/billing/channel-setup-access';
+import { createSiteDomain, createSiteInbox, boundDomain, domainName, inboxUsername, displayName as nameSchema, sharedDomain } from '@/lib/integrations/agentmail/provisioning';
+import { checkDomainExists, type CreateDomainResponse } from '@/lib/integrations/agentmail/agentmail-service';
 
-/**
- * POST handler for creating AgentMail inbox with domain verification
- * Handles domain creation if needed, inbox creation, and updates settings.channels.agent_email
- */
-export async function POST(request: NextRequest) {
+const setup = z.object({ siteId: setupSiteId, domain: domainName, username: inboxUsername, displayName: nameSchema,
+  siteName: z.string().max(160).optional() }).strict();
+
+export async function POST(request: Request) {
   try {
-    console.log('📧 [AgentMail] Create inbox request received');
-
-    const body = await request.json();
-
-    // Extract parameters
-    const {
-      domain,
-      username,
-      displayName,
-      siteId,
-      siteName,
-    } = body;
-
-    // Validate required parameters
-    if (!domain) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_REQUEST',
-            message: 'domain is required',
-          },
-        },
-        { status: 400 }
-      );
-    }
-
-    if (!username) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_REQUEST',
-            message: 'username is required',
-          },
-        },
-        { status: 400 }
-      );
-    }
-
-    if (!displayName) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_REQUEST',
-            message: 'displayName is required',
-          },
-        },
-        { status: 400 }
-      );
-    }
-
-    if (!siteId) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'INVALID_REQUEST',
-            message: 'siteId is required',
-          },
-        },
-        { status: 400 }
-      );
-    }
+    const userId = await authenticateSetupUser(request);
+    const { siteId, domain, username, displayName } = setup.parse(await readChannelSetupBody(request));
+    await authorizeChannelSetup(siteId, userId);
 
     // Check if AGENTMAIL_API_KEY is configured
     if (!process.env.AGENTMAIL_API_KEY) {
@@ -104,38 +36,18 @@ export async function POST(request: NextRequest) {
     let requestedResource: 'domain' | 'inbox' | null = null;
     let domainResponse: CreateDomainResponse | null = null;
 
-    // Step 1: Check if domain exists
-    console.log(`[AgentMail] Checking if domain exists: ${domain}`);
-    let domainExists = false;
-    try {
-      domainExists = await checkDomainExists(domain);
-    } catch (error: any) {
-      console.error('[AgentMail] Error checking domain existence:', error);
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'DOMAIN_CHECK_ERROR',
-            message: `Failed to check domain existence: ${error.message || 'Unknown error'}`,
-          },
-        },
-        { status: 500 }
-      );
-    }
+    // A provider-global existence check is not evidence that this site owns the domain.
+    const domainExists = domain === sharedDomain || await checkDomainExists(domain);
 
     // Step 2: Create domain if it doesn't exist
     if (!domainExists) {
       console.log(`[AgentMail] Domain does not exist, creating: ${domain}`);
       try {
-        const domainParams: CreateDomainParams = {
-          domain,
-          feedback_enabled: true, // Default to true
-        };
-
-        domainResponse = await createDomain(domainParams);
+        domainResponse = await createSiteDomain(siteId, domain, true);
         domainId = domainResponse.domain_id;
         console.log(`[AgentMail] Domain created successfully: ${domainId}`);
       } catch (error: any) {
+        if (error instanceof SiteSetupError) throw error;
         console.error('[AgentMail] Error creating domain:', error);
         
         // Check if error indicates quota exceeded or similar
@@ -156,7 +68,7 @@ export async function POST(request: NextRequest) {
               success: false,
               error: {
                 code: 'DOMAIN_CREATION_ERROR',
-                message: `Failed to create domain: ${errorMsg}`,
+                message: 'Domain creation could not be confirmed.',
               },
             },
             { status: 500 }
@@ -166,34 +78,19 @@ export async function POST(request: NextRequest) {
     } else {
       console.log(`[AgentMail] Domain already exists: ${domain}`);
       // Domain exists, set domainId for later use
+      if (domain !== sharedDomain) domainResponse = await boundDomain(siteId, domain);
       domainId = domain;
-      // Try to get domain information if possible (for DNS records)
-      try {
-        domainResponse = await getDomainInfo(domain);
-        if (domainResponse) {
-          console.log(`[AgentMail] Domain info retrieved: status=${domainResponse.status}`);
-        }
-      } catch (error: any) {
-        console.log(`[AgentMail] Could not get domain info: ${error.message}`);
-        // Continue without domain info, zone file can be used if needed
-      }
     }
 
     // Step 3: Create inbox (only if domain was created successfully or already existed)
     if (finalStatus !== 'requested' || requestedResource !== 'domain') {
       console.log(`[AgentMail] Creating inbox: ${username}@${domain}`);
       try {
-        const inboxParams: CreateInboxParams = {
-          username,
-          domain,
-          display_name: displayName,
-          client_id: siteId, // Use siteId as client_id
-        };
-
-        const inboxResponse = await createInbox(inboxParams);
+        const inboxResponse = await createSiteInbox(siteId, domain, username, displayName, domainResponse ?? undefined);
         inboxId = inboxResponse.inbox_id;
         console.log(`[AgentMail] Inbox created successfully: ${inboxId}`);
       } catch (error: any) {
+        if (error instanceof SiteSetupError) throw error;
         console.error('[AgentMail] Error creating inbox:', error);
         
         const errorMsg = error.message || '';
@@ -226,7 +123,7 @@ export async function POST(request: NextRequest) {
               success: false,
               error: {
                 code: 'INBOX_CREATION_ERROR',
-                message: `Failed to create inbox: ${errorMsg}`,
+                message: 'Inbox creation could not be confirmed.',
               },
             },
             { status: 500 }
@@ -329,35 +226,7 @@ export async function POST(request: NextRequest) {
 
     console.log(`[AgentMail] Request completed with status: ${finalStatus}`);
     return NextResponse.json(response, { status: 200 });
-  } catch (error: any) {
-    console.error('[AgentMail] Error in create inbox endpoint:', error);
-
-    // Handle specific error types
-    if (error.message?.includes('AGENTMAIL_API_KEY')) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: 'CONFIGURATION_ERROR',
-            message: error.message,
-          },
-        },
-        { status: 500 }
-      );
-    }
-
-    // Generic error
-    return NextResponse.json(
-      {
-        success: false,
-        error: {
-          code: 'INTERNAL_SERVER_ERROR',
-          message: error.message || 'Failed to create inbox via AgentMail',
-        },
-      },
-      { status: 500 }
-    );
-  }
+  } catch (error) { return channelSetupFailure(error); }
 }
 
 /**
@@ -414,4 +283,3 @@ async function sendQuotaErrorNotification(
     throw error;
   }
 }
-

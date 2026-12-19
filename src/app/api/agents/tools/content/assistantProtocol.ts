@@ -36,6 +36,7 @@ export interface ContentToolParams {
 export function contentTool(site_id: string, user_id?: string) {
   return {
     name: 'content',
+    requiredByAction: { create: ['title', 'type'], update: ['content_id'] },
     description:
       'Manage content. Use action="create" to create new content (requires title, type). Use action="update" to update existing content (requires content_id). Use action="list" to get content items with filters.',
     parameters: {

@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { decryptToken } from '@/lib/utils/token-decryption';
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
 import {
   readRedisJson,
   writeRedisJson,
@@ -31,6 +32,9 @@ export class EmailConfigService {
    */
   static async getEmailConfig(siteId: string): Promise<EmailConfig> {
     try {
+      // Cached mailbox settings and tokens are never permission to read or
+      // send through a legacy site mailbox after its license changes.
+      await requireDefaultChannels(siteId);
       const settingsKey = `cache:site-email-settings:${siteId}`;
       let settings = await readRedisJson<any>(settingsKey);
       let settingsError: { message: string } | null = null;

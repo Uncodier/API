@@ -132,8 +132,11 @@ describe('shared server through the real MCP SDK', () => {
     const client = await connect();
     const args = { action: 'list', requirement_id: randomUUID(), limit: 120 };
     const call = (overrides: Record<string, unknown>) => client.callTool({ name: 'requirement_backlog', arguments: { ...args, ...overrides } });
-    expect(await call({ action: 'upsert' })).toMatchObject({ isError: true, structuredContent: {
+    expect(await call({ action: 'upsert', title: 'QA', kind: 'task', phase_id: 'qa', acceptance: ['Checked'] })).toMatchObject({ isError: true, structuredContent: {
       code: 'INVALID_TOOL_ARGUMENTS', executed: false, accepted: { type: 'integer', minimum: 1, maximum: 50 },
+    } });
+    expect(await call({ action: 'upsert', limit: 10 })).toMatchObject({ isError: true, structuredContent: {
+      code: 'INVALID_TOOL_ARGUMENTS', executed: false, argument_issue: { path: 'arguments.title', rule: 'required' },
     } });
     const unknownFilter = randomBytes(16).toString('hex');
     const invalid = await call({ list_status: unknownFilter });

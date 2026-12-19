@@ -15,6 +15,8 @@ export async function POST(request: NextRequest) {
 
     if (!result.success && result.error) {
       const status = result.error.code === 'INVALID_REQUEST' ? 400
+        : result.error.code === 'EXPLICIT_CHANNEL_REQUIRED' ? 403
+        : result.error.code === 'EMAIL_CHANNEL_LOOKUP_FAILED' ? 503
         : result.error.code === 'SITE_CONFIG_NOT_FOUND' ? 404
         : 500;
       return NextResponse.json({ success: false, error: result.error }, { status });

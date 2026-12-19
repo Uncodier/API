@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { WhatsAppSendService } from '@/lib/services/whatsapp/WhatsAppSendService';
 import { attemptPhoneRescue } from '@/lib/utils/phone-normalizer';
 import { validateResponseFormat } from '@/lib/services/channels/response-format';
+import { extractApiKeyCredential, isServiceApiKeyCredential } from '@/lib/security/api-key-credential';
 import { canAccessSite } from '@/lib/security/site-access';
 import { validateWhatsAppMedia } from '@/lib/services/channels/outbound-media';
 
@@ -130,6 +131,9 @@ export async function POST(request: NextRequest) {
 
     try { validateResponseFormat(response_format, 'whatsapp'); }
     catch { return NextResponse.json({ success: false, error: { message: 'Invalid response format' } }, { status: 400 }); }
+    if (typeof site_id !== 'string' || !site_id || typeof phone_number !== 'string') {
+      return NextResponse.json({ success: false, error: 'Invalid site or phone number' }, { status: 400 });
+    }
     if (!await canAccessSite(request, site_id)) {
       return NextResponse.json({ success: false, error: { message: 'Site access denied' } }, { status: 403 });
     }
@@ -177,97 +181,8 @@ export async function POST(request: NextRequest) {
       }
     }
     
-    console.log(`🔎 [SendWhatsApp] Buscando configuración para site_id: ${site_id}`);
-    
-    // Obtener configuración del sitio para validar la configuración de WhatsApp
-    const { data: siteSettings, error: settingsError } = await supabaseAdmin
-      .from('settings')
-      .select('channels')
-      .eq('site_id', site_id)
-      .single();
-    
-    console.log('📊 [SendWhatsApp] Resultado de consulta settings:', {
-      siteSettings,
-      settingsError: settingsError?.message || settingsError,
-      hasData: !!siteSettings
-    });
-      
-    if (settingsError || !siteSettings) {
-      console.error('❌ [SendWhatsApp] No se encontró configuración del sitio:', {
-        site_id,
-        error: settingsError?.message || settingsError,
-        hasData: !!siteSettings
-      });
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: { 
-            code: 'SITE_CONFIG_NOT_FOUND', 
-            message: 'Site configuration not found' 
-          } 
-        },
-        { status: 404 }
-      );
-    }
-    
-    console.log('🔧 [SendWhatsApp] Configuración de channels encontrada:', {
-      channels: siteSettings.channels,
-      hasChannels: !!siteSettings.channels,
-      hasWhatsApp: !!siteSettings.channels?.whatsapp,
-      whatsappConfig: siteSettings.channels?.whatsapp
-    });
-    
-    // Verificar si WhatsApp está configurado (en settings, secure_tokens o variables de entorno)
-    const hasWhatsAppInSettings = siteSettings.channels?.whatsapp?.enabled === true;
-    const hasWhatsAppInEnv = process.env.WHATSAPP_PHONE_NUMBER_ID && 
-                            process.env.WHATSAPP_API_TOKEN;
-    
-    // Verificar si hay tokens en secure_tokens (esto lo hará el servicio)
-    let hasWhatsAppTokens = false;
-    try {
-      const { data: tokens } = await supabaseAdmin
-        .from('secure_tokens')
-        .select('id')
-        .eq('token_type', 'twilio_whatsapp')
-        .eq('site_id', site_id)
-        .limit(1);
-      hasWhatsAppTokens = !!(tokens && tokens.length > 0);
-    } catch (error) {
-      console.warn('⚠️ [SendWhatsApp] Error verificando secure_tokens:', error);
-    }
-    
-    console.log('🔍 [SendWhatsApp] Verificación de configuraciones:', {
-      hasWhatsAppInSettings,
-      hasWhatsAppInEnv,
-      hasWhatsAppTokens,
-      settingsEnabled: siteSettings.channels?.whatsapp?.enabled,
-      settingsStatus: siteSettings.channels?.whatsapp?.status,
-      envPhoneNumberId: !!process.env.WHATSAPP_PHONE_NUMBER_ID,
-      envApiToken: !!process.env.WHATSAPP_API_TOKEN
-    });
-    
-    if (!hasWhatsAppInSettings && !hasWhatsAppInEnv && !hasWhatsAppTokens) {
-      console.error('❌ [SendWhatsApp] WhatsApp no está configurado:', {
-        site_id,
-        hasWhatsAppInSettings,
-        hasWhatsAppInEnv,
-        hasWhatsAppTokens,
-        channels: siteSettings.channels
-      });
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: { 
-            code: 'WHATSAPP_NOT_CONFIGURED', 
-            message: 'WhatsApp is not configured for this site. Please configure WhatsApp settings, environment variables, or secure tokens.' 
-          } 
-        },
-        { status: 400 }
-      );
-    }
-    
-    console.log('✅ [SendWhatsApp] Configuración de WhatsApp válida, procediendo con validación de teléfono');
-    
+    // The send service checks the live site license before either credential
+    // source. Environment credentials or token presence alone are not admission.
     // Validar formato del número de teléfono con rescate automático
     let validatedPhone = phone_number;
     
@@ -371,6 +286,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (!result.success) {
+      if (result.error?.code === 'EXPLICIT_CHANNEL_REQUIRED' || result.error?.code === 'CHANNEL_LICENSE_UNAVAILABLE') {
+        return NextResponse.json({ success: false, error: result.error }, { status: result.error.code === 'EXPLICIT_CHANNEL_REQUIRED' ? 403 : 503 });
+      }
       // Determinar código de estado basado en el tipo de error
       let statusCode = 500; // Default para errores internos
       
@@ -467,11 +385,16 @@ export async function POST(request: NextRequest) {
  */
 export async function GET(request: NextRequest) {
   try {
+    // These legacy logs lack a site column. Do not expose an unscoped history.
+    if (!await isServiceApiKeyCredential(extractApiKeyCredential(request))) {
+      return NextResponse.json({ success: false, error: 'Internal service required' }, { status: 403 });
+    }
     const { searchParams } = new URL(request.url);
     const messageId = searchParams.get('message_id');
     const agentId = searchParams.get('agent_id');
     const conversationId = searchParams.get('conversation_id');
-    const limit = parseInt(searchParams.get('limit') || '10');
+    const limit = Number(searchParams.get('limit') ?? '10');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return NextResponse.json({ error: 'Invalid limit' }, { status: 400 });
     
     // Construir query base
     let query = supabaseAdmin.from('whatsapp_logs').select('*');

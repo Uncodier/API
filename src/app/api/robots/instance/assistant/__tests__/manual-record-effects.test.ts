@@ -13,6 +13,7 @@ jest.mock('@/lib/services/embeddings-service', () => ({EmbeddingsService:{genera
 jest.mock('@/lib/services/workflow-robot/dispatch', () => ({fireWorkflowDispatch:jest.fn()}));
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
 const site = randomUUID(), actor = randomUUID();
+const category_id = randomUUID();
 const rows = new Map<string, any>(), insert = jest.fn(), update = jest.fn();
 let permitted = true, loseAckFor = '';
 beforeEach(() => {
@@ -72,11 +73,11 @@ function fixture(orphan = false) {
 }
 
 it('keeps the exact orphan create receipt on explicit manual takeover and deduplicates a bulk subset', async () => {
-  const f = fixture(true), item = {title:'Confirmed orphan insert'};
+  const f = fixture(true), item = {category_id,title:'Confirmed orphan insert'};
   expect((await f.record({action:'create',...item})).executionStatus).toBe('checkpointed');
   const priorId = f.reply().result.data.id;
   f.resumeManually();
-  expect((await f.record({action:'bulk_create',items:[item,{title:'New'}]})).executionStatus).toBe('checkpointed');
+  expect((await f.record({action:'bulk_create',items:[item,{category_id,title:'New'}]})).executionStatus).toBe('checkpointed');
   expect(f.reply().result.results[0]).toMatchObject({record_id:priorId,orphan_effect_receipt:{reused:true}});
   expect(f.reply().result.results[1].record_id).not.toBe(priorId);
   expect(insert.mock.calls.map(([r]) => r.title)).toEqual([item.title,'New']);
@@ -86,21 +87,21 @@ it.each(['paused','failed'] as const)('keeps a confirmed insert through a manual
   const f = fixture();
   await f.modelCall('tools',{action:'describe',name:'record'});
   expect(f.reply().parameters).toBeDefined();
-  expect((await f.record({action:'create',title:'Stock',text:'Item'})).executionStatus).toBe('checkpointed');
+  expect((await f.record({action:'create',category_id,title:'Stock',text:'Item'})).executionStatus).toBe('checkpointed');
   const id = f.reply().result.data.id;
   expect((await f.report(status)).executionStatus).toBe('checkpointed');
   permitted = false;
-  await f.record({action:'create',title:'Stock',content:'Item'});
+  await f.record({action:'create',category_id,title:'Stock',content:'Item'});
   expect(f.reply().success).toBe(false);
   permitted = true;
-  expect((await f.record({action:'create',title:'Stock',description:'Item'})).executionStatus).toBe('checkpointed');
+  expect((await f.record({action:'create',category_id,title:'Stock',description:'Item'})).executionStatus).toBe('checkpointed');
   expect(f.reply().result).toMatchObject({data:{id},orphan_effect_receipt:{reused:true}});
   expect(insert).toHaveBeenCalledTimes(1); expect(EmbeddingsService.generateEmbeddings).toHaveBeenCalledTimes(1);
   expect(fireWorkflowDispatch).toHaveBeenCalledTimes(1);
 });
 
 it('preserves each bulk item identity across single/subset/reordered calls and real A/B/A transitions', async () => {
-  const f = fixture(), one = {title:'One'}, two = {title:'Two'};
+  const f = fixture(), one = {category_id,title:'One'}, two = {category_id,title:'Two'};
   await f.record({action:'bulk_create',items:[one,two]});
   const [a,b] = f.reply().result.results.map((r:any) => r.record_id);
   expect(a).not.toBe(b);
@@ -123,9 +124,9 @@ it('preserves each bulk item identity across single/subset/reordered calls and r
 
 it.each(['lost batch item acknowledgement','lost transcript receipt','legacy partial batch','unpaired receipt','ambiguous duplicate insert IDs'])(
   'leaves the step fenced without dispatching again: %s', async fault => {
-    const f = fixture(), item = {title:'Item'};
+    const f = fixture(), item = {category_id,title:'Item'};
     if (fault === 'legacy partial batch' || fault === 'unpaired receipt') {
-      const args = {action:'call',name:'record',args:JSON.stringify({action:'bulk_create',items:[item,{title:'Other'}]})};
+      const args = {action:'call',name:'record',args:JSON.stringify({action:'bulk_create',items:[item,{category_id,title:'Other'}]})};
       const result = f.h.toolTurn(f.h.context,[],[{id:randomUUID(),name:'tools',args,reply:{success:false,name:'record',
         result:{success:false,results:[{index:0,record_id:randomUUID(),success:true},{index:1,success:false}]}}}]);
       if (fault === 'unpaired receipt') result.messages.splice(1,1);
@@ -137,7 +138,7 @@ it.each(['lost batch item acknowledgement','lost transcript receipt','legacy par
       expect(new Set(f.reply().result.results.map((r:any) => r.record_id)).size).toBe(2);
     }
     loseAckFor = fault === 'lost batch item acknowledgement' ? 'NoAck' : '';
-    const outcome = fault === 'lost batch item acknowledgement' ? await f.record({action:'bulk_create',items:[item,{title:loseAckFor},{title:'Never'}]})
+    const outcome = fault === 'lost batch item acknowledgement' ? await f.record({action:'bulk_create',items:[item,{category_id,title:loseAckFor},{category_id,title:'Never'}]})
       : await f.record({action:'create',...item},fault === 'lost transcript receipt');
     expect(outcome.executionStatus).toBe('reconciliation_required');
     expect(f.h.persisted.steps[0].result.assistant_execution.state).toBe('running');

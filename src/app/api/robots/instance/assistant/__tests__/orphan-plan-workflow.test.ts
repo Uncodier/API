@@ -15,6 +15,7 @@ function fixture(claim: scope.OrphanClaim = {plan_id:randomUUID(), instance_id:r
   const rpc = jest.fn(async (name: string, params: any): Promise<any> => {
     if (name === 'read_orphan_plan_completion' || name === 'read_orphan_plan_cancellation') return {data:false};
     if (name === 'pause_orphan_plan') return {data:true};
+    if (name === 'defer_orphan_read') return {data:false};
     expect([name, params]).toEqual(['claim_ready_orphan_plan', {p_plan_id:claim.plan_id}]);
     const data = claimed ? null : claim; claimed = true;
     return {data};
@@ -338,6 +339,25 @@ it('does not pay for another model decision on an SDK failure just because the s
   expect(await f.run()).toBe('reconciliation_required');
   expect(f.delay.mock.calls).toEqual([[1000]]); expect(f.deliverTurn).toHaveBeenCalledTimes(1);
   expect(f.execute).not.toHaveBeenCalled();
+});
+
+it('hands a confirmed provider delay to cron and resumes only the unfinished step', async () => {
+  const f = fixture();
+  const impl = f.rpc.getMockImplementation()!;
+  f.rpc.mockImplementation(async (name,args) => name === 'defer_orphan_read' ? {data:true} : impl(name,args));
+  f.execute.mockImplementationOnce(async () => {
+    Object.assign(f.plan.steps[1], {status:'completed', completed_at:'now', result:{assistant_execution:null}});
+    return {executionStatus:'completed'};
+  }).mockImplementationOnce(async () => {
+    Object.assign(f.plan.steps[0], {status:'in_progress',result:{assistant_execution:{version:1,state:'exhausted',turns:2,
+      messages:[{role:'user',content:'Continue'}],resultContractVersion:2,orphan_plan_claim_id:f.claim.claim_id}}});
+    throw new CustomerRoutingError('CUSTOMER_PROVIDER_TRANSIENT_REJECTED', Date.now()+120_000);
+  });
+  expect(await f.run()).toBe('deferred');
+  expect(f.rpc.mock.calls.at(-1)).toEqual(['defer_orphan_read',expect.objectContaining({p_step:'b',p_delay_ms:expect.any(Number)})]);
+  f.rpc.mockResolvedValueOnce({data:{...f.claim,resume_step:'b'}});
+  expect(await f.run()).toBe('completed');
+  expect(f.execute.mock.calls.map(args=>args[2].id)).toEqual(['a','b','b']);
 });
 
 it('honors provider backpressure instead of an immediate new inference', async () => {

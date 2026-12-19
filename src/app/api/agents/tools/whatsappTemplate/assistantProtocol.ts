@@ -1,3 +1,4 @@
+import { requireDefaultChannels } from '@/lib/billing/default-channels';
 /**
  * Assistant Protocol for WhatsApp Template Tool
  * Create templates when outside 24h reply window and send messages using templates.
@@ -65,6 +66,7 @@ async function formatMessageForTemplate(
 export function whatsappTemplateTool(siteId: string) {
   return {
     name: 'whatsappTemplate',
+    requiredByAction: { create_template: ['message'], send_template: ['template_id'] },
     description:
       `WhatsApp templates are required when sending to a user more than 24 hours after their last message.
 
@@ -121,10 +123,11 @@ A single template can be reused across many recipients by calling send_template 
             'Behavior when a lead is missing a merge-field value on send_template with lead_id. strip_tokens (default): substitute empty string. skip_recipient: return an error so the caller can skip this lead.',
         },
       },
-      required: ['action'],
+      required: ['action', 'phone_number'],
     },
     execute: async (args: WhatsAppTemplateToolParams) => {
       const { action } = args;
+      await requireDefaultChannels(siteId);
 
       if (action === 'create_template') {
         const { phone_number, message, conversation_id, from } = args;
@@ -164,6 +167,7 @@ A single template can be reused across many recipients by calling send_template 
             note: 'Use send_template with this template_id to send the message. If placeholder_map is non-empty, pass `variables` or `lead_id`.',
           };
         }
+        await requireDefaultChannels(siteId);
         const createResult = await WhatsAppTemplateService.createTemplate(
           formattedMessage,
           config.phoneNumberId,
@@ -227,7 +231,8 @@ A single template can be reused across many recipients by calling send_template 
           config.fromNumber,
           original_message ?? 'Template message',
           undefined,
-          resolvedVariables
+          resolvedVariables,
+          async () => { await requireDefaultChannels(siteId); }
         );
         if (!sendResult.success) {
           throw new Error(

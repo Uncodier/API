@@ -11,6 +11,7 @@ export interface InstanceProjectParams {
 export function instanceProjectTool(userId?: string | null, phone?: string) {
   return {
     name: 'instance_project',
+    requiredByAction: { set: ['site_id'] },
     description: 'List available projects for the user or set the active project to work on.',
     parameters: {
       type: 'object',

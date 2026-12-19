@@ -184,8 +184,13 @@ export function sandboxBrowserTool(
 ) {
   const secretEnvironment = context.secretEnvironment || {};
   const allowedDomains = normalizeBrowserAllowedDomains(context.allowedDomains);
+  const textInput = { required: ['ref'], anyOf: [{ required: ['value'] }, { required: ['value_env'] }] };
   return {
     name: 'sandbox_browser',
+    requiredByAction: {
+      open: ['url'], click: ['ref'], get_text: ['ref'], press: ['key'], fill: textInput, type: textInput,
+      wait: { anyOf: ['ref', 'load', 'milliseconds'].map(field => ({ required: [field] })) },
+    },
     description:
       'Control the pre-provisioned agent-browser session in the Vercel Sandbox. ' +
       'Use open, then snapshot to discover refs, then click/fill/type/get_text. ' +

@@ -42,7 +42,7 @@ describe('signed Voice tool callback manual-disabled enforcement', () => {
     connections = [{ ...voice }];
     mockExecute.mockResolvedValue({ success: true });
     mockRpc.mockImplementation(() => ({ abortSignal: async () => ({ data: {
-      effective_plan: 'engine', social_media: [], channels: { connections },
+      legacy_channels_allowed: true, effective_plan: 'engine', social_media: [], channels: { connections },
     }, error: null }) }));
     const q: any = { select: () => q, eq: () => q, or: () => q, order: () => q, limit: () => q,
       maybeSingle: async () => ({ data: { configuration: { zavu: { tool_webhook_secret: 'offline-fixture' } } }, error: null }) };

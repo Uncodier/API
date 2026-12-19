@@ -23,15 +23,16 @@ jest.mock('@/lib/security/safe-remote-url', () => ({ assertSafeRemoteUrl: jest.f
 
 // Mock de supabaseAdmin
 jest.mock('@/lib/database/supabase-client', () => ({
-  supabaseAdmin: { from: mockFrom },
+  supabaseAdmin: { from: mockFrom, rpc: () => ({ abortSignal: async () => ({ data: { legacy_channels_allowed: defaultAllowed, effective_plan: defaultAllowed ? 'engine' : 'commission', social_media: [], channels: { connections: [] } } }) }) },
 }));
 
 // Mock de fetch global
 global.fetch = jest.fn();
 
 const mockInsert = jest.fn(async (_rows: unknown[]) => ({ error: null }));
-import { WhatsAppSendService } from '../WhatsAppSendService';
+import { WhatsAppSendService, authenticatedGearReply } from '../WhatsAppSendService';
 import { WhatsAppTemplateService } from '../WhatsAppTemplateService';
+let defaultAllowed = true;
 let authToken: string;
 let accountSid: string;
 
@@ -63,6 +64,7 @@ describe('WhatsAppSendService', () => {
     authToken = randomBytes(32).toString('hex');
     accountSid = `AC${randomBytes(16).toString('hex')}`;
     jest.mocked(decryptToken).mockReturnValue(authToken);
+    defaultAllowed = true;
     configureDatabase();
     delete process.env.WHATSAPP_PHONE_NUMBER_ID;
     delete process.env.WHATSAPP_API_TOKEN;
@@ -100,6 +102,19 @@ describe('WhatsAppSendService', () => {
       site_id: 'test-site-id',
       responseWindowEnabled: true,
     };
+
+    it('denies a raw monthly site before credentials, templates, media or provider fallback', async () => {
+      defaultAllowed = false;
+      expect(await WhatsAppSendService.sendMessage({ ...mockParams, from: 'Gear', responseWindowEnabled: false }))
+        .toMatchObject({ success: false, error: { code: 'EXPLICIT_CHANNEL_REQUIRED' } });
+      expect(mockFrom).not.toHaveBeenCalled(); expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('does not block the separate authenticated Gear reply context', async () => {
+      defaultAllowed = false;
+      jest.mocked(global.fetch).mockResolvedValueOnce({ ok: true, json: async () => ({ sid: 'gear-reply' }) } as Response);
+      expect(await WhatsAppSendService.sendMessage(mockParams, authenticatedGearReply)).toMatchObject({ success: true, message_id: 'gear-reply' });
+    });
 
     it.each(['image', 'video', 'audio', 'document'] as const)('sends existing %s as MediaUrl, without TTS or a text link', async message_type => {
       jest.spyOn(WhatsAppTemplateService, 'checkResponseWindow').mockResolvedValue({ withinWindow: true });

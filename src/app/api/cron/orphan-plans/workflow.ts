@@ -1,7 +1,7 @@
 import { sleep } from 'workflow';
 import { inspectOrphanCancellation, inspectOrphanTurn } from './turn-recovery';
 import { acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from '@/app/api/robots/instance/assistant/plan-steps';
-import { claimOrphan, prepareOrphan, orphanTurn, pauseOrphan, type PauseReason } from './steps';
+import { claimOrphan, prepareOrphan, orphanTurn, pauseOrphan, deferOrphanRead, type PauseReason } from './steps';
 import { isPlanUuid, type OrphanClaim, type OrphanTurnFeedback } from './scope';
 
 function confirmsWorkerFailure(status: Exclude<Awaited<ReturnType<typeof orphanTurn>>, string>) {
@@ -71,6 +71,13 @@ async function runClaim(claim: OrphanClaim, token: string) {
           // Do not hold a per-plan lease asleep for a long provider backoff.
           const delay = Math.max((consecutiveReadRetries + 1) * 1000, (status.retryNotBefore ?? 0) - Date.now());
           if (status.stop || delay > 60_000 || consecutiveReadRetries >= 2) {
+            if (!status.stop && status.failure !== 'turn_interrupted' && delay <= 86_400_000) {
+              // Only a classified, settled read may hand off. Never pause over
+              // an unknown handoff or replay the last invocation.
+              try {
+                if (await deferOrphanRead(claim, stepId, delay)) return 'deferred';
+              } catch { return 'reconciliation_required'; }
+            }
             const reason = status.stop ?? 'interrupted';
             stop = { reason, outcome:reason }; break steps;
           }

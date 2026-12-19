@@ -27,6 +27,7 @@ export interface AssetsToolParams {
 export function assetsTool(site_id: string, user_id?: string) {
   return {
     name: 'assets',
+    requiredByAction: { create: ['name', 'file_type', 'instance_id'], update: ['asset_id'] },
     description:
       'Manage assets linked to robot instances. Use action="create" with content and a text file_type to create an inline text asset; upload media through the media tools instead. Use action="update" to update an existing asset. Use action="list" to get assets.',
     parameters: {

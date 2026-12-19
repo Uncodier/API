@@ -20,6 +20,10 @@ export interface PurchaseItemsToolParams {
 export function purchaseItemsTool(current_site_id?: string) {
   return {
     name: 'purchase_items',
+    requiredByAction: {
+      create: { required: ['purchase_id'], anyOf: [{ required: ['catalog_item_id'] }, { required: ['name'] }] },
+      list: ['purchase_id'], update: ['id'], delete: ['id'],
+    },
     description:
       'Manage line items on a vendor bill / purchase order. Use after creating a purchases header. Use action="create" to add a line (requires purchase_id and name or catalog_item_id). Use update/delete to change lines. Totals on the parent purchase are recalculated automatically.',
     parameters: {

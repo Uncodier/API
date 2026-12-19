@@ -33,6 +33,7 @@ export interface SegmentsToolParams {
 export function segmentsTool(site_id: string, user_id?: string) {
   return {
     name: 'segments',
+    requiredByAction: { create: ['name'], update: ['segment_id'] },
     description:
       'Manage audience segments. Use action="create" to create a new segment (requires name). Use action="update" to update an existing segment (requires segment_id). Use action="list" to get segments with filters.',
     parameters: {
