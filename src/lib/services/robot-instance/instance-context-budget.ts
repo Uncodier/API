@@ -47,6 +47,8 @@ export function outputReserveForModel(provider: string, model: string): number {
 // Documented model IDs only. Azure deployment aliases and Vertex endpoints may
 // differ from their displayed model IDs and must be configured explicitly.
 const KNOWN_MODEL_CAPACITIES: Readonly<Record<string, ModelCapacity>> = {
+  // GPT-6.3 Astra limits verified in the OpenRouter public catalog on 2026-12-18.
+  'openrouter:openai/gpt-6.3-astra': { availableTokens: 1_050_000, reservedOutputTokens: 128_000 },
   // GPT-6.2 Sol limits verified in the OpenRouter public catalog on 2026-11-20.
   'openrouter:openai/gpt-6.2-sol': { availableTokens: 1_050_000, reservedOutputTokens: 128_000 },
   // Keep exact qualified IDs, including models reported by earlier runs.

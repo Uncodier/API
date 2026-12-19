@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 jest.mock('@/lib/status/telemetry', () => ({ recordTelemetry: jest.fn().mockResolvedValue(undefined) }));
 import { AIAgentExecutor } from '../ai-agent-executor';
+import { resolveAssistantHistoryModel } from '@/app/api/robots/instance/assistant/history-model';
 import { chargeOpenRouterUsage } from '@/lib/services/billing/openrouter-usage-billing';
 import { getProviderRetryDecision } from '@/lib/services/ai/provider-retry-policy';
 
@@ -60,6 +61,22 @@ it('rejects provider-specific credentials and private Azure deployments before n
   expect(() => new AIAgentExecutor({ provider: 'azure', deployment: 'private-deployment' })).toThrow('OpenRouter catalog model ID');
   expect(() => new AIAgentExecutor({ provider: 'azure', model: 'private-deployment' })).toThrow('OpenRouter catalog model ID');
   expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('sends instance assistant turns to Astra and settles the reported cost without changing the global model', async () => {
+  process.env.OPENROUTER_CHAT_MODEL = 'openai/gpt-4o';
+  const selection = resolveAssistantHistoryModel('instance-assistant');
+  const executor = new AIAgentExecutor({ ...selection, siteId: 'site-test' });
+  const usage = { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30, cost: 0.00056 };
+  const create = jest.fn().mockResolvedValue({ id: 'generation-astra', model: 'openai/gpt-6.3-astra', usage,
+    choices: [{ message: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }] });
+  (executor as any).client.chat.completions.create = create;
+  await executor.act({ prompt: 'Run', tools: [], maxIterations: 1 });
+  expect(create.mock.calls[0][0]).toMatchObject({ model: 'openai/gpt-6.3-astra', reasoning: { effort: 'low' } });
+  expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(1);
+  expect(chargeOpenRouterUsage).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'site-test', generationId: 'generation-astra', usage }));
+  expect(resolveAssistantHistoryModel().model).toBe('openai/gpt-4o');
+  expect(new AIAgentExecutor().getModel()).toBe('openai/gpt-4o');
 });
 
 it('normalizes model overrides, omits unsupported sampling and retains cost metadata', async () => {

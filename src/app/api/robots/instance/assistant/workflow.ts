@@ -40,7 +40,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { canvasSession?: true; canvasBound?:true; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+    options?: { modelProfile?: 'instance-assistant'; canvasSession?: true; canvasBound?:true; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -92,6 +92,7 @@ export async function runAssistantWorkflow(
       expectedResultsAmount, contextString, toolOverrides, selectedSkills: options?.selectedSkills,
       approvedImport: options?.approvedImport,
       executionRouting: options?.executionRouting, callerSource: options?.callerSource, connectorIdHint: options?.connectorIdHint,
+      modelProfile: options?.modelProfile,
       ...(options?.catalogUserSession === true ? { catalogUserSession: true } : {}),
       ...(options?.leadBulkUserSession === true ? { leadBulkUserSession: true } : {}),
       ...(options?.executionMode ? { executionMode: options.executionMode } : {}),
@@ -112,6 +113,7 @@ export async function runAssistantWorkflow(
       options = { ...options, selectedSkills: execution.selectedSkills as AssistantSkillSelection | undefined,
         approvedImport: execution.approvedImport as { url: string; sha256: string; userId: string } | undefined,
         // The claimed snapshot, not the new request, owns continuation intent.
+        modelProfile: execution.modelProfile,
         resumePlanId: execution.resumePlanId, executionMode: execution.executionMode, executionRouting: execution.executionRouting, callerSource: execution.callerSource,
         connectorIdHint: execution.connectorIdHint, catalogUserSession: execution.catalogUserSession, leadBulkUserSession: execution.leadBulkUserSession };
       recoveryScope.generation = recovery.snapshot.respawnCount;
@@ -138,6 +140,8 @@ export async function runAssistantWorkflow(
     undefined,
     options?.executionMode,
     options?.executionRouting,
+    undefined, // orphanPlanId
+    options?.modelProfile,
   );
   context.callerSource = options?.callerSource;
   // A resumed workflow builds a new prompt and can select a different agent. Require

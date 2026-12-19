@@ -60,6 +60,6 @@ describe('capability-specific runtime boundary', () => {
     expect(wrapper).toContain("from './assistant-context'");
     expect(wrapper).toContain('return prepareContext(...args)');
     expect(wrapper + core).not.toMatch(/process\.env\.(?:AI_MODEL|MICROSOFT_AZURE_OPENAI_DEPLOYMENT)/);
-    expect(core).toContain('resolveAssistantHistoryModel()');
+    expect(core).toContain('resolveAssistantHistoryModel(modelProfile)');
   });
 });

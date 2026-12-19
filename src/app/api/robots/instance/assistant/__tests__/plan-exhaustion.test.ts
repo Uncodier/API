@@ -12,11 +12,12 @@ describe('interactive plan checkpoints and safe continuation', () => {
   it('direct requests finish without looking up or executing an existing pending plan', async () => {
     const h = harness();
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, 'Review delivered'));
-    const response = await h.run({ executionMode: 'direct' }, 'Review the existing work');
+    const response = await h.run({ executionMode: 'direct', modelProfile: 'instance-assistant' }, 'Review the existing work');
     expect(response.assistant_response).toBe('Review delivered');
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.prepareAssistantContext.mock.calls[0][16]).toBe('direct');
-    expect(h.prepareRecoveryStep.mock.calls[0][1]).toMatchObject({ executionMode: 'direct' });
+    expect(h.prepareAssistantContext.mock.calls[0][19]).toBe('instance-assistant');
+    expect(h.prepareRecoveryStep.mock.calls[0][1]).toMatchObject({ executionMode: 'direct', modelProfile: 'instance-assistant' });
     expect(h.maybeSingle).not.toHaveBeenCalled();
     expect(h.redis.set).not.toHaveBeenCalled();
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
@@ -80,12 +81,13 @@ describe('interactive plan checkpoints and safe continuation', () => {
   it('a resumed direct snapshot cannot be upgraded to plan execution by request options', async () => {
     const h = harness();
     h.prepareRecoveryStep.mockResolvedValue({ ok: true, snapshot: {
-      execution: { customTools: [], useSdkTools: false, executionMode: 'direct' },
+      execution: { customTools: [], useSdkTools: false, executionMode: 'direct', modelProfile: 'instance-assistant' },
       messages: [{ role: 'user', content: 'Original review' }], respawnCount: 1,
     } });
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, 'Review completed'));
     const response = await h.run({ executionMode: 'harness', silentContinue: true, userMessageLogId: 'user-log', resumeToken: 'resume' });
     expect(response.assistant_response).toBe('Review completed');
+    expect(h.prepareAssistantContext.mock.calls[0][19]).toBe('instance-assistant');
     expect(h.prepareAssistantContext.mock.calls[0][16]).toBe('direct');
     expect(h.maybeSingle).not.toHaveBeenCalled();
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();

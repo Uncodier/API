@@ -307,6 +307,7 @@ export async function POST(request: NextRequest) {
       parsedBody.context,
       normalizedToolOverrides,
       { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(ownerProof && {canvasSession:true, ...(canvasContext && {canvasBound:true})}), ...(planControlSession && { planControlSession: true }),
+        modelProfile: 'instance-assistant',
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);

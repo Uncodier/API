@@ -17,11 +17,12 @@ describe('lossless recovery serialization', () => {
       toolOverrides: { tool: { enabled: false } },
       selectedSkills: { skill_mode: 'required', skills: [{ slug: 'test', content: 'Skill', version: '1' }] },
       approvedImport: { url: 'https://example.com', sha256: 'a'.repeat(64), userId: 'user' },
-      executionMode: 'direct',
+      executionMode: 'direct', modelProfile: 'instance-assistant',
     };
     const frozen = parseRecoveryExecution(value);
     expect(frozen).toEqual(value);
     expect(frozen).not.toBe(value);
+    expect(() => parseRecoveryExecution({ ...value, modelProfile: 'other/model' })).toThrow(RecoveryError);
     const checkpoint = { messages: [{ role: 'tool', tool_call_id: 'x', content: { success: true, receipt_id: 'posted' } }], continuation: { responseNodeIds: ['r1', 'r2'] } };
     expect(parseRecoveryCheckpoint(checkpoint)).toEqual(checkpoint);
   });

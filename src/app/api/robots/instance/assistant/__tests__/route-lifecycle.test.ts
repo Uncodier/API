@@ -103,7 +103,7 @@ it.each(['continúa', 'Pick up the accelerator research where we left off', 'Wha
   const response = await POST(request({ ...payload, message, context, system_prompt:'answer', resumePlanId:LOG }));
   expect(response.status).toBe(200);
   const options = (start as jest.Mock).mock.lastCall![1][13];
-  expect(options).toMatchObject({ executionMode:'direct', planControlSession:true });
+  expect(options).toMatchObject({ executionMode:'direct', planControlSession:true, modelProfile:'instance-assistant' });
   expect(options).not.toHaveProperty('resumePlanId');
   expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).toMatchObject({execution_mode:'direct', plan_control_session:true});
 });

@@ -48,6 +48,7 @@ async function prepareContext(
     executionMode?: AssistantExecutionMode,
     executionRouting?: ExecutionRoutingReference,
     orphanPlanId?: string,
+    modelProfile?: 'instance-assistant',
   ): Promise<AssistantContext> {
   if (requirementExecution) await requirementExecution.assertActive();
   // Direct workflow starts and recovery snapshots also cross this boundary.
@@ -103,7 +104,7 @@ async function prepareContext(
   const routing = getExecutionRouting(siteId);
   const { provider: finalProvider, model: finalModel } = routing?.payer === 'customer'
     ? { provider: 'openrouter' as const, model: (await resolveCustomerDispatch(routing, 'tools')).modelId }
-    : resolveAssistantHistoryModel();
+    : resolveAssistantHistoryModel(modelProfile);
 
   if (useAssistantOnly) {
      baseSystemPrompt =
