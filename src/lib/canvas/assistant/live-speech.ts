@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { routingStorageEnabled } from '../../integrations/openrouter/types';
 import { resolveExecutionRouting, type ExecutionRoutingReference } from '../../services/ai/customer-routing';
 import { getAzureTranscriptionConfig } from '../../services/ai/azure-transcription-config';
 import { transcribeAudioBuffer } from '../../services/ai/transcribeAudio';
@@ -10,6 +9,7 @@ import { silentWindow } from '../media/worker';
 import { fail, ScreenError, uuid } from './contract';
 import { mapSpeech, type workspaceClip } from './timed-captions';
 import type { ScreenStore } from './store';
+import type { AskCanvasContext } from './ask-hint';
 
 const video=z.object({id:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),mime:z.enum(['video/mp4','video/webm']),
   bytes:z.number().int().positive().max(16777216),object_id:uuid,object_version:z.string().max(200).regex(/\S/)}).strict();
@@ -19,15 +19,20 @@ export type SpeechStep='clip'|'speech'|'captions'|'verified';
 export type LiveOptions={routing:ExecutionRoutingReference;assertActive:()=>Promise<unknown>;step?:(step:SpeechStep)=>void};
 
 export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string;version:number},
-  {clip,source}:ReturnType<typeof workspaceClip>,options:LiveOptions,authorize:()=>Promise<void>,signal:AbortSignal) {
+  {clip,source}:ReturnType<typeof workspaceClip>,options:LiveOptions,authorize:()=>Promise<void>,signal:AbortSignal,
+  mode:NonNullable<AskCanvasContext['speech']>['mode']) {
   const site=owner.p_site_id;
-  const enabled=()=>options.routing.payer==='platform' && options.routing.siteId===site && routingStorageEnabled() &&
-    process.env.CANVAS_MEDIA_PAID_ENABLED==='true' && process.env.CANVAS_LIVE_TRANSCRIPTION_ENABLED==='true';
-  if(!enabled() || !store.downloadVideo)fail('transcription_disabled');
+  if(!store.downloadVideo)fail('transcription_unavailable');
+  // Freeze the same Azure deployment Gear uses for the grant and the request.
   const env={...process.env};
   let model:string;
-  try {model=getAzureTranscriptionConfig(env).deployment;}catch{fail('transcription_disabled');}
-  if(model!==env.CANVAS_TIMED_TRANSCRIPTION_DEPLOYMENT)fail('transcription_disabled');
+  try {model=getAzureTranscriptionConfig(env).deployment;}catch{fail('transcription_unavailable');}
+  async function checkRoute() {
+    if(options.routing.payer!=='platform' || options.routing.siteId!==site)fail('transcription_disabled');
+    const current=await resolveExecutionRouting(site).catch(()=>fail('transcription_unavailable'));
+    if(current.payer!=='platform' || current.siteId!==site)fail('transcription_disabled');
+  }
+  await checkRoute();
   async function lookup() {
     const rows=z.array(video).length(1).safeParse(await store.rpc('canvas_workspace_videos',{p_site_id:site,p_asset_ids:[source.id]}));
     if(!rows.success || rows.data[0].id!==source.id || rows.data[0].digest!==source.digest)fail('asset_unavailable');
@@ -37,7 +42,7 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
   async function check() {
     await authorize();
     if(JSON.stringify(await lookup())!==JSON.stringify(info))fail('asset_unavailable');
-    if(!enabled() || (await resolveExecutionRouting(site)).payer!=='platform')fail('transcription_disabled');
+    await checkRoute();
     await options.assertActive();signal.throwIfAborted();
   }
   const key=`${site}/${source.id}/${source.digest}.${info.mime==='video/mp4'?'mp4':'webm'}`;
@@ -63,13 +68,18 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
   if(!dispatch.success)fail('transcription_unconfirmed');
   try {
     await check();
-    const result=await transcribeAudioBuffer({buffer:audio.wav,contentType:'audio/wav',timedSegments:true,signal,
+    const result=await transcribeAudioBuffer({buffer:audio.wav,contentType:'audio/wav',timedSegments:mode!=='transcript',signal,
       operationId:dispatch.data.operation_id,executionRouting:options.routing},env);
     if(!result.success || !result.text || result.model!==model)fail('transcription_unconfirmed');
     await check();
+    if(mode==='transcript') {
+      const text=result.text.trim();
+      if(!text || text.includes('\0') || Buffer.byteLength(text)>12000)fail('transcription_unconfirmed');
+      return {mode,text} as const;
+    }
     const lines=mapSpeech(result.segments,clip,audio.duration);
     options.step?.('speech');
-    return {lines,check};
+    return {mode,lines,check} as const;
   } catch(e) {
     if(e instanceof ScreenError && e.code==='timing_unavailable')throw e;
     fail('transcription_unconfirmed');

@@ -119,8 +119,8 @@ export async function runAssistantWorkflow(
       recoveryScope.generation = recovery.snapshot.respawnCount;
     }
 
-  // Step 1: Prepare context, including automatic history assessment and
-  // conditional durable summarization before the first model request.
+  // A redelivered preparation can re-read the same scoped history, never a
+  // second user action. Deferred summary work belongs to completion, not setup.
   const context = await prepareAssistantContext(
     instanceId,
     message,
@@ -142,6 +142,7 @@ export async function runAssistantWorkflow(
     options?.executionRouting,
     undefined, // orphanPlanId
     options?.modelProfile,
+    { scope: recoveryScope },
   );
   context.callerSource = options?.callerSource;
   // A resumed workflow builds a new prompt and can select a different agent. Require
@@ -169,6 +170,14 @@ export async function runAssistantWorkflow(
   context.executionMode = options?.executionMode;
   context.nodeContinuation = recovery.snapshot?.continuation;
   context.conversationRecoveryOnly = recovery.snapshot?.conversationOnly === true;
+  const maintenance = context.pendingCompaction && context.executionRouting && context.executionOptions.ai_model &&
+    !recovery.snapshot && !instanceNodeId && !isSilentContinue && options?.callerSource === 'interactive'
+    ? { cursorLogId: context.pendingCompaction.cursorLogId, routing: context.executionRouting,
+        instanceId, userId, provider: context.executionOptions.provider, model: context.executionOptions.ai_model }
+    : undefined;
+  const finishConversation = () => maintenance
+    ? completeUserMessageStep(userMessageLogId!, recoveryScope!.generation ?? 0, undefined, maintenance)
+    : completeUserMessageStep(userMessageLogId!, recoveryScope!.generation ?? 0);
   const originalSystemPrompt = context.systemPrompt;
   if (recovery.snapshot?.interruptionContext) {
     // Evidence, not a synthetic tool result or a replacement for the user's intent.
@@ -281,7 +290,7 @@ export async function runAssistantWorkflow(
     if (afterTurn) return afterTurn;
     if (isDone && stepResult.executionStatus === 'conversation_completed' && context.catalogUserSession && options?.executionMode === 'direct') {
       if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-      await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+      await finishConversation();
       return { instance_id: instanceId, execution_status: 'conversation_completed', managed_work_resumed: false,
         assistant_response: stepResult.text, usage: stepResult.usage };
     }
@@ -465,7 +474,7 @@ export async function runAssistantWorkflow(
 
     if (userMessageLogId) {
       if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-      await completeUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+      await finishConversation();
     }
   return {
     instance_id: instanceId,

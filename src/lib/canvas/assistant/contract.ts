@@ -6,7 +6,8 @@ export const uuid = z.string().uuid().transform(id=>id.toLowerCase());
 export const nodeClock = z.string().max(40).datetime({offset:true});
 export const version = z.number().int().positive().max(2147483647);
 export const errorCodes = {
-  transcription_disabled:[403,'Timed transcription is not enabled for this workspace. Ask an administrator to check media processing, or supply timed captions.'],
+  transcription_disabled:[403,'Timed transcription is unavailable for this request. You can supply timed captions instead.'],
+  transcription_unavailable:[503,'The transcription service is unavailable. Check usage before making another request.'],
   clip_unavailable:[422,'Select one visible workspace video with audio, up to two minutes long, in the editable Canvas.'],
   no_audio:[422,'The selected clip has no usable audio. Select another clip or supply timed captions.'],
   timing_unavailable:[422,'Speech timing could not be verified. Check usage before trying again or supply timed captions.'],

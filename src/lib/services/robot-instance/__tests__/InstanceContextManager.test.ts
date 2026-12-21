@@ -103,6 +103,42 @@ describe('InstanceContextManager', () => {
     else process.env.OPENROUTER_API_KEY = oldOpenRouter;
   });
 
+  it('answers a 415-row Ask from the saved memory and evidence without waiting for any inference', async () => {
+    const history = historyLogs(415).map(log => ({ ...log, message: `${log.message} ${'x'.repeat(1400)}` }));
+    history[0] = { ...history[0], log_type: 'user_action', message: 'Original objective' };
+    history[413] = { ...history[413], log_type: 'tool_call', message: 'Last verified receipt' };
+    history[414] = { ...history[414], log_type: 'user_action', message: 'Cual es el estado del flujo?' };
+    const cursor = { cursor_at: history[4].created_at, cursor_log_id: history[4].id };
+    mockPagedLogs(history, () => cursor, () => ({ id: 'saved', summary: 'Saved progress',
+      end_at: cursor.cursor_at, end_log_id: cursor.cursor_log_id }));
+    const reader = new InstanceContextManager('instance', 'site');
+    const text = await reader.buildHistory(history[414].message, 'azure', 'gpt-4o');
+    expect(AIAgentExecutor).not.toHaveBeenCalled();
+    expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+    expect(admin.rpc).not.toHaveBeenCalled();
+    for (const term of ['Saved progress', 'Original objective', 'Last verified receipt', history[414].message,
+      'PARTIAL INSTANCE HISTORY', 'instance_history']) expect(text).toContain(term);
+    expect(estimateTokens(text)).toBeLessThanOrEqual(6000);
+    expect(reader.pendingCompaction).toEqual({ cursorLogId: cursor.cursor_log_id });
+    expect(await reader.compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
+    expect(AIAgentExecutor).not.toHaveBeenCalled();
+  });
+
+  it('recovers from a failed metadata probe without another probe, inference or cursor write', async () => {
+    const history = historyLogs(415);
+    const cursor = { cursor_at: history[1].created_at, cursor_log_id: history[1].id };
+    mockPagedLogs(history, () => cursor, () => ({ id: 'm', summary: 'Current memory', end_at: cursor.cursor_at, end_log_id: cursor.cursor_log_id }));
+    const reader = new InstanceContextManager('instance', 'site');
+    const text = await reader.buildHistory('Status?', 'azure', 'gpt-4o', { recovery: true });
+    expect(text).toContain('Current memory');
+    expect(text).toContain('Decision 414');
+    expect(text).toContain('PARTIAL INSTANCE HISTORY');
+    expect(reader.pendingCompaction).toBeUndefined();
+    expect(admin.from).toHaveBeenCalledTimes(6);
+    expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+    expect(admin.rpc).not.toHaveBeenCalled();
+  });
+
   it('does not advance the cursor when embeddings fail and retains tactical logs', async () => {
     process.env.INSTANCE_CONTEXT_SUMMARY_MODEL = 'summary-model';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -112,7 +148,10 @@ describe('InstanceContextManager', () => {
       if (table === 'instance_logs') return chain({ data: [...logs].reverse(), error: null });
       return chain({ data: [], error: null });
     });
-    const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    const reader = new InstanceContextManager('instance', 'site');
+    const text = await reader.buildHistory('hello', 'azure', 'gpt-4o');
+    expect(await reader.compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
+    expect(EmbeddingsService.generateEmbeddings).toHaveBeenCalledTimes(1);
     expect(text).toContain('tool_call:browser');
     expect(text).toContain('error');
     expect(admin.rpc).not.toHaveBeenCalled();
@@ -207,6 +246,7 @@ describe('InstanceContextManager', () => {
       return chain({ data: [], error: null });
     });
     const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    expect(await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
     expect(text).toContain('TACTICAL INSTANCE EVIDENCE');
     expect(text).toContain('Log 10');
     expect(text).toContain('tool_call:browser');
@@ -336,7 +376,10 @@ describe('InstanceContextManager', () => {
     (admin.rpc as jest.Mock).mockImplementation((name: string) => Promise.resolve({
       data: name === 'commit_instance_context_memory' ? true : [], error: null,
     }));
-    const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    const reader = new InstanceContextManager('instance', 'site');
+    expect(await reader.compactHistoryBatch('azure', 'gpt-4o', null)).toBe(true);
+    (admin.from as jest.Mock).mockReturnValueOnce(chain({ data: { cursor_at: timestamp(24), cursor_log_id: logs[24].id }, error: null }));
+    const text = await reader.buildHistory('hello', 'azure', 'gpt-4o');
     expect(text).toContain('Preserve the error and completed tool call.');
     expect(admin.rpc).toHaveBeenCalledWith('commit_instance_context_memory', expect.objectContaining({
       p_log_ids: logs.slice(0, -15).map(log => log.id),
@@ -356,8 +399,10 @@ describe('InstanceContextManager', () => {
     (admin.rpc as jest.Mock).mockImplementation((name: string) => Promise.resolve({
       data: name === 'commit_instance_context_memory' ? true : [], error: null,
     }));
-    const text = await new InstanceContextManager('instance', 'site')
-      .buildHistory('hello', 'azure', 'private-gpt52-deployment');
+    const reader = new InstanceContextManager('instance', 'site');
+    expect(await reader.compactHistoryBatch('azure', 'private-gpt52-deployment', null)).toBe(true);
+    (admin.from as jest.Mock).mockReturnValueOnce(chain({ data: { cursor_at: timestamp(24), cursor_log_id: logs[24].id }, error: null }));
+    const text = await reader.buildHistory('hello', 'azure', 'private-gpt52-deployment');
     expect(AIAgentExecutor).toHaveBeenCalledWith({ provider: 'azure', model: 'private-gpt52-deployment', siteId: 'site' });
     expect((AIAgentExecutor as jest.Mock).mock.results[0].value.act).toHaveBeenCalledWith(
       expect.objectContaining({ enforceContextBudget: true, maxIterations: 1 }));
@@ -378,7 +423,7 @@ describe('InstanceContextManager', () => {
     (admin.rpc as jest.Mock).mockImplementation((name: string) => Promise.resolve({
       data: name === 'commit_instance_context_memory' ? true : [], error: null,
     }));
-    await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'actual-deployment');
+    await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'actual-deployment', null);
     expect(AIAgentExecutor).toHaveBeenCalledWith({ provider: 'azure', model: 'actual-deployment', siteId: 'site' });
   });
 
@@ -404,12 +449,14 @@ describe('InstanceContextManager', () => {
       return chain({ data: [{ id: 'latest', summary: 'Current status: fixed.',
         end_at: timestamp(39), end_log_id: logs[39].id }], error: null });
     });
-    (admin.rpc as jest.Mock).mockResolvedValue({ data: [
+    const abortSignal = jest.fn().mockResolvedValue({ data: [
       { id: 'older', similarity: .8, summary: 'Earlier failed tool call.' },
     ], error: null });
+    (admin.rpc as jest.Mock).mockReturnValueOnce({ abortSignal });
     const text = await new InstanceContextManager('instance', 'site').buildHistory('failed tool', 'azure', 'gpt-4o');
     expect(text).toContain('Current status: fixed.');
     expect(text).toContain('Related historical snapshot');
+    expect(abortSignal).toHaveBeenCalledWith((EmbeddingsService.generateEmbeddings as jest.Mock).mock.calls[0][3].signal);
     expect(admin.rpc).toHaveBeenCalledWith('match_instance_context_memories', expect.objectContaining({
       p_instance_id: 'instance', p_site_id: 'site', p_limit: 3,
     }));
@@ -436,6 +483,7 @@ describe('InstanceContextManager', () => {
       return chain({ data: [], error: null });
     });
     (admin.rpc as jest.Mock).mockResolvedValue({ data: false, error: null });
+    expect(await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
     const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
     expect(admin.rpc).toHaveBeenCalledWith('commit_instance_context_memory', expect.objectContaining({
       p_log_ids: logs.slice(0, -15).map(log => log.id),
@@ -454,6 +502,7 @@ describe('InstanceContextManager', () => {
       return chain({ data: [], error: null });
     });
     const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    expect(await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
     expect(admin.rpc).not.toHaveBeenCalled();
     expect(text).toContain('RECENT INSTANCE HISTORY');
   });
@@ -467,7 +516,7 @@ describe('InstanceContextManager', () => {
       if (table === 'instance_logs') return chain({ data: [...streaming].reverse(), error: null });
       return chain({ data: [], error: null });
     });
-    await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    expect(await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
     expect(admin.rpc).not.toHaveBeenCalled();
   });
 
@@ -531,7 +580,7 @@ describe('InstanceContextManager', () => {
       return chain({ data: [], error: null });
     });
     (admin.rpc as jest.Mock).mockResolvedValue({ data: false, error: null });
-    await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null);
     const args = (AIAgentExecutor as jest.Mock).mock.results[0]?.value.act.mock.calls[0][0];
     if (args) {
       expect(args.prompt).toContain(decision);
@@ -558,7 +607,7 @@ describe('InstanceContextManager', () => {
     expect(admin.rpc).not.toHaveBeenCalled();
   });
 
-  it('compacts successive oldest pages before returning the newest 200 logs', async () => {
+  it('compacts only the oldest prefix after returning the original history', async () => {
     const many = Array.from({ length: 230 }, (_, index) => ({
       ...logs[0], id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
       created_at: new Date(Date.UTC(2026, 8, 25, 12, 0, index)).toISOString(),
@@ -609,8 +658,12 @@ describe('InstanceContextManager', () => {
       return { data: true, error: null };
     });
 
-    const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
-    expect(commits.length).toBeGreaterThan(0);
+    const reader = new InstanceContextManager('instance', 'site');
+    expect(await reader.buildHistory('hello', 'azure', 'gpt-4o')).toContain('Decision 229');
+    expect(commits).toHaveLength(0);
+    expect(await reader.compactHistoryBatch('azure', 'gpt-4o', null)).toBe(true);
+    const text = await reader.buildHistory('hello', 'azure', 'gpt-4o');
+    expect(commits).toHaveLength(1);
     expect(commits[0][0]).toBe(many[0].id);
     expect(text).toContain('Earlier decisions saved.');
     expect(text).toContain('Decision 229');
@@ -658,6 +711,7 @@ describe('InstanceContextManager', () => {
     const history = historyLogs(230);
     mockPagedLogs(history);
     (admin.rpc as jest.Mock).mockResolvedValue({ data: false, error: null });
+    expect(await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
 
     const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
     expect(admin.rpc).toHaveBeenCalledWith('commit_instance_context_memory', expect.anything());
@@ -685,7 +739,7 @@ describe('InstanceContextManager', () => {
     expect(admin.rpc).not.toHaveBeenCalledWith('commit_instance_context_memory', expect.anything());
   });
 
-  it('keeps paging after the bounded compaction passes instead of losing the gap', async () => {
+  it('preserves gaps across eleven separate answers, advancing by only one batch per maintenance pass', async () => {
     const history = historyLogs(2000);
     let cursor: { cursor_at: string; cursor_log_id: string } | null = null;
     let memory: { id: string; summary: string; end_at: string; end_log_id: string } | null = null;
@@ -703,8 +757,15 @@ describe('InstanceContextManager', () => {
       return { data: true, error: null };
     });
 
-    const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
-    expect(commits.length).toBeGreaterThan(10);
+    const reader = new InstanceContextManager('instance', 'site');
+    for (let i = 0; i < 11; i++) {
+      expect(await reader.buildHistory('hello', 'azure', 'gpt-4o')).toContain('Decision 1999');
+      expect(commits).toHaveLength(i);
+      expect(await reader.compactHistoryBatch('azure', 'gpt-4o', reader.pendingCompaction!.cursorLogId)).toBe(true);
+      expect(commits).toHaveLength(i + 1);
+    }
+    const text = await reader.buildHistory('hello', 'azure', 'gpt-4o');
+    expect(commits).toHaveLength(11);
     expect(text).toContain('Earlier decisions saved.');
     // Timestamp/identity provenance increases the actual history budget. If the
     // remaining gap no longer fits, it must be explicitly retrievable, never
@@ -746,7 +807,7 @@ describe('InstanceContextManager', () => {
     expect(text).toContain('CURRENT_QUESTION');
     expect(text).toContain('EXCERPT');
     expect(estimateTokens(text)).toBeLessThanOrEqual(6000);
-    expect(admin.from).toHaveBeenCalledTimes(8); // state, recent, memory, gap, metadata probe, first/latest user, latest assistant
+    expect(admin.from).toHaveBeenCalledTimes(7); // no memory lookup without a cursor
     expect(admin.rpc).not.toHaveBeenCalled();
     expect(AIAgentExecutor).not.toHaveBeenCalled();
   });
@@ -757,7 +818,7 @@ describe('InstanceContextManager', () => {
     mockPagedLogs(history);
     (admin.rpc as jest.Mock).mockResolvedValue({ data: false, error: null });
 
-    await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null);
     const act = (AIAgentExecutor as jest.Mock).mock.results[0].value.act;
     expect(act).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining('END_OF_LARGE_LOG') }));
     expect(admin.rpc).toHaveBeenCalledWith('commit_instance_context_memory', expect.objectContaining({
@@ -771,6 +832,7 @@ describe('InstanceContextManager', () => {
     mockPagedLogs(history);
 
     const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    expect(await new InstanceContextManager('instance', 'site').compactHistoryBatch('azure', 'gpt-4o', null)).toBe(false);
     expect(text).toContain('IMPORTANT_PREFIX');
     expect(text).toContain(history[0].id);
     expect(text).toContain('EXCERPT');
@@ -828,7 +890,9 @@ describe('InstanceContextManager', () => {
       return { data: true, error: null };
     });
 
-    const text = await new InstanceContextManager('instance', 'site').buildHistory('hello', 'azure', 'gpt-4o');
+    const reader = new InstanceContextManager('instance', 'site');
+    expect(await reader.compactHistoryBatch('azure', 'gpt-4o', null)).toBe(true);
+    const text = await reader.buildHistory('hello', 'azure', 'gpt-4o');
     expect(AIAgentExecutor).toHaveBeenCalledTimes(1);
     expect(text).toContain('Prefix saved.');
     expect(text).toContain('Decision 229');

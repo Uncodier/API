@@ -1,4 +1,6 @@
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn() } }));
+jest.mock('workflow', () => ({ getStepMetadata: jest.fn() }));
+jest.mock('@/lib/services/robot-instance/assistant-recovery', () => ({ assertAssistantRecoveryActive: jest.fn() }));
 jest.mock('@/lib/services/workflow-robot/procurement-access', () => ({
   canReadProcurementWorkflowInstanceAsActor: jest.fn(),
 }));
@@ -29,6 +31,8 @@ import { InstanceContextManager } from '@/lib/services/robot-instance/InstanceCo
 import { InstanceAssetsService } from '@/lib/services/robot-instance/InstanceAssetsService';
 import { getInstanceAssistantTools, loadAssistantAgentContext } from '../utils';
 import { prepareAssistantContext } from '../steps';
+import { getStepMetadata } from 'workflow';
+import { assertAssistantRecoveryActive } from '@/lib/services/robot-instance/assistant-recovery';
 import { canReadProcurementWorkflowInstanceAsActor } from '@/lib/services/workflow-robot/procurement-access';
 import { MOTION_DESIGN_INSTRUCTION } from '../motion-design-instruction';
 import { userMessageWithHostScreen } from '../host-screen';
@@ -166,6 +170,21 @@ it('does not start attachment reads when the mandatory conversation history fail
   expect(getInstanceAssistantTools).not.toHaveBeenCalled();
 });
 
+it('rebuilds interrupted preparation in the original step with bounded history only while still owned', async () => {
+  const scope = { instanceId: INSTANCE, siteId: SITE, userId: USER, userMessageLogId: 'original', generation: 0 };
+  const retry = () => prepareAssistantContext(INSTANCE, 'Estado?', SITE, USER, [], false,
+    'answer', undefined, undefined, undefined, 1, undefined, undefined, undefined, undefined, undefined, 'direct',
+    undefined, undefined, 'instance-assistant', { scope });
+  (getStepMetadata as jest.Mock).mockReturnValue({ attempt: 2 });
+  jest.mocked(assertAssistantRecoveryActive).mockRejectedValueOnce(new Error('superseded'));
+  await expect(retry()).rejects.toThrow('superseded');
+  expect(buildHistory).not.toHaveBeenCalled();
+  expect(InstanceAssetsService.getAssetsContext).not.toHaveBeenCalled();
+  expect((await retry()).initialMessage).toBe('Estado?');
+  expect(assertAssistantRecoveryActive).toHaveBeenCalledWith(scope);
+  expect(buildHistory).toHaveBeenCalledWith('Estado?', 'openrouter', 'test-model', { recovery: true });
+});
+
 it('keeps the node media contract binding alongside motion routing', async () => {
   const context = await prepare(JSON.stringify({ nodeType: 'generate-image' }), NODE);
   expect(context.systemPrompt).toContain(MOTION_DESIGN_INSTRUCTION);
@@ -207,6 +226,25 @@ it('prepares direct work without imposing a plan, skill lookup or environment', 
   expect(context.systemPrompt).not.toContain('For any non-trivial request');
   expect(context.systemPrompt).not.toContain('You can only provide text-based assistance');
   expect(context.systemPrompt).toContain('actually provided');
+});
+
+it('gives direct Ask a scoped status snapshot without making a paused plan active', async () => {
+  const original = (supabaseAdmin.from as jest.Mock).getMockImplementation()!;
+  const plan = original('instance_plans');
+  plan.limit.mockResolvedValue({ data: [{ id: 'held', status: 'paused', title: 'Fundraising',
+    steps_completed: 2, steps_total: 3, updated_at: '2026-12-18T23:59:28Z', steps: [{ actual_output: 'NOT_FOR_PROMPT' }] }], error: null });
+  (supabaseAdmin.from as jest.Mock).mockImplementation(table => table === 'instance_plans' ? plan : original(table));
+  const { systemPrompt } = await prepareAssistantContext(INSTANCE, 'Estado?', SITE, USER, [], false,
+    'answer', undefined, undefined, undefined, 1, undefined, undefined, undefined, undefined, undefined, 'direct');
+  for (const [key, value] of [['site_id', SITE], ['user_id', USER], ['instance_id', INSTANCE]]) {
+    expect(plan.eq).toHaveBeenCalledWith(key, value);
+  }
+  expect(plan.select).not.toHaveBeenCalledWith('*');
+  expect(systemPrompt).toContain('"status":"paused"');
+  expect(systemPrompt).toContain('"steps_completed":2');
+  expect(systemPrompt).toContain('"steps_total":3');
+  expect(systemPrompt).not.toContain('Current Plan ID: held');
+  expect(systemPrompt).not.toContain('NOT_FOR_PROMPT');
 });
 
 it('rejects direct workflow preparation on an archived instance before exposing tools or history', async () => {

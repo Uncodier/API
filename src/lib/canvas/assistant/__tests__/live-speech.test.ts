@@ -8,7 +8,6 @@ import { transcribeAudioBuffer } from '../../../services/ai/transcribeAudio';
 import { resolveExecutionRouting } from '../../../services/ai/customer-routing';
 
 jest.mock('../../../services/ai/transcribeAudio',()=>({transcribeAudioBuffer:jest.fn()}));
-jest.mock('../../../services/ai/azure-transcription-config',()=>({getAzureTranscriptionConfig:()=>({deployment:'timed-test'})}));
 jest.mock('../../../services/ai/customer-routing',()=>({resolveExecutionRouting:jest.fn()}));
 const env=process.env,hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const [siteId,actorId,instanceId,actionId,id,asset]=Array.from({length:6},()=>randomUUID());
@@ -20,8 +19,9 @@ beforeAll(()=>{
     '-f','lavfi','-i','sine=frequency=500:duration=4','-c:v','mpeg4','-c:a','aac','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
 });
 beforeEach(()=>{
-  process.env={...env,CANVAS_LIVE_TRANSCRIPTION_ENABLED:'true',CANVAS_TIMED_TRANSCRIPTION_DEPLOYMENT:model,
-    CANVAS_MEDIA_PAID_ENABLED:'true',OPENROUTER_ROUTING_STORAGE_READY:'true'};
+  process.env={NODE_ENV:'test',PATH:env.PATH,FFMPEG_PATH:env.FFMPEG_PATH,FFPROBE_PATH:env.FFPROBE_PATH,
+    MICROSOFT_AZURE_OPENAI_ENDPOINT:'https://test-resource.openai.azure.com',
+    MICROSOFT_AZURE_OPENAI_API_KEY:randomBytes(24).toString('hex'),AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT:model};
   jest.resetAllMocks();jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
   jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'sample',segments});
 });
@@ -32,7 +32,7 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold') {
   const html=`<main class="cv-stage" data-cv-runtime="1" data-duration-ms="54000" data-width="1080" data-height="1920"><div class="cv-layer cv-video" data-layer-id="take" data-in="1000" data-out="3500" data-media-offset-ms="300" data-workspace-video="${asset}:${info.digest}"></div><div class="cv-layer cv-text" data-layer-id="title">Title</div></main>`;
   const context=parseAskCanvasHint({canvas_id:id,version:13,selection:[],read_only:false,...(mode && {speech:{layer:'take',mode}})});
   const receipt={canvas_id:id,version:14,changed:true,saved:true,editor_path:`/canvas/${id}?version=14`};
-  const saved={html:''},state={site_id:siteId,actor_id:actorId,instance_id:instanceId,action_id:actionId,assets:true,media:true};
+  const saved={html:''},state={site_id:siteId,actor_id:actorId,instance_id:instanceId,action_id:actionId,assets:true,media:true,transcription:undefined as boolean|undefined};
   const grant=jest.fn(async()=>({dispatch:true,operation_id:randomUUID()}));
   const downloadVideo=jest.fn(async()=>bytes);
   const rpc=jest.fn(async(name:string,args:Record<string,any>)=>{
@@ -63,8 +63,44 @@ it('decodes the actual trimmed clip and verifies the new timed revision without 
   expect(f.step.mock.calls.flat()).toEqual(['clip','speech','captions','verified']);
   await expect(f.run()).rejects.toThrow();expect(f.grant).toHaveBeenCalledTimes(1);
 });
-it('allows a private transcript without editing',async()=>{
-  const f=fixture('transcript');expect(await f.run()).toEqual({text:segments.map(s=>s.text).join('\n'),receipt:undefined});expect(f.saved.html).toBe('');
+it('uses the same plain text response as Gear for private transcripts without editing',async()=>{
+  jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'Hello from Gear'});
+  const f=fixture('transcript');expect(await f.run()).toEqual({text:'Hello from Gear',receipt:undefined});expect(f.saved.html).toBe('');
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][0].timedSegments).toBe(false);
+});
+it('saves captions with interactive speech alone, without enabling background media',async()=>{
+  const f=fixture('classic');f.state.media=false;f.state.transcription=true;
+  expect(await f.run()).toMatchObject({receipt:{version:14}});
+  expect(f.grant).toHaveBeenCalledTimes(1);
+  expect(f.rpc.mock.calls.find(([name])=>name==='begin_native_canvas_speech')?.[1].p_model).toBe(model);
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][1]?.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT).toBe(model);
+});
+it('respects an explicit speech denial and blocked Assets before downloading',async()=>{
+  const denied=fixture(),blocked=fixture();
+  denied.state.transcription=false;blocked.state.transcription=true;blocked.state.assets=false;
+  for(const f of [denied,blocked]){
+    await expect(f.run()).rejects.toMatchObject({code:'transcription_disabled'});
+    expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
+  }
+});
+it.each(['MICROSOFT_AZURE_OPENAI_ENDPOINT','MICROSOFT_AZURE_OPENAI_API_KEY','AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT'])('reports missing Azure configuration (%s) before reading audio or billing',async key=>{
+  delete process.env[key];const f=fixture();
+  await expect(f.run()).rejects.toMatchObject({code:'transcription_unavailable'});
+  expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
+  expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+});
+it('checks actual routing storage even without a rollout flag and fails closed before billing',async()=>{
+  jest.mocked(resolveExecutionRouting).mockRejectedValueOnce(Error('Unavailable'));
+  const f=fixture();await expect(f.run()).rejects.toMatchObject({code:'transcription_unavailable'});
+  expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
+  expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+});
+it('rejects a payer change after decoding and before the grant',async()=>{
+  jest.mocked(resolveExecutionRouting).mockResolvedValueOnce(routing).mockResolvedValueOnce(routing)
+    .mockResolvedValueOnce({...routing,payer:'customer',connectionId:randomUUID(),credentialVersion:1,policyVersion:1});
+  const f=fixture();await expect(f.run()).rejects.toMatchObject({code:'transcription_disabled'});
+  expect(f.step).toHaveBeenCalledWith('clip');expect(f.grant).not.toHaveBeenCalled();
+  expect(transcribeAudioBuffer).not.toHaveBeenCalled();
 });
 it('refuses missing approval, changed bytes, disabled media and changed payers before charging',async()=>{
   const denied=fixture(null),changed=fixture(),off=fixture(),customer=fixture();

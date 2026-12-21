@@ -14,7 +14,7 @@ import type { AskCanvasContext } from './ask-hint';
 import type { LiveOptions } from './live-speech';
 
 type Scope={siteId:string;instanceId:string;actorId:string;actionId:string;ownerProof:string;context?:AskCanvasContext;message?:string;signal?:AbortSignal};
-const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean(),media:z.boolean()});
+const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean(),media:z.boolean(),transcription:z.boolean().optional()});
 const empty=z.object({}).strict();
 const privateError=(e:unknown)=>({ok:false,success:false,error:(e instanceof ScreenError?e:new ScreenError('unavailable')).publicError()});
 
@@ -92,7 +92,9 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     if(hint && row)try{summary={...resolveCanvasSelection(hint,row.html,row.duration_ms),...(assets.length?{assets}:{})};}catch{fail('stale_selection');}
     await evidence.recheck(state.data.assets && state.data.media);
     const media=!!row && state.data.assets && state.data.media && await evidence.available(row,layers);
-    signal.throwIfAborted();return {row,summary,caps,media,canProcess:state.data.assets && state.data.media};
+    // Older database deployments only authorize speech through media.
+    const canProcess=state.data.assets && (state.data.transcription ?? state.data.media);
+    signal.throwIfAborted();return {row,summary,caps,media,canProcess};
   }
   async function validateWrite(raw:unknown) {
     const {caps,row}=await authorize();if(readOnly)fail('forbidden');
@@ -177,12 +179,11 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
       do {offset=(await sources.read({canvas_id:target.id,version:target.version,offset})).next_offset;}while(offset!==null);
     }
     const {liveSpeech}=await import('./live-speech');
-    const {lines,check:recheck}=await liveSpeech(store,args,target,parsed,options,async()=>{await check();},signal);
-    const text=lines.map(line=>line.text).join('\n');
-    if(approval.mode==='transcript')return {text,receipt:undefined};
-    const html=captionSource(parsed.doc,lines,approval.mode,operation);
+    const speech=await liveSpeech(store,args,target,parsed,options,async()=>{await check();},signal,approval.mode);
+    if(speech.mode==='transcript')return {text:speech.text,receipt:undefined};
+    const html=captionSource(parsed.doc,speech.lines,speech.mode,operation);
     options.step?.('captions');
-    await recheck();
+    await speech.check();
     const receipt=await write({action:'replace',canvas_id:target.id,expected_version:target.version,html,summary:'Add timed captions'});
     try {
       const saved=await sources.row(target.id,receipt.version);

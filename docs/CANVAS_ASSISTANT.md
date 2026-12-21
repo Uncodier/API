@@ -6,9 +6,21 @@ The normal workflow asks the original HTTP request to execute the tool. Only the
 
 Rollout: review and install `20261216010000_native_canvas_tools.sql` after the existing Canvas and Robots admission migrations, then deploy the API, its workflow bundle/skill and the matching web client. No flag, deployment or database change is applied by installing the local code. Preserve the existing assistant/media rollout, actor, asset and version checks. A key-only, scheduled, replayed or background execution has no live user delegation. Inspecting existing evidence does not generate a new transcript or charge for video analysis.
 
-## Pending interactive transcription
+## Interactive transcription
 
-After `20261219020000_canvas_assistant_default.sql`, missing workspace settings enable Canvas Ask only for otherwise authorized users. Explicit denials still apply. Install `20261219020100_canvas_live_transcription.sql` once in the shared database before the matching application release. No site is opted into media by this change. See the web checkout's `docs/CANVAS_MEDIA.md` for the operator approval, paid route and validation gates. Never enable the scheduled worker for this path.
+After `20261219020000_canvas_assistant_default.sql` and `20261219020100_canvas_live_transcription.sql`, install `20261221050000_canvas_transcription_default.sql` **once** in the shared database, then deploy API and web together. Eligible existing and new sites without settings get `transcription:true` but not background processing, evidence access or the Assets assistant. Explicit assistant/media denials still apply. Older databases require the existing media opt-in. Never enable the scheduled worker for this path.
+
+Interactive speech uses Gear's `transcribeAudioBuffer` and `AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT` without additional environment switches. The server checks actual payer storage before download and again before billing and dispatch. Verify FFprobe, FFmpeg, routing and Azure segment timestamps with an approved disposable clip before rollout. Private transcripts use Gear's plain JSON response. Captions require `verbose_json` with real segment times; plain text alone cannot produce captions.
+
+For all sites without an override, an operator must approve **one** platform policy in `canvas_private.live_speech_default` (empty initially). Bind the verified Azure deployment name, approved daily 30-second windows per site (1–240), and finite UTC approval expiry as parameters in a privileged database session:
+
+```sql
+INSERT INTO canvas_private.live_speech_default(model,daily_windows,expires_at) VALUES ($1,$2,$3)
+ON CONFLICT (singleton) DO UPDATE SET model=excluded.model,
+  daily_windows=excluded.daily_windows, expires_at=excluded.expires_at;
+```
+
+The UTC daily counter and credit debit remain per site (0.1 credits per started window). An existing `canvas_private.media_policies` row always takes precedence, including an expired or mismatched row. Deleting an override restores inheritance; to deny speech explicitly set `media_enabled=false`. Customer-funded routes never fall back to platform. Expiring the singleton stops inherited grants without reversing previously admitted charges. See the web checkout's `docs/CANVAS_MEDIA.md` for the separate background media controls.
 
 Only the live editor can supply `canvas_hint.speech` (`layer`, `mode`: `transcript`, `classic` or `bold`) on a fresh interactive request. The server resolves one current workspace clip, checks source bytes and actor access, and obtains one metered grant under the locked turn head. The original request retains the selector; no speech data goes to the workflow. The caption writer reuses the native revision CAS and journal, then compares the stored HTML to the expected source. Fixed progress labels and safe diagnostics are the only new shared history. Verify with the Canvas assistant Jest configuration; provider calls in tests use synthetic results.
 

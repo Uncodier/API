@@ -36,6 +36,27 @@ describe('interactive plan checkpoints and safe continuation', () => {
     expect(h.redis.set).toHaveBeenCalled();
   });
 
+  it('hands off only the cursor and pinned route on completion of a long direct Ask', async () => {
+    const h = harness();
+    const routing = { payer: 'platform' as const, siteId: 'site' };
+    h.context.executionRouting = routing;
+    h.context.executionOptions.ai_model = 'test-model';
+    h.context.pendingCompaction = { cursorLogId: null };
+    h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages, true, '2/3, paused'));
+    const response = await h.run({ executionMode: 'direct', callerSource: 'interactive', executionRouting: routing,
+      userMessageLogId: 'original-action' }, 'Cual es el estado del flujo?');
+    expect(h.prepareAssistantContext.mock.calls[0][20]).toEqual({ scope: {
+      instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'original-action',
+    } });
+    expect(response.assistant_response).toBe('2/3, paused');
+    expect(h.completeUserMessageStep.mock.calls).toEqual([['original-action', 0, undefined, {
+      instanceId: 'instance', userId: 'user', cursorLogId: null, routing, model: 'test-model', provider: 'openai',
+    }]]);
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+    expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+  });
+
   it('keeps an essential question pending and does not execute later steps', async () => {
     const h = harness();
     h.processAssistantTurn.mockImplementation(async (context, messages) => {

@@ -18,6 +18,8 @@ const MAX_SINGLE_LOG_BYTES = 96_000;
 export class InstanceContextManager {
   constructor(private readonly instanceId: string, private readonly siteId: string, private readonly reportUserId?: string) {}
   previousRecordFailure?: PreviousRecordFailure;
+  /** Defined only when a successful answer can offer one old prefix for maintenance. */
+  pendingCompaction?: { cursorLogId: string | null };
 
   async status(): Promise<ContextUsage | null> {
     const initial = await supabaseAdmin.from('instance_context_state')
@@ -125,8 +127,7 @@ export class InstanceContextManager {
     }
   }
 
-  async buildHistory(currentMessage: string, provider: AIProvider, model: string, pagingPass = 0): Promise<string> {
-    await resolveModelContextCapacity(provider, model);
+  private async readPage(provider: AIProvider, model: string, recovery = false) {
     const { data: state, error: stateError } = await supabaseAdmin.from('instance_context_state')
       .select('cursor_at,cursor_log_id').eq('instance_id', this.instanceId)
       .eq('site_id', this.siteId).maybeSingle();
@@ -145,125 +146,96 @@ export class InstanceContextManager {
     if (state?.cursor_at && state.cursor_log_id) {
       recentQuery = recentQuery.or(`created_at.gt.${state.cursor_at},and(created_at.eq.${state.cursor_at},id.gt.${state.cursor_log_id})`);
     }
-    const { data: rows, error } = await recentQuery;
+    const [{ data: rows, error }] = await Promise.all([recentQuery, recovery ? null : resolveModelContextCapacity(provider, model)]);
     if (error) throw error;
     const recentRows = ((rows || []) as Log[]).reverse();
     if (this.reportUserId) this.previousRecordFailure = previousRecordFailure(recentRows, this.reportUserId);
     const logs = recentRows.filter(l => l.details?.status !== 'queued');
-    let cursor = migrationMissing ? null : state as State | null;
-    // A cursor without a readable summary is unsafe: never proceed as though
-    // the omitted rows are irrelevant.
-    const memories = cursor?.cursor_at
-      ? await this.retrieve(currentMessage, true, cursor)
-      : migrationMissing ? [] : await this.retrieve(currentMessage).catch(() => []);
-    let active = logs.filter(l => !cursor?.cursor_at || l.created_at > cursor.cursor_at
+    const cursor = migrationMissing ? null : state as State | null;
+    const active = logs.filter(l => !cursor?.cursor_at || l.created_at > cursor.cursor_at
       || (l.created_at === cursor.cursor_at && l.id > (cursor.cursor_log_id || '')));
 
     const rough = estimateTokens(active.map(logText));
     const budget = measureInstanceContext({ provider, model, system: '', messages: [], tools: [] });
     const maxHistory = budget.availableTokens
       ? Math.min(14_000, Math.max(300, Math.floor((budget.availableTokens - budget.reservedOutputTokens) * .2))) : 6_000;
-    const unreadOlder = recentRows.length === 200 &&
-      await this.hasUnseenOlderLogs(cursor, recentRows[0]);
-    // Bootstrapping a large archive of audit/tool output is not interactive work. Probe
-    // with metadata only before issuing any summary calls or loading more bodies.
-    if (unreadOlder && await this.exceedsInteractiveHistory(cursor)) {
-      return this.buildHistoryPreview(active, memories, maxHistory);
+    // A retried preparation cannot depend on the same optional catalog, paging
+    // or inference calls. A full page is conservatively labelled partial.
+    const unreadOlder = recentRows.length === 200 && (recovery || await this.hasUnseenOlderLogs(cursor, recentRows[0]));
+    const archive = unreadOlder && (recovery || await this.exceedsInteractiveHistory(cursor));
+    const pressured = rough > maxHistory * .75 || unreadOlder;
+    const eligible = !recovery && !migrationMissing && !archive && active.length > 1 && pressured;
+    return { recentRows, active, cursor, maxHistory, unreadOlder, archive, pressured, eligible, rough };
+  }
+
+  /** Maintenance only. Never chase a moving cursor or pay for a second batch on redelivery. */
+  async compactHistoryBatch(provider: AIProvider, model: string, expectedCursorLogId: string | null): Promise<boolean> {
+    const { recentRows, active, cursor, unreadOlder, eligible } = await this.readPage(provider, model);
+    if (!eligible || (cursor?.cursor_log_id ?? null) !== expectedCursorLogId) return false;
+    const toCompact = await this.oldestBatch(recentRows, active, cursor, unreadOlder);
+    return this.compact(toCompact, cursor, provider, model);
+  }
+
+  private async oldestBatch(recentRows: Log[], active: Log[], cursor: State | null, unreadOlder: boolean) {
+    const blocked = (log: Log) => log.details?.status === 'queued' || log.details?.streaming === true;
+    let candidates: Log[];
+    if (unreadOlder) {
+      // Always start at the oldest uncommitted row, not the page shown to Ask.
+      let query = supabaseAdmin.from('instance_logs')
+        .select('id,created_at,log_type,message,level,tool_name,tool_args,tool_result,details')
+        .eq('instance_id', this.instanceId).eq('site_id', this.siteId)
+        .in('log_type', ['user_action','agent_action','tool_call','error','execution_summary','infrastructure','sandbox_test_failure'])
+        .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(100);
+      if (cursor?.cursor_at && cursor.cursor_log_id) {
+        query = query.or(`created_at.gt.${cursor.cursor_at},and(created_at.eq.${cursor.cursor_at},id.gt.${cursor.cursor_log_id})`);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      candidates = (data || []) as Log[];
+      const at = cursor?.cursor_at, id = cursor?.cursor_log_id;
+      if (at && id && candidates.some(log => log.created_at < at || (log.created_at === at && log.id <= id))) {
+        throw new Error('Cursor paging returned already compacted logs');
+      }
+      // The recent tail is outside this page. Don't strand a short prefix.
+      const firstBlocked = candidates.findIndex(blocked);
+      if (firstBlocked >= 0) candidates = candidates.slice(0, firstBlocked);
+    } else {
+      candidates = active.slice(0, -Math.min(15, active.length - 1));
+      const firstBlocked = recentRows.find(blocked);
+      if (firstBlocked && candidates.some(log => log.created_at >= firstBlocked.created_at)) return [];
     }
-    if (!migrationMissing && active.length > 1 && (rough > maxHistory * .75 || unreadOlder)) {
-      const recentToKeep = Math.min(15, active.length - 1);
-      let candidates = active.slice(0, -recentToKeep);
-      if (unreadOlder) {
-        // Read from the *oldest* un-compacted row rather than compacting the
-        // newest page and accidentally advancing across an unseen gap.
-        let oldestQuery = supabaseAdmin.from('instance_logs')
-          .select('id,created_at,log_type,message,level,tool_name,tool_args,tool_result,details')
-          .eq('instance_id', this.instanceId).eq('site_id', this.siteId)
-          .in('log_type', ['user_action','agent_action','tool_call','error','execution_summary','infrastructure','sandbox_test_failure'])
-          .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(100);
-        if (cursor?.cursor_at && cursor.cursor_log_id) {
-          // PostgREST comparison on the (timestamp, uuid) keyset.
-          oldestQuery = oldestQuery.or(`created_at.gt.${cursor.cursor_at},and(created_at.eq.${cursor.cursor_at},id.gt.${cursor.cursor_log_id})`);
-        }
-        const { data: oldest, error: oldestError } = await oldestQuery;
-        if (oldestError) throw oldestError;
-        const oldestRows = (oldest || []) as Log[];
-        const expectedCursor = cursor;
-        if (expectedCursor?.cursor_at && expectedCursor.cursor_log_id && oldestRows.some(log =>
-          log.created_at < expectedCursor.cursor_at! ||
-          (log.created_at === expectedCursor.cursor_at && log.id <= expectedCursor.cursor_log_id!))) {
-          throw new Error('Cursor paging returned already compacted logs');
-        }
-        // Do not advance past a queued action which may change state after
-        // this query. The recent tail is already outside this old page.
-        const firstBlocked = oldestRows.findIndex(log => log.details?.status === 'queued'
-          || log.details?.streaming === true);
-        const eligible = firstBlocked < 0 ? oldestRows : oldestRows.slice(0, firstBlocked);
-        // These are old rows, not the recent tail already kept above. Keeping
-        // 15 here would permanently strand a short prefix before a blocked row.
-        candidates = eligible;
-      } else {
-        const firstBlocked = recentRows.findIndex(log => log.details?.status === 'queued'
-          || log.details?.streaming === true);
-        if (firstBlocked >= 0 && candidates.some(log =>
-          log.created_at >= recentRows[firstBlocked].created_at)) {
-          candidates = [];
-        }
+    let length = 0;
+    const toCompact: Log[] = [];
+    for (const log of candidates) {
+      const text = logText(log);
+      length += text.length + 1;
+      if (length > MAX_COMPACTION_BATCH_CHARS) {
+        // Summarize one bounded large row alone, never an excerpt.
+        if (!toCompact.length && Buffer.byteLength(text, 'utf8') <= MAX_SINGLE_LOG_BYTES) toCompact.push(log);
+        break;
       }
-      let length = 0;
-      const toCompact: Log[] = [];
-      for (const log of candidates) {
-        const nextLength = length + logText(log).length + 1;
-        if (nextLength > MAX_COMPACTION_BATCH_CHARS) {
-          // One large log used to leave an empty batch forever. Summarize the
-          // entire row alone when bounded; never commit a truncated excerpt.
-          if (!toCompact.length && Buffer.byteLength(logText(log), 'utf8') <= MAX_SINGLE_LOG_BYTES) toCompact.push(log);
-          break;
-        }
-        toCompact.push(log);
-        length = nextLength;
-      }
-      const committed = await this.compact(toCompact, cursor, provider, model);
-      if (committed) {
-        const last = toCompact[toCompact.length - 1];
-        cursor = { cursor_at: last.created_at, cursor_log_id: last.id };
-        active = active.filter(log => log.created_at > last.created_at ||
-          (log.created_at === last.created_at && log.id > last.id));
-        const updatedMemories = await this.retrieve(currentMessage, true, cursor);
-        memories.splice(0, memories.length, ...updatedMemories);
-      } else if (toCompact.length > 0) {
-        // A failed CAS is indistinguishable from a provider/embedding failure.
-        // Never advance our in-memory view without confirming the new cursor.
-        const { data: latest, error: latestError } = await supabaseAdmin.from('instance_context_state')
-          .select('cursor_at,cursor_log_id').eq('instance_id', this.instanceId)
-          .eq('site_id', this.siteId).maybeSingle();
-        if (latestError) throw latestError;
-        if (latest?.cursor_at && latest.cursor_log_id &&
-          (latest.cursor_at !== cursor?.cursor_at || latest.cursor_log_id !== cursor?.cursor_log_id)) {
-          const updatedMemories = await this.retrieve(currentMessage, true, {
-            cursor_at: latest.cursor_at, cursor_log_id: latest.cursor_log_id,
-          });
-          memories.splice(0, memories.length, ...updatedMemories);
-          active = active.filter(log => log.created_at > latest.cursor_at ||
-            (log.created_at === latest.cursor_at && log.id > latest.cursor_log_id));
-          cursor = { cursor_at: latest.cursor_at, cursor_log_id: latest.cursor_log_id };
-        }
-      }
+      toCompact.push(log);
+    }
+    return toCompact;
+  }
+
+  /** Read-only: an Ask must not wait for new summaries or catch-up passes. */
+  async buildHistory(currentMessage: string, provider: AIProvider, model: string, options?: { recovery: true }): Promise<string> {
+    this.pendingCompaction = undefined;
+    const page = await this.readPage(provider, model, options?.recovery);
+    const { recentRows, cursor, maxHistory, unreadOlder, archive, pressured, eligible, rough } = page;
+    let active = page.active;
+    // Pin the memory to this read's cursor. A concurrent commit must not replace
+    // the summary under the transcript or make a valid older cursor unreadable.
+    const memories = cursor?.cursor_at ? await this.retrieve(pressured || options?.recovery ? '' : currentMessage, cursor) : [];
+    if (eligible) this.pendingCompaction = { cursorLogId: cursor?.cursor_log_id ?? null };
+    if (archive || (unreadOlder && rough > maxHistory * 2)) {
+      return this.buildHistoryPreview(active, memories, maxHistory);
     }
 
     // A page older than the newest 200 cannot be skipped just because it is
     // outside the displayed transcript.
-    if (recentRows.length === 200 && await this.hasUnseenOlderLogs(cursor, recentRows[0])) {
-      // Each successful CAS moves the durable cursor. Re-read the newest page
-      // and continue compacting the oldest gap. Bound summarization work per
-      // workflow step, but do not require summarization to answer a question.
-      if (!migrationMissing && pagingPass < 10 && cursor?.cursor_at &&
-        (cursor.cursor_at !== state?.cursor_at || cursor.cursor_log_id !== state?.cursor_log_id)) {
-        return this.buildHistory(currentMessage, provider, model, pagingPass + 1);
-      }
-      // Missing embedding credentials, an unfinished log, or a failed CAS may
-      // prevent compaction. Page backwards to the cursor instead of omitting
-      // the unseen turns or failing every retry of the same assistant step.
+    if (unreadOlder) {
       const allRows = await this.loadUncompactedHistory(recentRows, cursor);
       if (!allRows) return this.buildHistoryPreview(active, memories, maxHistory);
       active = allRows.filter(log => log.details?.status !== 'queued' &&
@@ -411,8 +383,7 @@ export class InstanceContextManager {
     if (!logs.length) return false;
     try {
       const input = logs.map(logText).join('\n');
-      const previous = cursor?.cursor_at ? await this.latestSummary() : null;
-      if (cursor?.cursor_at && !previous) throw new Error('Cannot compact without previous summary');
+      const previous = cursor?.cursor_at ? (await this.cursorMemory(cursor)).summary : null;
       const result = await summarizeInstanceContext({ instanceId: this.instanceId, siteId: this.siteId,
         provider, model, previous, logs: input });
       if (!result) return false;
@@ -426,27 +397,26 @@ export class InstanceContextManager {
       });
       if (error) throw error;
       return data === true;
-    } catch (error) {
-      console.warn('[InstanceContext] Compaction failed; cursor unchanged:', error);
+    } catch {
+      console.warn('[InstanceContext] Compaction not confirmed');
       return false;
     }
   }
 
-  private async retrieve(query: string, required = false, cursor?: State): Promise<string[]> {
-    const latest = await this.latestMemory();
-    if (!latest || (cursor?.cursor_at &&
-      (latest.end_at !== cursor.cursor_at || latest.end_log_id !== cursor.cursor_log_id))) {
-      if (required) throw new Error('Compacted context summary is missing');
-      return [];
-    }
+  private async retrieve(query: string, cursor: State): Promise<string[]> {
+    const latest = await this.cursorMemory(cursor);
     const memories = [latest.summary];
     if (!query.trim()) return memories;
     try {
-      const { embeddings } = await embedInstanceContext(query.slice(0, 3000));
+      // Semantic enrichment is optional. Share a single deadline across the
+      // embedding request and the database lookup, with no provider retries.
+      const signal = AbortSignal.timeout(1_500);
+      const { embeddings } = await embedInstanceContext(query.slice(0, 3000), signal);
+      signal.throwIfAborted();
       const { data, error } = await supabaseAdmin.rpc('match_instance_context_memories', {
         p_site_id: this.siteId, p_instance_id: this.instanceId,
         p_embedding: embeddings[0], p_limit: 3,
-      });
+      }).abortSignal(signal);
       if (error) throw error;
       const related = (data || []).find((m: { id: string; similarity: number }) =>
         m.id !== latest.id && m.similarity >= 0.65);
@@ -455,21 +425,21 @@ export class InstanceContextManager {
         // latest state or flood the prompt with duplicate summaries.
         memories.push(`Related historical snapshot (may be superseded): ${String(related.summary)}`);
       }
-    } catch (error) {
-      console.warn('[InstanceContext] Vector search unavailable; using latest summary:', error);
+    } catch {
+      console.warn('[InstanceContext] Vector search unavailable; using latest summary');
     }
     return memories;
   }
 
-  private async latestMemory(): Promise<{ id: string; summary: string; end_at: string; end_log_id: string } | null> {
+  private async cursorMemory(cursor: State) {
     const { data, error } = await supabaseAdmin.from('instance_context_memories')
       .select('id,summary,end_at,end_log_id').eq('site_id', this.siteId).eq('instance_id', this.instanceId)
-      .order('end_at', { ascending: false }).order('end_log_id', { ascending: false }).limit(1);
+      .eq('end_at', cursor.cursor_at).eq('end_log_id', cursor.cursor_log_id).limit(1);
     if (error) throw error;
-    return data?.[0] || null;
-  }
-
-  private async latestSummary(): Promise<string | null> {
-    return (await this.latestMemory())?.summary || null;
+    const memory = data?.[0];
+    if (!memory?.summary?.trim() || memory.end_at !== cursor.cursor_at || memory.end_log_id !== cursor.cursor_log_id) {
+      throw new Error('Compacted context summary is missing');
+    }
+    return memory;
   }
 }

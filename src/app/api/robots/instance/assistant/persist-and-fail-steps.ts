@@ -3,6 +3,7 @@
 import { insertUserActionLog, markRemoteInstanceError, setUserMessageStatus } from './user-message-log';
 import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
 import { persistCreditExhaustionNotice } from '@/lib/services/robot-instance/credit-exhaustion';
+import { scheduleHistoryMaintenance, type HistoryMaintenance } from './history-maintenance';
 
 export async function persistUserMessageStep(
   instanceId: string,
@@ -40,10 +41,12 @@ export async function markAssistantFailedStep(
   });
 }
 
-export async function completeUserMessageStep(logId: string, expectedGeneration?: number, waitingPlanId?: string): Promise<void> {
+export async function completeUserMessageStep(logId: string, expectedGeneration?: number, waitingPlanId?: string,
+  maintenance?: HistoryMaintenance): Promise<void> {
   'use step';
   const saved = await setUserMessageStatus(logId, 'completed', expectedGeneration, waitingPlanId);
   if (expectedGeneration !== undefined && !saved) throw new RecoveryError('inactive');
+  if (saved && maintenance && expectedGeneration === 0 && !waitingPlanId) scheduleHistoryMaintenance(logId, maintenance);
 }
 
 export async function pauseUserMessageStep(logId: string, expectedGeneration?: number): Promise<void> {

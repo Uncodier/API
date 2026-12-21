@@ -47,6 +47,8 @@ export interface AssistantContext {
     cycle_baseline_at?: string;
   };
   initialMessage: string;
+  /** Only a cursor hint, never transcript bodies or a grant to run tools. */
+  pendingCompaction?: { cursorLogId: string | null };
   previousRecordFailure?: import('@/lib/services/robot-instance/previous-record-failure').PreviousRecordFailure;
   hostScreen?: import('./host-screen').HostScreen;
   imageAssets: AssistantImageAsset[];

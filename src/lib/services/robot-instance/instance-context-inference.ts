@@ -4,7 +4,8 @@ import { EmbeddingsService } from '@/lib/services/embeddings-service';
 import { getExecutionRouting, resolveCustomerDispatch, withCustomerCapability, withCustomerOperation } from '@/lib/services/ai/customer-routing';
 
 /** Existing memories use this space. A policy change must not silently reindex it. */
-export function embedInstanceContext(text: string) {
+export function embedInstanceContext(text: string, signal?: AbortSignal) {
+  if (signal) return EmbeddingsService.generateEmbeddings(text, 'openai/text-embedding-3-small', 1536, { signal, timeout: 1_500 });
   return EmbeddingsService.generateEmbeddings(text, 'openai/text-embedding-3-small', 1536);
 }
 

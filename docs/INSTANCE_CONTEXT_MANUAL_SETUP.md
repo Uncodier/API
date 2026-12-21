@@ -61,7 +61,7 @@ substitutes pgvector, so the real HNSW index still needs validation in Supabase.
   Truly unknown models display "limit unknown" with a 6k-token history cap and
   no enforced input-window limit; the provider decides whether they fit.
 - `INSTANCE_CONTEXT_SUMMARY_MODEL`: optional model ID available via the selected
-  provider. If unset, the workflow's context-preparation step uses the effective
+  provider. If unset, background maintenance uses the effective
   model (the deployment ID for Azure) to summarize eligible older logs. This
   model may have a different capacity from the main model; its guard is checked
   independently before the summary call. For Azure, the configured deployment
@@ -72,9 +72,22 @@ substitutes pgvector, so the real HNSW index still needs validation in Supabase.
   `EmbeddingsService` to generate 1536-dimensional `text-embedding-3-small` vectors via OpenRouter. Without
   them, the workflow skips the summarizer and does not move the cursor.
 
-The workflow's context-preparation step checks eligible instance logs before
-the model call and conditionally summarizes old contiguous logs when the
-history budget is pressured. This is **not** a summary of the entire request:
+Context preparation is read-only. It does **not** wait for new summaries, even
+when hundreds of logs remain after the cursor. When history is under pressure,
+it uses the exact saved cumulative memory and recent evidence, with read-only
+retrieval for omitted rows. A Workflow retry checks ownership before rebuilding
+context, skips optional inference and catalog discovery, and treats a full page
+as partial. It must not dispatch a second Ask or replay a tool.
+
+After the initial interactive conversation is saved as completed, the completion
+step can register one best-effort `after` callback for **one** contiguous batch.
+It rechecks the instance owner, access, pinned funding route and credits. Redis
+coalesces concurrent work for the same cursor for 15 minutes. Missing post-response
+support, contention or provider failure can defer maintenance; they do not undo
+the answer. A later eligible Ask can advance the next prefix. The database, not
+the callback or the partial view, verifies the cursor and ordered log IDs.
+
+This is **not** a summary of the entire request:
 instructions, tool definitions, attached resources and current messages can
 dominate the estimate, and must not be silently replaced by a history summary.
 After preparing a call, the executor also measures the complete request and
@@ -103,11 +116,12 @@ DTO via `market-fit/app/api/robots/instance/context/route.ts`.
   textual summary and vector and verifies the **exact ordered log IDs** of
   the segment. Queued user actions and unfinished streaming logs block
   compaction through their position.
-- The most recent summary is always included. Semantic search can add one
-  relevant older snapshot as supplementary, possibly superseded evidence.
+- The summary for the observed cursor is always included. For small histories,
+  semantic search can add one supplementary snapshot with a shared 1.5 s
+  request deadline. Pressured histories skip this optional search entirely.
 - Existing long-running sessions can predate context memory and have tens of
   thousands of audit logs. A metadata-only probe detects more than 2,000
-  un-compacted rows **before** attempting synchronous summarization. Such
+  un-compacted rows **before** offering background summarization. Such
   sessions use an explicitly labelled **partial retrieval view**, not an
   invented summary or an advanced cursor. It includes bounded excerpts of the
   first/recent user instructions and recent error/tool evidence. Large payloads
