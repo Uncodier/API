@@ -13,6 +13,8 @@ export interface Message {
   content: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
+  /** Host-only provenance of a requirement finish receipt, not provider content. */
+  requirementGeneration?: number;
   /** Provider-owned reasoning must survive continuation without reinterpretation. */
   reasoningDetails?: Json[];
 }

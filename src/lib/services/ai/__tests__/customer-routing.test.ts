@@ -253,10 +253,11 @@ it('reports customer funding rejection from the real executor without requesting
   });
 });
 
-it.each([{ status: 429 }, { cause: { code: 'EAI_AGAIN' } }, { cause: { code: 'ECONNREFUSED' } }])('retains sanitized transient customer admission classification %j', async facts => {
+it.each([{ status: 429 }, { status: 402 }, { cause: { code: 'EAI_AGAIN' } }, { cause: { code: 'ECONNREFUSED' } }])('retains sanitized transient customer admission classification %j', async facts => {
   const credential = randomBytes(24).toString('hex');
   const now = Date.now();
-  create.mockRejectedValue({ ...facts, headers: { 'retry-after': '3600', authorization: credential }, error: { message: credential } });
+  create.mockRejectedValue({ ...facts, headers: { 'retry-after': '3600', authorization: credential }, error: { message: credential,
+    ...(facts.status === 402 && { metadata: { limit_source: 'openrouter_in_flight_budget' } }) } });
   await restore(async () => {
     let caught: unknown;
     try { await createOpenRouterClient().chat.completions.create({ model: 'ignored', messages: [] }); }

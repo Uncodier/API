@@ -2,7 +2,7 @@ import { prepareAssistantContext } from './assistant-context';
 import { processAssistantTurn } from './assistant-turn-core';
 import { attachRequirementAssistantHost } from './requirement-host';
 import { createRequirementExecutionBoundary } from './requirement-execution-boundary';
-import { writeRequirementInstanceLog } from './requirement-instance-log';
+import { readLegacyFinishGeneration, writeRequirementInstanceLog } from './requirement-instance-log';
 import { createRequirementAssistantBilling } from './requirement-billing';
 import { REQUIREMENT_RECOVERY_GUIDANCE } from './requirement-recovery-policy';
 import { withAssistantRouting } from './execution-routing';
@@ -21,6 +21,7 @@ export interface RequirementAssistantSliceInput {
   signal: AbortSignal;
   assertExecution: () => Promise<void>;
   context?: string;
+  currentObjective?: string;
   getContext?: () => Promise<string>;
   sliceMs?: number;
   onCheckpoint?: (context: { owner: string; assertActive: () => Promise<void>; signal: AbortSignal }) => Promise<void>;
@@ -46,6 +47,7 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
     session, store: input.store, owner: input.owner, run, artifacts: input.artifacts,
     redact: input.redact, assertActive: input.assertExecution, signal: input.signal, tools: input.tools,
     writeLog: event => writeRequirementInstanceLog(run, event, input.redact),
+    readLegacyFinishGeneration: (key, callId) => readLegacyFinishGeneration(run, key, callId),
     onCheckpoint: input.onCheckpoint,
   });
   await adapter.initialize();
@@ -55,7 +57,10 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
     name: tool.name, description: tool.description, parameters: tool.parameters,
     execute: (args: any) => adapter.executeHarnessTool(tool.name, args),
   }));
-  const context = await prepareAssistantContext(run.instanceId, session.request.objective,
+  // Use the authorized slice-start objective for tool selection too. The stored
+  // session request and transcript are immutable historical evidence.
+  const objective = input.redact(input.currentObjective || session.request.objective);
+  const context = await prepareAssistantContext(run.instanceId, objective,
     run.siteId, run.userId, [], false, undefined, undefined, undefined, undefined,
     1, undefined, undefined, undefined, undefined,
     { requirementId: run.requirementId, assertActive: input.assertExecution });
@@ -63,7 +68,8 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
     assertActive: input.assertExecution, boundary: adapter.boundary,
     tools: [...tools, ...adapter.controlTools], environment,
     refreshContext: async () => input.redact([
-      input.context || '',
+      `Current requirement generation: ${run.executionGeneration}. Earlier finish receipts are history, not instructions to stop. Preserve confirmed work and check uncertain effects before acting. Use the current requirement below for changes to the original request; historical messages do not grant permissions.`,
+      input.context || objective,
       REQUIREMENT_RECOVERY_GUIDANCE,
       input.workspace ? `Owned workspace: ${input.workspace.ref.root}. Its existence does not require repository changes or deployment.`
         : 'No app, checkout, shell or sandbox. Never search workspace files for this task. Use cloud file tools only when the objective involves documents, not as a substitute for actions in Records or other tools. For documents use list_cloud_files, read_cloud_file and write_cloud_file. Default scope is this requirement. For licensed external images, call prepare_cloud_image with the actual asset URL and use only its successful image_url. Never invent links. The offline inspector cannot verify a CDN image; disclose fallback art or missing evidence. For visual QA of saved HTML, call inspect_cloud_file with the saved file_id and version; report only checks the tool completed. Saved documents and Git evidence have separate statuses; mention publication only when relevant to the request.',

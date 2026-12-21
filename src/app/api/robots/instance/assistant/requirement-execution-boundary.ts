@@ -16,6 +16,7 @@ type LogEvent = { key: string; log_type: string; message: string; tool_name?: st
 type Input = { session: HarnessSession; store: SessionStore; owner: string; run: RequirementRun;
   artifacts: ArtifactStore; redact: (s: string) => string; assertActive: () => Promise<void>;
   signal: AbortSignal; tools: HarnessTool[]; writeLog: (event: LogEvent) => Promise<void>;
+  readLegacyFinishGeneration?: (key: string, callId: string) => Promise<number>;
   onCheckpoint?: (context: { owner: string; assertActive: () => Promise<void>; signal: AbortSignal }) => Promise<void> };
 // Optional JSON snapshot extension: old snapshots need no schema migration.
 type AssistantSession = HarnessSession & { assistantAuditCursor?: number; assistantExecutionVersion?: 0 | 1 };
@@ -25,6 +26,7 @@ const callSchema = z.object({ id: z.string().min(1).max(200), name: z.string().r
 const finishSchema = z.object({
   summary: z.string().max(24000).refine(text => text.trim().length > 0, 'A final answer is required.'),
   outcome: z.enum(['implemented', 'partial', 'unable']),
+  disposition: z.enum(['continue', 'final']).optional(),
 }).strict();
 const historySchema = z.object({ offset: z.number().int().min(0).safe(),
   limit: z.number().int().min(1).max(10).optional(), contentOffset: z.number().int().min(0).safe().optional() }).strict()
@@ -57,6 +59,7 @@ export function createRequirementExecutionBoundary(input: Input): {
   let awaitingModel = false;
   let executing: { call: ToolCall; args: Record<string, unknown>; adapterUsed: boolean } | undefined;
   let acceptedFinish: { id: string; answer: z.infer<typeof finishSchema> } | undefined;
+  const generation = input.run.executionGeneration;
   let checkpointAttempted = false;
   const tools = new Map(input.tools.map(tool => [tool.name, tool]));
   // Retired name stays reserved only to absorb historical calls without dispatch.
@@ -216,7 +219,7 @@ export function createRequirementExecutionBoundary(input: Input): {
   const initialize = () => guard(async () => {
     if (initialized) return;
     await active();
-    if (session.id !== input.run.sessionId || session.request.requirementId !== input.run.requirementId ||
+    if (!Number.isSafeInteger(generation) || generation < 0 || session.id !== input.run.sessionId || session.request.requirementId !== input.run.requirementId ||
       tools.size !== input.tools.length || input.tools.some(tool => controlNames.has(tool.name))) return fatal();
     if (![session.turns, session.allocatedTokens, session.activeMs].every(value => Number.isSafeInteger(value) && value >= 0) ||
       !Object.values(session.request.limits).every(value => Number.isSafeInteger(value) && value > 0)) return fatal();
@@ -255,8 +258,8 @@ export function createRequirementExecutionBoundary(input: Input): {
     if (upgradedFence && session.status === 'running') await save();
     if (canonicalCheckpoint && session.status === 'running') {
       await recoverCanonicalCalls();
-      // A successful finish receipt is durable intent even if the process died
-      // between receipt save and afterTurn. No fresh inference is necessary.
+      // A cron retry keeps its generation; an authorized change advances it
+      // without replacing the session. Never project a prior generation's answer.
       const last = session.messages.at(-1);
       const finishCall = last?.role === 'tool' && session.messages.flatMap(message => message.toolCalls || [])
         .find(call => call.id === last.toolCallId && call.name === 'finish_task');
@@ -266,7 +269,19 @@ export function createRequirementExecutionBoundary(input: Input): {
           const answer = effectArgs(JSON.parse(finishCall.arguments));
           // A wrapper's generic success is not an accepted finish_task result.
           if (!sameJson(receipt.output, answer)) return fatal();
-          await completeFinish(finishCall.id, finishSchema.parse(answer));
+          const finish = finishSchema.parse(answer);
+          const index = session.messages.findIndex(message => message.toolCalls?.some(call => call.id === finishCall.id));
+          const origin = last!.requirementGeneration === undefined
+            ? await input.readLegacyFinishGeneration?.(key('tool-result', index, finishCall.id), finishCall.id)
+            : last!.requirementGeneration;
+          if (origin === undefined || !Number.isSafeInteger(origin) || origin < 0 || origin > generation) return fatal();
+          if (origin < generation) {
+            delete session.reason;
+            return;
+          }
+          // Old, already acknowledged receipts predate disposition. Preserve their
+          // exact delivery contract on a same-generation crash, not a new decision.
+          if (finish.disposition !== 'continue') await completeFinish(finishCall.id, finish);
         }
       }
     }
@@ -295,6 +310,14 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (outstanding().length !== 1) {
         return { ok: false, error: { code: 'OUTSTANDING_OPERATIONS', message: 'Finish only after outstanding operations are resolved.' } };
       }
+      if (finish.outcome === 'partial' && !finish.disposition) {
+        return { ok: false, error: { code: 'PARTIAL_DECISION_REQUIRED', effectStarted: false,
+          message: 'No final answer sent. Continue authorized work with tools, or choose disposition=continue for progress. Choose disposition=final only if this is your final limited delivery; explain why and any input needed.' } };
+      }
+      if (finish.disposition === 'continue' && finish.outcome !== 'partial') {
+        return { ok: false, error: { code: 'INVALID_DISPOSITION', effectStarted: false,
+          message: 'Only partial progress supports continue. No final answer sent.' } };
+      }
       acceptedFinish = { id: executing.call.id, answer: finish };
       return { ok: true, output: finish };
     }
@@ -312,8 +335,11 @@ export function createRequirementExecutionBoundary(input: Input): {
   };
 
   const controlTools = [
-    { name: 'finish_task', description: 'Finish after all operations return. The summary is your final answer to the user: use their language and report the actual results and limitations. Prose alone does not complete the task.',
-      parameters: { type: 'object', properties: { summary: { type: 'string' }, outcome: { type: 'string', enum: ['implemented', 'partial', 'unable'] } }, required: ['summary', 'outcome'], additionalProperties: false } },
+    { name: 'finish_task', description: 'After all operations return, choose whether to end the current requirement. Use the user’s language. implemented and unable are final. For partial you must choose a disposition. Prose alone does not complete the task.',
+      parameters: { type: 'object', properties: { summary: { type: 'string', minLength: 1, maxLength: 24000, description: 'Progress or final answer: distinguish confirmed results, limitations and any indispensable input.' },
+        outcome: { type: 'string', enum: ['implemented', 'partial', 'unable'] },
+        disposition: { type: 'string', enum: ['continue', 'final'], description: 'Required for partial. continue retains progress and returns control to you. final ends execution for review; explain why no more authorized work is possible or appropriate.' } },
+        required: ['summary', 'outcome'], additionalProperties: false } },
     { name: 'read_session_history', description: 'Read bounded durable history by zero-based message offset. No raw reasoning; tool calls show identity only. History results are messages-index references, never expanded. Oversized content is an excerpt: nextOffset advances messages; to continue content use the same index as offset, limit 1 and nextContentOffset as contentOffset (UTF-16 units of redacted content). Artifact references still use read_result_artifact.',
       parameters: { type: 'object', properties: { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 10 },
         contentOffset: { type: 'integer', minimum: 0, description: 'Read one message content page; limit must be 1 if supplied. Not available for history-result references.' } }, required: ['offset'], additionalProperties: false } },
@@ -419,7 +445,8 @@ export function createRequirementExecutionBoundary(input: Input): {
       }
       if (effect === 'write' && result.error?.ambiguous && !session.uncertainOperations.includes(fingerprint)) session.uncertainOperations.push(fingerprint);
       const receipt: Message = inlineControl
-        ? { role: 'tool', toolCallId: call.id, content: JSON.stringify(result) }
+        ? { role: 'tool', toolCallId: call.id, content: JSON.stringify(result),
+          ...(call.name === 'finish_task' && result.ok ? { requirementGeneration: generation } : {}) }
         : await persistResult({ artifacts: input.artifacts, sessionId: session.id, siteId: input.run.siteId,
           owner: input.owner, call, result, redact: input.redact });
       if (serializedBytes(receipt) > receiptBudget) return fatal();
@@ -428,7 +455,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       session.messages.push(receipt);
       delete session.pending;
       session.assistantAuditCursor = session.messages.length;
-      if (call.name === 'finish_task' && !result.ok) acceptedFinish = undefined;
+      if (call.name === 'finish_task' && (!result.ok || acceptedFinish?.answer.disposition === 'continue')) acceptedFinish = undefined;
       await save();
       return diagnosticRead ? result : safeOutput;
     }),

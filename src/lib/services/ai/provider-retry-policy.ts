@@ -42,8 +42,15 @@ export function getProviderRetryDecision(error: unknown, now = Date.now()): Prov
   if (chain.some(f => acceptedFailures.has(f) || f.inferenceAccepted || f.generationId || f.generation_id || f.usage ||
     f.error?.generation_id || f.error?.metadata?.generation_id || f.error?.usage ||
     ['OpenRouterBillingError', 'CustomerReceiptError', 'AbortError', 'RecoveryError', 'TimeoutError', 'APIConnectionTimeoutError'].includes(f.name) ||
-    ['ETIMEDOUT', 'ECONNRESET', 'UND_ERR_SOCKET', 'ABORT_ERR'].includes(f.code) || (f.status ?? f.statusCode) === 408)) return;
-  const transient = chain.some(f => [429, 500, 502, 503, 504].includes(f.status ?? f.statusCode) ||
+    ['ETIMEDOUT', 'ECONNRESET', 'UND_ERR_SOCKET', 'ABORT_ERR'].includes(f.code) || [401, 403, 408].includes(f.status ?? f.statusCode))) return;
+  // OpenRouter distinguishes a temporary reservation from missing funds.
+  // Require both its exact marker and a valid Retry-After on that rejection.
+  const root = chain[0];
+  const reservation = (root?.status ?? root?.statusCode) === 402;
+  if (chain.slice(1).some(f => (f.status ?? f.statusCode) === 402)) return;
+  if (reservation && (root.error?.metadata?.limit_source !== 'openrouter_in_flight_budget' ||
+      providerRetryAfter({ headers: root.headers }, now) == null)) return;
+  const transient = reservation || chain.some(f => [429, 500, 502, 503, 504].includes(f.status ?? f.statusCode) ||
     ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'].includes(f.code) ||
     (f.name === 'CustomerRoutingError' && f.code === 'CUSTOMER_PROVIDER_TRANSIENT_REJECTED'));
   if (!transient) return;

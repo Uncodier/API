@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { FatalError, RetryableError } from '@workflow/errors';
+import { APIError } from 'openai/error';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
 import { execution, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
-import { MAX_RECOVERY_MESSAGES_BYTES, RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
-import { settledTurnRetry, classifySettledTurnFailure, TransientBindingPreflightError } from '../assistant-turn-retry';
+import { MAX_RECOVERY_MESSAGES_BYTES, PROVIDER_RETRY_OFFSETS_MS, RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
+import { settledTurnRetry, classifySettledTurnFailure, nextProviderRetry, TransientBindingPreflightError } from '../assistant-turn-retry';
 
 let db: ReturnType<typeof recoveryDatabase>;
 let recovery: typeof import('@/lib/services/robot-instance/assistant-recovery');
@@ -35,11 +36,11 @@ const legacyTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, mes
 });
 
 // Real storage/step policy; simulate only SDK scheduling and serialization.
-const durableTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, messages, deferredPermitStepId?) => {
+const durableTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, messages, deferredPermitStepId?, deferredAttempt?) => {
   stepNumber++;
   for (attempt = 1; ; attempt++) {
     try {
-      return JSON.parse(JSON.stringify(await interactive.processInteractiveAssistantTurn(context, structuredClone(messages), deferredPermitStepId)));
+      return JSON.parse(JSON.stringify(await interactive.processInteractiveAssistantTurn(context, structuredClone(messages), deferredPermitStepId, deferredAttempt)));
     } catch (error) {
       if (!(error instanceof RetryableError) || attempt > interactive.processInteractiveAssistantTurn.maxRetries) throw new FatalError('Step failed');
       if (loseRetryEvent) { loseRetryEvent = false; continue; } // Redelivery before the SDK saved retryAfter.
@@ -80,8 +81,8 @@ beforeAll(async () => {
       workflow: { RetryableError, getStepMetadata: () => ({ attempt, stepId: `step-${stepNumber}` }) },
       './assistant-turn-core': { processAssistantTurn: core },
       '@/lib/services/robot-instance/assistant-recovery': recovery,
-      '@/lib/services/robot-instance/assistant-recovery-schema': { RecoveryError },
-      './assistant-turn-retry': { classifySettledTurnFailure },
+      '@/lib/services/robot-instance/assistant-recovery-schema': { RecoveryError, PROVIDER_RETRY_OFFSETS_MS },
+      './assistant-turn-retry': { classifySettledTurnFailure, nextProviderRetry },
     });
   turn = loadRuntimeModule<typeof import('../assistant-turn')>(
     'src/app/api/robots/instance/assistant/assistant-turn.ts', {
@@ -141,6 +142,59 @@ function expectNoFurtherWork(completedTurns = 1) {
 }
 
 describe('recovery failure across the durable assistant boundary', () => {
+  it.each([false, true])('retries a rejected provider admission through minute five (recovers: %s)', async recovers => {
+    const start = Date.now();
+    const execute = toolTurn('Already published');
+    const times: number[] = [];
+    core.mockImplementation(async (_context, messages, admitted) => {
+      times.push(Date.now() - start);
+      expect(db.action().details.status).toBe('running');
+      expect(messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('Already published') });
+      if (times.length > 1) expect(admitted).toEqual({ stepId: 'step-2', attempt: times.length - 1 });
+      if (recovers && times.length === 9) return { messages, text: 'Recovered', isDone: true };
+      throw new APIError(503, undefined, 'Temporary outage', undefined);
+    });
+    const result = await runAction();
+    expect(times).toEqual([0, 5000, 15000, 30000, 60000, 120000, 180000, 240000, 300000]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(db.snapshot().settledRecovery).toBeUndefined();
+    if (recovers) {
+      expect(result.assistant_response).toBe('Recovered');
+      expect(interruptedPause).not.toHaveBeenCalled();
+      expect(db.snapshot().stepRetry).toBeUndefined();
+    } else {
+      expect(result).toMatchObject({ execution_status: 'paused', reason: 'provider_unavailable' });
+      expect(interruptedPause).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('skips missed slots, preserves the original window on early redelivery, and honors a longer provider wait', async () => {
+    const start = Date.now();
+    const times: number[] = [];
+    core.mockImplementation(async () => {
+      times.push(Date.now() - start);
+      if (times.length === 2) loseRetryEvent = true;
+      throw new APIError(429, undefined, 'Busy', { 'retry-after': times.length === 1 ? '90' : times.length === 3 ? '360' : '1' });
+    });
+    await expect(runAction()).resolves.toMatchObject({ reason: 'provider_unavailable' });
+    expect(times).toEqual([0, 90000, 120000, 480000]);
+    expect(db.snapshot().stepRetry).toMatchObject({ stepId: 'step-1', provider: { startedAt: start, attempt: 3 } });
+  });
+
+  it('stops a later provider retry when cancellation arrives during the wait', async () => {
+    core.mockImplementation(async () => {
+      if (core.mock.calls.length === 3) loseRetryEvent = true;
+      throw new APIError(502, undefined, 'Busy', undefined);
+    });
+    onWake = () => { db.action().details.status = 'cancelled'; };
+    await runAction();
+    expect(db.action().details.status).toBe('cancelled');
+    expect(core).toHaveBeenCalledTimes(3);
+    expect(interruptedPause).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('durably pauses invalid initial user content before the first model or tool call', async () => {
     const execute = toolTurn('should not be written');
     const initial = 'Inspect this image: data:image/png;base64,iVBORw0KGgo=';

@@ -216,11 +216,11 @@ export async function runAssistantWorkflow(
       stepResult = await processInteractiveAssistantTurn(context, messages);
       // A crash between the database commit and the SDK's step_retrying event
       // can redeliver the step before Retry-After. Sleep in the workflow; the
-      // next step may only consume the ORIGINAL permit. No new begin/permit.
+      // next step may only consume the ORIGINAL permit and ordinal.
       while (stepResult.deferredStepRetry) {
-        const { stepId, retryAt }: { stepId: string; retryAt: number } = stepResult.deferredStepRetry;
+        const { stepId, retryAt, attempt }: { stepId: string; retryAt: number; attempt: number } = stepResult.deferredStepRetry;
         await sleep(new Date(retryAt));
-        stepResult = await processInteractiveAssistantTurn(context, messages, stepId);
+        stepResult = await processInteractiveAssistantTurn(context, messages, stepId, attempt);
       }
     } catch (error) {
       if (isInsufficientCreditsError(error)) throw error;

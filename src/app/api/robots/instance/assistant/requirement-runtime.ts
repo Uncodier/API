@@ -60,10 +60,11 @@ export async function runRequirementCycle(run: RequirementRun) {
       .eq('id', run.requirementId).eq('site_id', run.siteId).eq('user_id', run.userId).single();
     if (privateError || !privateRequirement) throw new Error('Requirement execution configuration unavailable');
     const hostContext = { ...context, requirement: { ...context.requirement, metadata: privateRequirement.metadata, type: privateRequirement.type } };
+    const objective = [context.requirement.title, context.requirement.instructions, context.requirement.description]
+      .filter(Boolean).join('\n\n').slice(0, 24000);
     if (resolveRequirementEnvironment(privateRequirement.metadata) === 'cloud') {
-      const result = await runCloudRequirementCycle(run,
-        [context.requirement.title, context.requirement.instructions, context.requirement.description].filter(Boolean).join('\n\n'),
-        assertActive, async () => formatRequirementSnapshot(await loadRequirementSnapshot(run)));
+      const result = await runCloudRequirementCycle(run, objective, assertActive,
+        async () => formatRequirementSnapshot(await loadRequirementSnapshot(run)), formatRequirementContext(context));
       await finishRequirementCycle(run, result.status, result.session?.reason || '', summary(result.session));
       return { reqId: run.requirementId, sessionId: run.sessionId, status: result.status };
     }
@@ -72,7 +73,7 @@ export async function runRequirementCycle(run: RequirementRun) {
     let session = await store.load(run.sessionId, run.siteId);
     if (!session) {
       const initial = createSession(sessionRequestSchema.parse({
-        objective: [context.requirement.title, context.requirement.instructions, context.requirement.description].filter(Boolean).join('\n\n').slice(0, 24000),
+        objective,
         repository: configured.repository,
         // Legacy snapshot fields are supplied by the schema for compatibility;
         // canonical execution uses credits and the per-cycle monetary budget check.
@@ -105,7 +106,7 @@ export async function runRequirementCycle(run: RequirementRun) {
     }
     let recoveryNotice = '';
     const outcomeResult = await executeRequirementAssistantWorkspace(run.sessionId, { siteId: run.siteId, userId: run.userId }, {
-      profile: configured.profile, cronRun: run, assertExecution: assertActive,
+      profile: configured.profile, cronRun: run, assertExecution: assertActive, currentObjective: objective,
       assertCleanup: () => assertRequirementRun(run, true),
       context: `${formatRequirementContext(context)}\nIntended work branch: ${configured.branch}. Preserve existing uncommitted changes and all user restrictions.`,
       getContext: async () => [formatRequirementSnapshot(await loadRequirementSnapshot(run)), recoveryNotice].filter(Boolean).join('\n\n'),

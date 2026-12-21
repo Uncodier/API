@@ -4,7 +4,16 @@ import { OpenRouterError } from '@/lib/integrations/openrouter/types';
 import { CustomerRoutingError } from '@/lib/services/ai/customer-routing';
 import { getProviderRetryDecision, providerRetryAfter } from '@/lib/services/ai/provider-retry-policy';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
-import { RecoveryError, type RecoveryErrorCode } from '@/lib/services/robot-instance/assistant-recovery-schema';
+import { PROVIDER_RETRY_OFFSETS_MS, RecoveryError, type AssistantProviderRetry, type RecoveryErrorCode } from '@/lib/services/robot-instance/assistant-recovery-schema';
+
+/** Skip missed slots rather than extending the window by the duration of each
+ * call. A longer provider wait wins, including for the last admission. */
+export function nextProviderRetry(retryAt: number, previous?: AssistantProviderRetry, now = Date.now()) {
+  const startedAt = previous?.startedAt ?? now;
+  const attempt = (previous?.attempt ?? 0) + 1;
+  const offset = PROVIDER_RETRY_OFFSETS_MS.find((ms, index) => index >= attempt - 1 && startedAt + ms > now);
+  if (offset) return { startedAt, attempt, deadline: Math.max(startedAt + offset, retryAt) };
+}
 
 /** Only raised by the initial read-only binding lookup, never its tool-time recheck. */
 export class TransientBindingPreflightError extends Error {
@@ -19,7 +28,7 @@ export function settledTurnRetry(error: unknown, generation: number) {
   return getProviderRetryDecision(error);
 }
 
-type FailureDecision = { kind: 'retry'; retryAt: number } | { kind: 'interrupted'; retryAt?: number } |
+type FailureDecision = { kind: 'retry'; retryAt: number; provider: boolean } | { kind: 'interrupted'; retryAt?: number } |
   { kind: 'credits' } | { kind: 'stop'; code: RecoveryErrorCode | 'provider_unavailable' };
 
 /** Never transport an exception body, headers, customer routing details or
@@ -45,7 +54,7 @@ export function classifySettledTurnFailure(error: unknown, generation: number): 
       }
       if (['OpenRouterBillingError', 'CustomerReceiptError'].includes(failure.name) || part instanceof OpenRouterError ||
           (part instanceof CustomerRoutingError && part.code !== 'CUSTOMER_PROVIDER_TRANSIENT_REJECTED') ||
-          (part instanceof APIError && [401, 402, 403].includes(part.status ?? 0))) return providerStop;
+          (part instanceof APIError && ([401, 403].includes(part.status ?? 0) || (part.status === 402 && part !== error)))) return providerStop;
       if (part instanceof APIConnectionTimeoutError) ambiguous = true;
       const deadline = providerRetryAfter(failure, now);
       if (deadline === null) return providerStop;
@@ -53,7 +62,8 @@ export function classifySettledTurnFailure(error: unknown, generation: number): 
     }
     if (isInsufficientCreditsError(error)) return { kind: 'credits' };
     const retry = !ambiguous && settledTurnRetry(error, generation);
-    if (retry) return { kind: 'retry', retryAt: retry.retryAt };
+    if (retry) return { kind: 'retry', retryAt: retry.retryAt, provider: !(error instanceof TransientBindingPreflightError) };
+    if (error instanceof APIError && error.status === 402) return providerStop;
     return { kind: 'interrupted', ...(retryAt !== undefined && { retryAt }) };
   } catch {
     // Malformed provider errors (throwing getters, e.g.) prove nothing about

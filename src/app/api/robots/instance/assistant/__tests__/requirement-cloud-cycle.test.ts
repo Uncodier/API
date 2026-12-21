@@ -154,6 +154,17 @@ test('continuation retains the same session, requirement binding and durable tra
   expect(jest.mocked(runRequirementAssistantSlice).mock.calls[1][0].session.turns).toBe(1);
 });
 
+test('cloud cycle passes scoped slice-start context and revised objective without replacing the session request', async () => {
+  const f = fixture();
+  await f.cycle();
+  const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
+  await runtime.run({ ...f.run, executionGeneration: 2, runId: randomUUID() });
+  const slice = jest.mocked(runRequirementAssistantSlice).mock.calls.at(-1)![0];
+  expect(slice).toMatchObject({ currentObjective: 'Offline task', context: 'Offline context',
+    session: { id: f.run.sessionId, request: { objective: 'Write a document' } } });
+  expect(f.store.create).toHaveBeenCalledTimes(1);
+});
+
 test('write operation UUID is host-owned and stable across retries and cycles, not supplied by model arguments', async () => {
   const f = fixture();
   await f.cycle();

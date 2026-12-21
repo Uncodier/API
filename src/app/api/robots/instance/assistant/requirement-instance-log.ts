@@ -15,11 +15,30 @@ export interface RequirementLogEvent {
   details?: Record<string, unknown>;
 }
 
+function eventId(run: RequirementRun, key: string) {
+  const hex = createHash('sha256').update(`${run.siteId}:${run.instanceId}:${run.sessionId}:${key}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Older snapshots omit generation, but the host wrote this exact event before saving the receipt. */
+export async function readLegacyFinishGeneration(run: RequirementRun, key: string, callId: string): Promise<number> {
+  const { data, error } = await supabaseAdmin.from('instance_logs').select('details')
+    .eq('id', eventId(run, key)).eq('site_id', run.siteId).eq('instance_id', run.instanceId).eq('user_id', run.userId)
+    .eq('log_type', 'tool_result').eq('tool_name', 'finish_task').eq('tool_call_id', callId)
+    .eq('trusted_user_action', false).eq('is_error', false).maybeSingle();
+  const details = data?.details;
+  if (error || details?.execution_mode !== 'requirement' || details.event_key !== key ||
+      details.requirement_id !== run.requirementId || details.session_id !== run.sessionId ||
+      !Number.isSafeInteger(details.execution_generation) || details.execution_generation < 0) {
+    throw new Error('Requirement finish provenance unavailable');
+  }
+  return details.execution_generation;
+}
+
 /** Stable IDs make receipt retries safe; never replay an effect for a log failure. */
 export async function writeRequirementInstanceLog(run: RequirementRun, event: RequirementLogEvent,
   redact: (value: string) => string = createRedactor()): Promise<void> {
-  const hex = createHash('sha256').update(`${run.siteId}:${run.instanceId}:${run.sessionId}:${event.key}`).digest('hex');
-  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  const id = eventId(run, event.key);
   const { key, details, ...payload } = redactData(event, redact) as RequirementLogEvent;
   const { error } = await supabaseAdmin.from('instance_logs').upsert({
     ...payload, id, instance_id: run.instanceId, site_id: run.siteId, user_id: run.userId,

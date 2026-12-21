@@ -2,13 +2,17 @@
 
 Interactive assistant turns have two separate recovery policies. Neither requires another user message or a new HTTP submission. A successfully recorded Workflow step is not repeated just because a later step failed. Neither policy promises exactly-once execution by an external provider.
 
-## 1. Retry the same durable step once
+## 1. Retry safe provider rejections for five minutes
 
-`processInteractiveAssistantTurn.maxRetries = 1`. For a recognized model admission rejection or a transient initial binding read, the first invocation may write a retry permit to the owned in-flight checkpoint and throw a Workflow `RetryableError`. The second invocation must consume the permit for **the same step ID, action and generation** before running the core. This preserves the original admitted context, including interactive Ask, and repeats authorization checks. OpenRouter's local admission backoff is a separate budget, not a retry of tools.
+For a recognized transient model admission rejection, `processInteractiveAssistantTurn` schedules up to eight silent retries at **5, 15, 30, 60, 120, 180, 240 and 300 seconds** from the first rejection. The action stays running. Missed slots are skipped; valid longer `Retry-After` deadlines win even beyond five minutes. If the last admission is still rejected, the action pauses with `provider_unavailable`, not another contextual inference. Success clears the window at the checkpoint. This is not a work-turn quota. A transient initial binding read retains its single retry. OpenRouter's local admission backoff is separate.
 
-No permit is written after an attempted tool, for node or multi-output writes, after possible inference acceptance, or when evidence is missing. A redelivery after process death has no implicit permit: the SDK attempt number alone is not evidence that a previous worker cannot still commit an effect. A permit cannot be reused. For customer-funded models, a permitted second dispatch uses a key derived from the original step ID; the first, definitively rejected receipt stays closed. Cancellation, a replacement user action, an active competing claim and an unconfirmed permit prevent redispatch.
+An HTTP 402 remains a funding stop unless OpenRouter explicitly marks a temporary `openrouter_in_flight_budget` reservation with a valid `Retry-After` and no evidence of acceptance. No funding, model or credential fallback is implied.
 
-If the permit committed but Workflow lost the retry event, redelivery may arrive **before** the saved deadline. A matching unspent permit is then reported as waiting, not unavailable. The workflow sleeps until that deadline and dispatches only if the same scoped permit can still be consumed. This delivery neither authorizes a third model call nor spends the contextual recovery budget.
+Each settled rejection must write a single-use permit on the owned in-flight checkpoint before throwing a Workflow `RetryableError`. The next invocation must consume that permit for **the same original step ID, action, generation and retry ordinal** before running the core. Only the immediately preceding consumed provider permit can be renewed, preserving the first rejection timestamp. Every invocation repeats authorization checks.
+
+No permit is written after an attempted tool in that invocation, for node or multi-output writes, after possible inference acceptance, or when evidence is missing. A redelivery after process death has no implicit permit: the SDK attempt number alone is not evidence that a previous worker cannot still commit an effect. For customer-funded models, each permitted dispatch uses a key derived from the original step ID and ordinal; definitively rejected receipts stay closed. Cancellation, a replacement user action, an active competing claim and an unconfirmed permit prevent redispatch.
+
+If the permit committed but Workflow lost the retry event, redelivery may arrive **before** the saved deadline. A matching unspent permit is then reported as waiting, not unavailable. The workflow sleeps until that deadline and dispatches only if the same scoped permit can still be consumed. This delivery neither resets the window nor spends the contextual recovery budget.
 
 ## 2. Make one new decision from the saved context
 
@@ -22,6 +26,8 @@ If the step retry cannot resolve a **settled** interruption, or literal replay i
 - Known funding, access and billing/receipt failures are distinct from recoverable interruptions. Exhaustion results in a persisted pause with a specific reason. The UI must not ask for a manual retry or present a continuing or paused turn as completed work. An unreadable status remains unconfirmed, not a fabricated terminal result.
 
 ## When the initial private-history check fails
+
+If the provider transiently rejects the detached explanation, the same schedule applies **only to that explanation**. The permit pins the tool-free restriction even if private access later recovers. No new private lookup or replay of the original task is authorized.
 
 An unavailable **initial private-history lookup** on interactive Ask is handled by the assistant, not by pausing the conversation. It gets one text-only response with the current submitted question, a description of the limitation, and no tools, assets, system-prompt history or private answers. When the immediately preceding completed action by the same user has a matched Records batch receipt showing that every insert failed category validation, only the count and whether the category was supplied solely at batch level are included. Missing or partial evidence is not a diagnosis. The agent can explain a confirmed failure, answer an independent question, or ask for missing information in the user's language. Completing this reply does not execute the original operation. Loss of authorization during an actual private read, dispatch or publication still fails closed.
 

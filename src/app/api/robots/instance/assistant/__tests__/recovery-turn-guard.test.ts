@@ -266,7 +266,7 @@ describe('native interactive step retry', () => {
   const stop = (recoveryCode: string) => ({ recoveryUnavailable: true, recoveryCode, ...empty });
 
   it('uses a real SDK retry error only after proof, consumes it before re-entry and preserves original Ask admission', async () => {
-    expect(interactiveTurn.maxRetries).toBe(1);
+    expect(interactiveTurn.maxRetries).toBe(8);
     expect(processAssistantTurn.maxRetries).toBe(0);
     const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-09T12:00:00Z'));
     const deadline = Date.now() + 90_000;
@@ -277,14 +277,14 @@ describe('native interactive step retry', () => {
     expect(retry).toBeInstanceOf(RetryableError);
     expect((retry as RetryableError).retryAfter.getTime()).toBe(deadline);
     expect(String(retry)).not.toContain(marker);
-    expect(permitRetry).toHaveBeenCalledWith(scope, 'step_turn', deadline);
+    expect(permitRetry).toHaveBeenCalledWith(scope, 'step_turn', deadline, { startedAt: Date.now(), attempt: 1 });
     expect(execute).toHaveBeenCalledTimes(1);
 
     now.mockReturnValue(deadline);
     metadata.mockReturnValue({ attempt: 2, stepId: 'step_turn' });
     consumeRetry.mockResolvedValueOnce('consumed');
     await expect(interactiveTurn(ask, messages)).resolves.toMatchObject({ isDone: true, text: 'Done' });
-    expect(consumeRetry).toHaveBeenCalledWith(scope, 'step_turn');
+    expect(consumeRetry).toHaveBeenCalledWith(scope, 'step_turn', 1);
     expect(consumeRetry.mock.invocationCallOrder[0]).toBeLessThan(getTools.mock.invocationCallOrder[1]);
     expect(execute).toHaveBeenCalledTimes(2);
     expect(loadOwnerFollowup.mock.calls).toEqual([[scope], [scope]]);
@@ -377,6 +377,36 @@ describe('native interactive step retry', () => {
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
+  it('retries only the detached explanation, with a fresh receipt per permit and no second private lookup', async () => {
+    const askWithRecovery = { ...ask, interactiveRecovery: true as const };
+    const keys = new Set<string>();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-09T12:00:00Z'));
+    const startedAt = Date.now();
+    loadOwnerFollowup.mockRejectedValueOnce(new RecoveryError('private_context_unavailable'));
+    execute.mockImplementation(async () => {
+      keys.add(getCustomerOperationKey()!);
+      if (execute.mock.calls.length < 3) throw new APIError(503, undefined, 'Provider busy', undefined);
+      return { isDone: true, text: 'Limited answer' };
+    });
+    permitRetry.mockResolvedValue(true);
+    for (const [index, delay] of [5000, 15000].entries()) {
+      await expect(interactiveTurn(askWithRecovery, messages)).rejects.toBeInstanceOf(RetryableError);
+      const provider = { startedAt, attempt: index + 1, explanationOnly: true };
+      expect(permitRetry).toHaveBeenLastCalledWith(scope, 'step_turn', startedAt + delay, provider);
+      metadata.mockReturnValue({ attempt: index + 2, stepId: 'step_turn' });
+      consumeRetry.mockResolvedValueOnce({ provider });
+      now.mockReturnValue(startedAt + delay);
+    }
+    await expect(interactiveTurn(askWithRecovery, messages)).resolves.toMatchObject({ text: 'Limited answer', isDone: true });
+    expect(keys.size).toBe(3);
+    expect(loadOwnerFollowup).toHaveBeenCalledTimes(1);
+    expect(getTools).not.toHaveBeenCalled();
+    for (const [input, , options] of execute.mock.calls) {
+      expect(input).toEqual([{ role: 'user', content: ask.initialMessage }]);
+      expect(options).toMatchObject({ custom_tools: [], use_sdk_tools: false, checkpointMediaOnly: true });
+    }
+  });
+
   it('evidence-only inference never rebuilds a private router, plan executor or node writer', async () => {
     const original = [...messages, { role:'user', content:[{ type:'image_url', image_url:{url:'https://files.example.test/chart.png'} }] }];
     const report = await interactiveTurn({ ...ask, interactiveRecovery:true, settledRecovery:'evidence_only',
@@ -443,7 +473,19 @@ describe('native interactive step retry', () => {
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
+  it('honors a temporary OpenRouter reservation with an explicit provider delay', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-09T12:00:00Z'));
+    execute.mockRejectedValue(new APIError(402, { metadata: { limit_source: 'openrouter_in_flight_budget' } }, undefined, { 'retry-after': '45' }));
+    permitRetry.mockResolvedValueOnce(true);
+    await expect(interactiveTurn(ask, messages)).rejects.toBeInstanceOf(RetryableError);
+    expect(permitRetry).toHaveBeenCalledWith(scope, 'step_turn', Date.now() + 45000, { startedAt: Date.now(), attempt: 1 });
+  });
+
   it.each([
+    [new APIError(402, undefined, undefined, { 'retry-after': '60' }), 'provider_unavailable'],
+    [Object.assign(new APIError(503, undefined, undefined, undefined), { cause: new APIError(402, undefined, undefined, undefined) }), 'provider_unavailable'],
+    [new APIError(402, { metadata: { limit_source: 'openrouter_in_flight_budget' } }, undefined, undefined), 'provider_unavailable'],
+    [new APIError(402, { metadata: { limit_source: 'openrouter_in_flight_budget' }, usage: { cost: 1 } }, undefined, { 'retry-after': '60' }), 'provider_unavailable'],
     [new RecoveryError('private_context_unavailable'), 'private_context_unavailable'],
     [new ConnectorError('ACCESS_CHANGED', 'Authorization changed', 403), 'private_context_unavailable'],
     [new RecoveryError('storage_unavailable'), 'storage_unavailable'],

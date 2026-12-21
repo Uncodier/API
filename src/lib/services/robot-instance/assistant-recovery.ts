@@ -14,7 +14,7 @@ import {
   assertRecoveryScope, canonicalRecoveryJson, cloneRecoveryJson, isRecord, isRecoveryStepId,
   MAX_RECOVERY_RESPAWNS, parseRecoveryCheckpoint, parseRecoveryExecution,
   parseRecoverySnapshot, RecoveryError,
-  type AssistantRecoveryExecution, type AssistantRecoveryScope, type AssistantRecoverySnapshot,
+  type AssistantProviderRetry, type AssistantRecoveryExecution, type AssistantRecoveryScope, type AssistantRecoverySnapshot,
 } from './assistant-recovery-schema';
 
 export { RecoveryError } from './assistant-recovery-schema';
@@ -322,18 +322,28 @@ function permitsStepRetry(snapshot: AssistantRecoverySnapshot): boolean {
 /** Unlike a takeover, a native step retry retains the admitted workflow, private
  * bindings, generation and in-flight fence. The caller establishes pre-effect
  * rejection; lack of observations alone is never authority to replay a crash. */
-export async function permitAssistantStepRetry(scope: AssistantRecoveryScope, stepId: string, retryNotBefore: number): Promise<boolean> {
+export async function permitAssistantStepRetry(scope: AssistantRecoveryScope, stepId: string, retryNotBefore: number,
+  provider?: AssistantProviderRetry): Promise<boolean> {
   scope = { ...scope };
+  if (provider) provider = { ...provider };
   return safeRecovery(async () => {
     if (!isRecoveryStepId(stepId)) throw new RecoveryError('invalid_state');
     const deadline = retryDeadline(retryNotBefore);
     const active = await readRecovery(scope);
     const { snapshot } = active;
     assertOwner(scope, snapshot);
-    if (!permitsStepRetry(snapshot) || snapshot.stepRetry) return false;
+    if (!permitsStepRetry(snapshot)) return false;
+    const previous = snapshot.stepRetry;
+    if (previous) {
+      // Only the next ordinal of the same window may replace a spent permit.
+      // A detached explanation may never become a tool-capable retry.
+      if (previous.state !== 'consumed' || previous.stepId !== stepId || !previous.provider || !provider ||
+          previous.provider.startedAt !== provider.startedAt || previous.provider.attempt + 1 !== provider.attempt ||
+          (previous.provider.explanationOnly && !provider.explanationOnly)) return false;
+    } else if (provider && provider.attempt !== 1) return false;
     // Legacy stall observers (including session-required pause) consult activity,
     // not just retryNotBefore. A scheduled sleep is not an abandoned worker.
-    await persistCheckpoint(scope, active, ownedDetails(active, { ...snapshot, stepRetry: { stepId, state: 'permitted' },
+    await persistCheckpoint(scope, active, ownedDetails(active, { ...snapshot, stepRetry: { stepId, state: 'permitted', ...(provider && { provider }) },
       retryNotBefore: deadline, lastActivityAt: new Date(Math.max(Date.now(), retryNotBefore)).toISOString() }));
     return true;
   });
@@ -341,7 +351,8 @@ export async function permitAssistantStepRetry(scope: AssistantRecoveryScope, st
 
 /** A matching future permit is still outstanding. Never consume it early,
  * or confuse it with a missing/spent permit after an SDK redelivery. */
-export async function consumeAssistantStepRetry(scope: AssistantRecoveryScope, stepId: string): Promise<'consumed' | 'unavailable' | { waitUntil: number }> {
+export async function consumeAssistantStepRetry(scope: AssistantRecoveryScope, stepId: string, attempt = 1):
+  Promise<'consumed' | 'unavailable' | { waitUntil: number } | { provider: AssistantProviderRetry }> {
   scope = { ...scope };
   return safeRecovery(async () => {
     if (!isRecoveryStepId(stepId)) throw new RecoveryError('invalid_state');
@@ -349,14 +360,13 @@ export async function consumeAssistantStepRetry(scope: AssistantRecoveryScope, s
     const { retryNotBefore, ...snapshot } = active.snapshot;
     assertOwner(scope, snapshot);
     if (!permitsStepRetry(snapshot) || snapshot.stepRetry?.state !== 'permitted' || snapshot.stepRetry.stepId !== stepId ||
-        !retryNotBefore) return 'unavailable';
+        (snapshot.stepRetry.provider?.attempt ?? 1) !== attempt || !retryNotBefore) return 'unavailable';
     const deadline = Date.parse(retryNotBefore);
     if (deadline > Date.now()) return { waitUntil: deadline };
-    // Keep a spent marker until the turn completes. A lost response cannot be
-    // used to re-issue a permit, nor can two concurrent deliveries both enter.
-    await persistCheckpoint(scope, active, ownedDetails(active, { ...snapshot, stepRetry: { stepId, state: 'consumed' },
+    // A lost response or concurrent delivery cannot reuse this ordinal.
+    await persistCheckpoint(scope, active, ownedDetails(active, { ...snapshot, stepRetry: { ...snapshot.stepRetry, state: 'consumed' },
       lastActivityAt: new Date().toISOString() }));
-    return 'consumed';
+    return snapshot.stepRetry.provider ? { provider: snapshot.stepRetry.provider } : 'consumed';
   });
 }
 

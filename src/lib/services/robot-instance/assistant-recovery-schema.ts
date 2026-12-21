@@ -38,6 +38,9 @@ export type AssistantRecoveryExecution = {
   resumePlanId?: string;
 };
 
+export const PROVIDER_RETRY_OFFSETS_MS = [5000, 15000, 30000, 60000, 120000, 180000, 240000, 300000] as const;
+export type AssistantProviderRetry = { startedAt: number; attempt: number; explanationOnly?: true };
+
 export type AssistantRecoverySnapshot = {
   version: 1;
   /** Mandatory CAS fence; refreshed by every recovery-state write. */
@@ -55,8 +58,8 @@ export type AssistantRecoverySnapshot = {
   lastActivityAt?: string;
   /** Durable admission deadline; maintenance must not claim earlier. */
   retryNotBefore?: string;
-  /** Only the same durable step may consume this admission, once per turn. */
-  stepRetry?: { stepId: string; state: 'permitted' | 'consumed' };
+  /** One use per rejected admission. Legacy binding permits cannot be renewed. */
+  stepRetry?: { stepId: string; state: 'permitted' | 'consumed'; provider?: AssistantProviderRetry };
   /** A submitted private or uncertain effect can outlive the bounded observation window. */
   restrictedTurnEvidence?: true;
   /** Action-sticky: a returned tool receipt did not confirm its operational outcome. */
@@ -276,7 +279,15 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
     if (!isRecord(retry) || !isRecoveryStepId(retry.stepId) || !result.inFlight || result.inFlightKind !== 'turn' ||
         (retry.state !== 'permitted' && retry.state !== 'consumed') ||
         (retry.state === 'permitted' && !result.retryNotBefore)) throw new RecoveryError('invalid_state');
-    onlyKeys(retry, ['stepId', 'state']);
+    onlyKeys(retry, ['stepId', 'state', 'provider']);
+    if ('provider' in retry) {
+      const window = retry.provider;
+      if (!isRecord(window) || typeof window.startedAt !== 'number' || !Number.isSafeInteger(window.startedAt) ||
+          window.startedAt < 0 || typeof window.attempt !== 'number' || !Number.isSafeInteger(window.attempt) ||
+          window.attempt < 1 || window.attempt > PROVIDER_RETRY_OFFSETS_MS.length ||
+          ('explanationOnly' in window && window.explanationOnly !== true)) throw new RecoveryError('invalid_state');
+      onlyKeys(window, ['startedAt', 'attempt', 'explanationOnly']);
+    }
   }
   if ('conversationOnly' in result && (result.conversationOnly !== true ||
       result.inFlightKind === 'plan' || (isRecord(result.execution) && result.execution.instanceNodeId))) {

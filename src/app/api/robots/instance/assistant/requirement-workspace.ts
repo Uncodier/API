@@ -32,6 +32,7 @@ export interface SessionRuntimeOptions {
   /** Same run/generation identity, but permits terminal sessions for owned cleanup only. */
   assertCleanup: () => Promise<void>;
   context?: string;
+  currentObjective?: string;
   /** Trusted host callback, not public/model input. Same advisory contract as the engine. */
   getContext?: () => Promise<string>;
   tools?: (workspace: Workspace, host: Awaited<ReturnType<typeof loadSessionConfiguration>>) => Promise<HarnessTool[]>;
@@ -162,7 +163,7 @@ export async function executeRequirementAssistantWorkspace(id: string, scope: Se
     const result = await runRequirementAssistantSlice({ session, store, owner, run: options.cronRun,
       workspace,
       tools, redact, artifacts: createArtifactStore(), sliceMs: 60000, signal: deadline,
-      context: options.context, getContext: options.getContext, assertExecution: assertActive,
+      context: options.context, currentObjective: options.currentObjective, getContext: options.getContext, assertExecution: assertActive,
       onCheckpoint: options.checkpoint ? context => options.checkpoint!({ workspace: workspace!, redact, ...context }) : undefined });
     return { status: result.status, continue: result.status === 'running' };
   } catch (error) {

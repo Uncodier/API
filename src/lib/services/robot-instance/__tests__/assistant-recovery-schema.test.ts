@@ -180,6 +180,13 @@ describe('lossless recovery serialization', () => {
       stepRetry: { stepId: 'step-turn', state: 'permitted' } };
     expect(parseRecoverySnapshot(handoff)).toEqual(handoff);
     expect(parseRecoverySnapshot(permit)).toEqual(permit);
+    const window = { startedAt: Date.now(), attempt: 8, explanationOnly: true };
+    const withWindow = (provider: unknown) => ({ ...permit, stepRetry: { ...permit.stepRetry, provider } });
+    expect(parseRecoverySnapshot(withWindow(window))).toEqual(withWindow(window));
+    for (const bad of [null, {}, { ...window, attempt: 0 }, { ...window, attempt: 9 }, { ...window, startedAt: -1 },
+      { ...window, attempt: 2.5 }, { ...window, explanationOnly: false }, { ...window, extra: 'unknown' }]) {
+      expect(() => parseRecoverySnapshot(withWindow(bad))).toThrow(RecoveryError);
+    }
     const { retryNotBefore: _deadline, ...withoutDeadline } = permit;
     for (const bad of [withoutDeadline, { ...permit, inFlight: false }, { ...permit, inFlightKind: 'plan' },
       { ...permit, stepRetry: { stepId: 'x'.repeat(201), state: 'consumed' } },

@@ -17,7 +17,7 @@ const receipts = [
   { role: 'tool', tool_call_id: 'call-1', content: '{"success":true,"post_id":"posted-once"}' },
 ];
 
-describe('one retry of the same rejected step', () => {
+describe('single-use retry permits for the same rejected step', () => {
   const id = 'step-rejected';
   async function begin(frozen = execution) {
     await recovery.initializeAssistantRecovery(scope, frozen);
@@ -48,6 +48,25 @@ describe('one retry of the same rejected step', () => {
     expect(database.snapshot().retryNotBefore).toBeUndefined();
     await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
     expect(database.snapshot().stepRetry).toBeUndefined();
+  });
+
+  it('binds every renewal to the spent ordinal, original step, window and explanation restriction', async () => {
+    await begin();
+    const now = Date.now();
+    const first = { startedAt: now, attempt: 1, explanationOnly: true as const };
+    const next = { ...first, attempt: 2 };
+    expect(await recovery.permitAssistantStepRetry(scope, id, now, next)).toBe(false);
+    expect(await recovery.permitAssistantStepRetry(scope, id, now, first)).toBe(true);
+    expect(await recovery.permitAssistantStepRetry(scope, id, now, next)).toBe(false);
+    expect(await recovery.consumeAssistantStepRetry(scope, id, 1)).toEqual({ provider: first });
+    for (const invalid of [first, { ...next, attempt: 3 }, { ...next, startedAt: now + 1 }, { startedAt: now, attempt: 2 }]) {
+      expect(await recovery.permitAssistantStepRetry(scope, id, now, invalid)).toBe(false);
+    }
+    expect(await recovery.permitAssistantStepRetry(scope, 'foreign', now, next)).toBe(false);
+    expect(await recovery.permitAssistantStepRetry(scope, id, now, next)).toBe(true);
+    expect(await recovery.consumeAssistantStepRetry(scope, id, 1)).toBe('unavailable');
+    expect(await recovery.consumeAssistantStepRetry(scope, id, 2)).toEqual({ provider: next });
+    expect(await recovery.consumeAssistantStepRetry(scope, id, 2)).toBe('unavailable');
   });
 
   it('honors provider deadlines in the executing step and maintenance without releasing in-flight ownership', async () => {

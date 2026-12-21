@@ -750,6 +750,22 @@ it('claims and fences agent cron, filters site admission, preserves pauses and r
       await session(ordinaryRun,'completed','implemented');await finish(ordinaryRun,'completed');
       await queueReopen({id:ordinaryId,run:ordinaryRun},{budget:null});
       assert.equal((await claim()).run.requirementId,ordinaryId,'ordinary terminal command remains eligible');
+      await reset();
+      const partialId=await req(),partialRun=(await claim()).run;
+      const answer={outcome:'partial',summary:'1/99',disposition:'final'};
+      const messages=[{role:'assistant',content:'',toolCalls:[{id:'finish',name:'finish_task',arguments:JSON.stringify(answer)}]},
+        {role:'tool',toolCallId:'finish',content:JSON.stringify({ok:true,output:answer}),requirementGeneration:partialRun.executionGeneration}];
+      await session(partialRun,'completed','partial',{messages,assistantExecutionVersion:1});
+      assert.equal(await finish(partialRun,'completed','partial'),true);
+      await queueReopen({id:partialId,run:partialRun},{status:'backlog'});
+      const updated=(await claim()).run;
+      assert.equal(updated.sessionId,partialRun.sessionId);
+      assert.equal(updated.executionGeneration,partialRun.executionGeneration+1);
+      const snapshot=(await one('SELECT snapshot FROM harness_sessions')).snapshot;
+      assert.equal(snapshot.status,'queued');assert.deepEqual(snapshot.messages,messages);
+      assert.equal(await finish(updated,'running',''),true);
+      assert.equal((await one('SELECT status FROM requirements')).status,'in-progress');
+      assert.equal((await claim()).run.executionGeneration,updated.executionGeneration);
       await reset();await db.exec('DELETE FROM harness_model_credit_reservations; UPDATE billing SET credits_available=20');
       const noSessionId=await req(),noSessionRun=(await claim()).run;
       await db.exec('UPDATE requirements SET budget=0');

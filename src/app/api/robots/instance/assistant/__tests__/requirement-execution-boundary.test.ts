@@ -13,7 +13,7 @@ import type { Workspace } from '@/lib/harness/types';
 
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
 
-function fixture(options: { session?: Partial<HarnessSession>; tools?: HarnessTool[]; secrets?: string[] } = {}) {
+function fixture(options: { session?: Partial<HarnessSession>; tools?: HarnessTool[]; secrets?: string[]; generation?: number } = {}) {
   const events: string[] = [];
   const snapshots: HarnessSession[] = [];
   const logs: any[] = [];
@@ -26,7 +26,7 @@ function fixture(options: { session?: Partial<HarnessSession>; tools?: HarnessTo
     turns: 0, allocatedTokens: 0, activeMs: 0, messages: [], uncertainOperations: [],
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...options.session };
   const run = { requirementId, sessionId: id, siteId: randomUUID(), userId: randomUUID(), instanceId: randomUUID(),
-    runId: randomUUID(), executionGeneration: 1 };
+    runId: randomUUID(), executionGeneration: options.generation ?? 1 };
   const store: SessionStore = { create: jest.fn(), load: jest.fn(), claim: jest.fn(), release: jest.fn(), control: jest.fn(),
     assertOwner: jest.fn(async () => { events.push('owner'); }),
     save: jest.fn(async value => { events.push(value.pending ? 'save:pending' : 'save');
@@ -315,7 +315,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
 
   test('finish_task rejects other outstanding calls; only a successful explicit finish completes', async () => {
     const f = fixture(); await f.adapter.initialize();
-    const args = { summary: 'Implemented with offline checks only', outcome: 'partial' };
+    const args = { summary: 'Implemented with offline checks only', outcome: 'partial', disposition: 'final' };
     await f.model([{ id: 'finish-early', name: 'finish_task', args }, { id: 'read', name: 'read' }]);
     expect(await f.control('finish_task', 'finish-early', args)).toMatchObject({ ok: false });
     expect(f.adapter.getSession().status).toBe('running');
@@ -327,6 +327,76 @@ describe('canonical requirement execution durability boundary (offline)', () => 
     expect(f.adapter.getSession()).toMatchObject({ status: 'completed', reason: 'partial' });
     expect(f.logs.at(-1)).toMatchObject({ log_type: 'agent_action', message: args.summary,
       details: { source: 'finish_task', response_type: 'assistant_response', outcome: 'partial' } });
+  });
+
+  test.each([
+    [{ outcome: 'partial' }, 'PARTIAL_DECISION_REQUIRED'],
+    [{ outcome: 'implemented', disposition: 'continue' }, 'INVALID_DISPOSITION'],
+    [{ outcome: 'unable', disposition: 'continue' }, 'INVALID_DISPOSITION'],
+  ] as const)('ambiguous or contradictory delivery %j returns control to the model', async (choice, code) => {
+    const f = fixture(); await f.adapter.initialize();
+    const args = { ...choice, summary: '1 de 99. Quedan 98.' };
+    await f.model([{ id: 'first', name: 'finish_task', args }]);
+    expect(await f.control('finish_task', 'first', args)).toMatchObject({ ok: false, error: { code, effectStarted: false } });
+    await f.adapter.finish();
+    const next = createRequirementExecutionBoundary({ ...f.input, session: f.adapter.getSession() });
+    await next.initialize();
+    expect(next.getSession()).toMatchObject({ status: 'running', uncertainOperations: [] });
+    expect(f.logs.some(log => log.details?.response_type === 'assistant_response')).toBe(false);
+    await next.boundary.beforeModel({ system: '', messages: next.getMessages(), tools: [], maxOutputTokens: 100 });
+  });
+
+  test('a durable continue decision survives a crash before afterTurn without delivery or tool replay', async () => {
+    const f = fixture(); await f.adapter.initialize();
+    const args = { outcome: 'partial', disposition: 'continue', summary: 'Progress only' };
+    await f.model([{ id: 'progress', name: 'finish_task', args }]);
+    await f.control('finish_task', 'progress', args);
+    const saved = f.adapter.getSession();
+    const next = createRequirementExecutionBoundary({ ...f.input, session: saved, run: { ...f.run, runId: randomUUID() } });
+    await next.initialize();
+    expect(next.getSession()).toMatchObject({ status: 'running', messages: saved.messages });
+    expect(f.logs.some(log => log.details?.response_type === 'assistant_response')).toBe(false);
+    await next.boundary.beforeModel({ system: '', messages: next.getMessages(), tools: [], maxOutputTokens: 100 });
+  });
+
+  test.each(['implemented', 'unable', 'partial'])('reopen ignores a %s receipt even before the next inference', async outcome => {
+    const f = fixture({ generation: 0, session: { uncertainOperations: ['keep-this-fence'] } });
+    await f.adapter.initialize();
+    const args = { outcome, summary: 'Prior result', disposition: 'final' };
+    await f.model([{ id: 'old', name: 'finish_task', args }]);
+    await f.control('finish_task', 'old', args);
+    await f.adapter.finish();
+    const saved = f.adapter.getSession();
+    expect(saved.messages.at(-1)?.requirementGeneration).toBe(0);
+    const run = { ...f.run, runId: randomUUID(), executionGeneration: 6 };
+    const next = createRequirementExecutionBoundary({ ...f.input, run, session: { ...saved, status: 'running' } });
+    await next.initialize(); await next.finish();
+    const retry = createRequirementExecutionBoundary({ ...f.input, run: { ...run, runId: randomUUID() }, session: next.getSession() });
+    await retry.initialize();
+    expect(retry.getSession()).toMatchObject({ status: 'running', messages: saved.messages, turns: 1,
+      allocatedTokens: saved.allocatedTokens, uncertainOperations: saved.uncertainOperations });
+    expect(retry.getSession().reason).toBeUndefined();
+    expect(retry.getMessages().at(-1)).not.toHaveProperty('requirementGeneration');
+    expect(f.logs.filter(log => log.details?.response_type === 'assistant_response')).toHaveLength(1);
+    await retry.boundary.beforeModel({ system: '', messages: retry.getMessages(), tools: [], maxOutputTokens: 100 });
+  });
+
+  test.each([0, 1, 2, -1, undefined])('legacy receipt uses the exact logged generation (%s), never the reason or run ID', async origin => {
+    const f = fixture(); await f.adapter.initialize();
+    const args = { outcome: 'partial', summary: '1/99' };
+    await f.model([{ id: 'legacy', name: 'finish_task', args }]);
+    const session = f.adapter.getSession();
+    session.messages.push({ role: 'tool', toolCallId: 'legacy', content: JSON.stringify({ ok: true, output: args }) });
+    const read = jest.fn(async () => origin as number);
+    const next = createRequirementExecutionBoundary({ ...f.input, session, readLegacyFinishGeneration: read });
+    if (origin === undefined || origin > 1 || origin < 0) {
+      await expect(next.initialize()).rejects.toBeInstanceOf(AssistantExecutionBoundaryError);
+    } else {
+      await next.initialize();
+      expect(next.getSession().status).toBe(origin === 1 ? 'completed' : 'running');
+    }
+    expect(read).toHaveBeenCalledWith(expect.stringMatching(/^requirement-assistant:/), 'legacy');
+    expect(f.logs.filter(log => log.details?.response_type === 'assistant_response')).toHaveLength(origin === 1 ? 1 : 0);
   });
 
   test('blank finish summary is not a delivered reply or a completed task', async () => {
@@ -355,7 +425,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
 
   test('lost finish-answer acknowledgement redelivers the same model reply without another turn', async () => {
     const f = fixture(); await f.adapter.initialize();
-    const args = { summary: 'Guardé una referencia de mercado; las demás están pendientes.', outcome: 'partial' };
+    const args = { summary: 'Guardé una referencia de mercado; las demás están pendientes.', outcome: 'partial', disposition: 'final' };
     await f.model([{ id: 'reply', name: 'finish_task', args }]);
     await f.control('finish_task', 'reply', args);
     f.writeLog.mockRejectedValueOnce(new Error('Lost acknowledgement'));
@@ -871,7 +941,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
       } while (contentOffset !== undefined);
       expect(complete).toBe(content);
       expect(f.adapter.getSession().messages[0]).toEqual({ role: 'user', content });
-      const finish = { summary: 'History safely inspected', outcome: 'partial' };
+      const finish = { summary: 'History safely inspected', outcome: 'partial', disposition: 'final' };
       await f.model([{ id: 'finish', name: 'finish_task', args: finish }]);
       await f.control('finish_task', 'finish', finish);
       await f.adapter.boundary.afterTurn([]);
@@ -962,7 +1032,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
     const checkpoint = jest.fn(async (context: any) => { await context.assertActive(); });
     const adapter = createRequirementExecutionBoundary({ ...f.input, session: claimed!, store, assertActive, onCheckpoint: checkpoint });
     await adapter.initialize();
-    const args = { summary: 'Completed offline', outcome: 'partial' };
+    const args = { summary: 'Completed offline', outcome: 'partial', disposition: 'final' };
     await adapter.boundary.beforeModel({ system: '', messages: [], tools: [], maxOutputTokens: 100 });
     await adapter.boundary.onModelMessage({ role: 'assistant', content: '', tool_calls: [{ id: 'finish', type: 'function',
       function: { name: 'finish_task', arguments: JSON.stringify(args) } }] });
@@ -1094,7 +1164,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
   });
 
   test('canonical finish receipt crash completes on initialize before inference with owned checkpoint', async () => {
-    const f = await crashFixture(); const args = { summary: 'Honest partial completion', outcome: 'partial' };
+    const f = await crashFixture(); const args = { summary: 'Honest partial completion', outcome: 'partial', disposition: 'final' };
     await f.batch([{ id: 'finish', name: 'finish_task', args }]);
     await f.adapter.boundary.executeTool({ id: 'finish', name: 'finish_task', args },
       () => f.adapter.controlTools.find(tool => tool.name === 'finish_task').execute(args));
@@ -1253,7 +1323,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
       await resumed.boundary.afterTurn([]); return result;
     };
     expect(await control('read', 'read_result_artifact', { id: artifactId, limit: 10 })).toMatchObject({ ok: true, output: { text: 'xxxxxxxxxx' } });
-    await control('finish', 'finish_task', { summary: 'Partial: write outcome still uncertain; no replay.', outcome: 'partial' });
+    await control('finish', 'finish_task', { summary: 'Partial: write outcome still uncertain; no replay.', outcome: 'partial', disposition: 'final' });
     expect(resumed.getSession()).toMatchObject({ status: 'completed', reason: 'partial' });
     expect(reserve).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
     expect((await f.store.load(f.session.id, f.run.siteId))?.messages.some(message => message.toolCallId === 'finish')).toBe(true);

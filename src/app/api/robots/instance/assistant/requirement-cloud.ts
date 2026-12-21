@@ -16,7 +16,7 @@ import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 
 /** Canonical session/turn executor with no workspace, Git checkout or VM lease. */
 export async function runCloudRequirementCycle(run: RequirementRun, objective: string,
-  assertActive: () => Promise<void>, getContext: () => Promise<string>) {
+  assertActive: () => Promise<void>, getContext: () => Promise<string>, context?: string) {
   const store = createSessionStore();
   await assertActive();
   let session = await store.load(run.sessionId, run.siteId);
@@ -75,7 +75,7 @@ export async function runCloudRequirementCycle(run: RequirementRun, objective: s
     },
   }));
   try {
-    const result = await runRequirementAssistantSlice({ session, store, owner, run, tools: [
+    const result = await runRequirementAssistantSlice({ session, store, owner, run, currentObjective: objective, context, tools: [
       ...cloudTools, ...await createRequirementTools({ run }),
     ], artifacts: createArtifactStore(), redact: createRedactor(), signal, assertExecution: active, getContext });
     // File receipts and publication retries are independent of the model's finish.

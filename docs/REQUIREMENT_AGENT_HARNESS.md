@@ -88,10 +88,10 @@ Current canonical checkpoints have a separate execution-version marker: interrup
 undispatched calls receive explicit not-executed receipts, while dispatched calls
 receive unknown-outcome receipts and write fingerprints remain recorded. Neither is
 replayed automatically. This closes the outstanding batch so the agent can inspect
-state and continue under the host recovery policy. A saved successful `finish_task` receipt recovers its
-completion intent without another model call. An import cursor alone is not a
+state and continue under the host recovery policy. A saved final `finish_task` receipt recovers its
+completion intent within its own execution generation without another model call. An import cursor alone is not a
 permission to replay legacy work.
-Only an explicit `finish_task` with resolved calls completes the session; a prose
+Only a final `finish_task` with resolved calls completes the session; a prose
 answer alone does not. Ordinary tool results persist a full redacted artifact and
 the required result log before their pending effect is cleared. Bounded control
 and recovery receipts instead persist inline in the checkpoint and in instance
@@ -170,12 +170,29 @@ remove editing tools. Historical technical blockers and attempt counters remain
 context, not authority. Ambiguous remote writes are different: they are not replayed
 without trusted reconciliation. Migration ownership/privilege safety still applies.
 
-`finish_task.summary` is the model's final reply, in the user's language. An accepted
-finish receipt, not the presence of prose in chat or the Git publication queue,
-ends execution. Delivery retries reuse that summary without another model call.
-The implemented/partial/unable outcome is separate from the reply. The host projects
+`finish_task` separates result coverage from the model's decision to stop. `implemented`
+and `unable` are terminal. A new `partial` must specify `disposition`: `continue`
+keeps a progress receipt in history and returns control to the model; `final`
+delivers a limited result. Missing or contradictory decisions return a tool error,
+not a final reply. Use `requirement_progress` for visible intermediate updates.
+No summary parsing, backlog counts, turn quotas or product-specific acceptance tests
+make this choice. Only a final summary is sent as the model's answer. The host projects
 completion to `on-review`, not automatic product acceptance or `done`. It does not
 require build/push/preview success. Explicit user pause/cancel/holds take precedence.
+
+The host saves `requirementGeneration` on the tool receipt, never in model arguments.
+After an authorized command advances the generation, a previous finish remains
+history even on a second crash before the next inference. Both cloud and workspace
+use the slice-start requirement for routing and context, not the original immutable
+objective alone. Cron retries in the same generation recover a final receipt using
+the existing idempotent answer key. Older receipts without the field use the exact
+host tool-result event (session, runner, site, actor, requirement, event and call).
+An already accepted legacy final remains valid only within that generation. Missing
+or inconsistent provenance stops recovery rather than guessing from status text.
+
+Deployment: update the API and drain old requirement workers before reopening a
+stalled requirement through a fresh authorized command. No schema migration, direct
+status edits, automatic reactivation or reset of history, spend or effect fences.
 
 ### Automatic source checkpoints (host infrastructure)
 
@@ -234,7 +251,7 @@ in `harness_artifacts` are not invented as repository files or final reports.
 
 Requirement-bound sessions do not expose `wait_for_input`. A stale/persisted call
 receives a nonblocking tool error and guidance to continue authorized work or
-finish with an honest `partial`/`unable` result. Standalone interactive sessions
+finish with an honest final `partial`/`unable` result. Standalone interactive sessions
 retain their wait/resume protocol. Missing input never grants permission to spend,
 publish, bypass authorization, or fabricate research evidence.
 

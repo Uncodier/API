@@ -59,7 +59,7 @@ function onlyRejectedHistoryCall(messages: any[]): boolean {
 export async function processAssistantTurn(
   context: AssistantContext,
   messages: any[],
-  admittedRetry?: { stepId: string },
+  admittedRetry?: { stepId: string; attempt?: number; explanationOnly?: true },
 ): Promise<any> {
   const startedAt = Date.now();
   let executorStartedAt: number | undefined;
@@ -71,8 +71,9 @@ export async function processAssistantTurn(
         context.executionOptions.plan_id, context.executionOptions.step_id, context.instanceNodeId, messages];
       // BYOK keeps rejected dispatch keys as tombstones. A *consumed* native
       // permit authorizes one new admission, not reopening the old receipt.
-      // Pin that identity to the step, not the clock or a fresh random key.
+      // Pin the identity to the step and permit ordinal, never the clock.
       if (admittedRetry) identity.push(['admission_retry', admittedRetry.stepId]);
+      if (admittedRetry?.attempt) identity.push(['retry_ordinal', admittedRetry.attempt]);
       // A contextual decision also owns its own inference receipt.
       if (context.settledRecovery) identity.push(context.settledRecovery);
       const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
@@ -80,7 +81,7 @@ export async function processAssistantTurn(
         () => processRoutedAssistantTurn(context, messages, () => {
           executorStartedAt = Date.now();
           outcome = 'error';
-        }, admittedRetry === undefined), { durableBoundary: true });
+        }, admittedRetry === undefined, admittedRetry?.explanationOnly), { durableBoundary: true });
     });
     // Never use provider strings, tool arguments, messages or error details as log fields.
     if ('creditExhausted' in result) outcome = 'credit_exhausted';
@@ -101,7 +102,8 @@ export async function processAssistantTurn(
   }
 }
 
-async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean): Promise<any> {
+async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean,
+  explanationOnly = false): Promise<any> {
   const orphanTools = orphanStepHost(context);
   const cancelTrace = context.executionOptions.plan_id && context.executionOptions.step_id
     ? (await import('./cancellation-trace')).readCancellationTrace(context) : undefined;
@@ -142,7 +144,12 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   const ownerTranscript = ownerScope ? await import('@/lib/services/robot-instance/owner-connector-transcript') : undefined;
   const ownerContext = ownerTranscript?.ownerConnectorTranscript(messages);
   const privateAnswers = ownerScope ? await import('@/lib/services/robot-instance/owner-connector-answer') : undefined;
-  const prior = ownerScope && privateAnswers && !ownerContext && !context.preResponseOnly && !context.conversationRecoveryOnly
+  if (explanationOnly && (!ownerScope || ownerContext || !context.interactiveRecovery || context.preResponseOnly || context.conversationRecoveryOnly)) {
+    return { recoveryUnavailable: true, recoveryCode: 'private_context_unavailable', isDone: false, text: '' };
+  }
+  // Even if private history has recovered, a detached retry cannot consult it
+  // or re-enter the original router. Rebuild only the same text-only request.
+  const prior = explanationOnly ? { unavailable: true as const } : ownerScope && privateAnswers && !ownerContext && !context.preResponseOnly && !context.conversationRecoveryOnly
     ? await privateAnswers.loadOwnerConnectorFollowup(ownerScope).catch(async (error: unknown) => {
       const { RecoveryError } = await import('@/lib/services/robot-instance/assistant-recovery-schema');
       if (!(error instanceof RecoveryError) || error.code !== 'private_context_unavailable') throw error;
@@ -182,6 +189,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
       const { classifySettledTurnFailure } = await import('./assistant-turn-retry');
       const decision = classifySettledTurnFailure(error, ownerScope.generation ?? 0);
       if (decision.kind === 'credits') return { creditExhausted: true, isDone: false, text: '' };
+      if (context.interactiveRecovery && decision.kind === 'retry' && decision.provider) {
+        return { explanationRetryAt: decision.retryAt, isDone: false, text: '' };
+      }
       return { recoveryUnavailable: true, recoveryCode: decision.kind === 'stop' ? decision.code : 'provider_unavailable', isDone: false, text: '' };
     }
   }
