@@ -9,7 +9,6 @@ import { silentWindow } from '../media/worker';
 import { fail, ScreenError, uuid } from './contract';
 import { mapSpeech, type workspaceClip } from './timed-captions';
 import type { ScreenStore } from './store';
-import type { AskCanvasContext } from './ask-hint';
 
 const video=z.object({id:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),mime:z.enum(['video/mp4','video/webm']),
   bytes:z.number().int().positive().max(16777216),object_id:uuid,object_version:z.string().max(200).regex(/\S/)}).strict();
@@ -20,7 +19,7 @@ export type LiveOptions={routing:ExecutionRoutingReference;assertActive:()=>Prom
 
 export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string;version:number},
   {clip,source}:ReturnType<typeof workspaceClip>,options:LiveOptions,authorize:()=>Promise<void>,signal:AbortSignal,
-  mode:NonNullable<AskCanvasContext['speech']>['mode']) {
+  mode:'transcript'|'classic'|'bold') {
   const site=owner.p_site_id;
   if(!store.downloadVideo)fail('transcription_unavailable');
   // Freeze the same Azure deployment Gear uses for the grant and the request.
@@ -39,12 +38,12 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
     return rows.data[0];
   }
   const info=await lookup();
-  async function check() {
-    await authorize();
+  async function recheckSource() {
     if(JSON.stringify(await lookup())!==JSON.stringify(info))fail('asset_unavailable');
     await checkRoute();
     await options.assertActive();signal.throwIfAborted();
   }
+  async function check() {await authorize();await recheckSource();}
   const key=`${site}/${source.id}/${source.digest}.${info.mime==='video/mp4'?'mp4':'webm'}`;
   const bytes=await store.downloadVideo(key,info.bytes,signal);
   if(bytes.length!==info.bytes || createHash('sha256').update(bytes).digest('hex')!==source.digest || !matchesLibraryVideo(bytes,info.mime))fail('asset_unavailable');
@@ -75,11 +74,11 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
     if(mode==='transcript') {
       const text=result.text.trim();
       if(!text || text.includes('\0') || Buffer.byteLength(text)>12000)fail('transcription_unconfirmed');
-      return {mode,text} as const;
+      return {mode,text,recheckSource} as const;
     }
     const lines=mapSpeech(result.segments,clip,audio.duration);
     options.step?.('speech');
-    return {mode,lines,check} as const;
+    return {mode,lines,recheckSource} as const;
   } catch(e) {
     if(e instanceof ScreenError && e.code==='timing_unavailable')throw e;
     fail('transcription_unconfirmed');

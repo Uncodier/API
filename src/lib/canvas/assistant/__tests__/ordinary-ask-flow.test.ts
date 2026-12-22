@@ -206,18 +206,24 @@ it('does not deliver the private answer when transcript permission changes durin
   expect(wire).not.toContain('canvas_receipt');expect(db.versions).toEqual([db.source]);
 });
 
-it('binds a confirmed transcription directly to its actor without giving the selector to a workflow model',async()=>{
+it('hands off the entire mixed request normally, without a browser command, paid dispatch or private selector in the workflow',async()=>{
   db.state.media=false;
-  const hint={canvas_id:db.canvas,version:1,selection:[],read_only:false,speech:{layer:'take',mode:'bold'}};
+  const hint={canvas_id:db.canvas,version:1,selection:[],read_only:false,video_layer:'take'};
+  const message='Agrega captions a mi video, y pequeñas animaciones explicativas encima de la cabeza';
+  ordinaryModel();
+  provider.mockResolvedValue({id:'private-answer',choices:[{finish_reason:'stop',message:{role:'assistant',content:'No hay audio disponible.'}}]});
   const response=await POST(new NextRequest('https://api.example.invalid/api/robots/instance/assistant/canvas',{method:'POST',
     headers:{Authorization:`Bearer ${db.token}`},body:JSON.stringify({instance_id:instanceId,site_id:siteId,request_id:randomUUID(),
-      message:'Transcribe this video and add captions',canvas_hint:hint})}));
+      message,canvas_hint:hint})}));
   const wire=await response.text();
   expect(workflowResult).toEqual({execution_status:'canvas_requested',instance_id:instanceId,user_log_id:db.state.actionId});
-  expect(beginRecoveryStep).toHaveBeenCalledTimes(1);
+  expect((start as jest.Mock).mock.calls[0][0]).toBe(runAssistantWorkflow);
   expect(JSON.stringify(jest.mocked(start).mock.calls)).not.toContain(db.canvas);
-  expect(host.executor).not.toHaveBeenCalled();expect(provider).not.toHaveBeenCalled();
-  expect(wire).toContain('transcription_disabled');expect(wire).not.toContain(db.asset);
+  expect(host.executor).toHaveBeenCalled();expect(provider).toHaveBeenCalledTimes(1);
+  expect(provider.mock.calls[0][0].messages).toContainEqual({role:'user',content:message});
+  expect(provider.mock.calls[0][0].tools.map((t:any)=>t.function.name)).not.toContain('transcribe_canvas_video');
+  expect(db.rpc.mock.calls.some(([name])=>name==='begin_native_canvas_speech')).toBe(false);
+  expect(wire).toContain('No hay audio disponible.');expect(wire).not.toContain(db.asset);
   expect(db.versions).toEqual([db.source]);
 });
 

@@ -12,8 +12,11 @@ import { NativeSources, titleInput } from './native-sources';
 import { delegatedStore, type ScreenStore } from './store';
 import type { AskCanvasContext } from './ask-hint';
 import type { LiveOptions } from './live-speech';
+import { captionSource, workspaceClip, type mapSpeech } from './timed-captions';
 
-type Scope={siteId:string;instanceId:string;actorId:string;actionId:string;ownerProof:string;context?:AskCanvasContext;message?:string;signal?:AbortSignal};
+type Scope={siteId:string;instanceId:string;actorId:string;actionId:string;ownerProof:string;context?:AskCanvasContext;message?:string;signal?:AbortSignal;live?:LiveOptions};
+const speechInput=z.object({mode:z.enum(['transcript','classic','bold'])}).strict();
+const captionWrite=writeInput.options[1].extend({action:z.literal('apply_captions'),changes:writeInput.options[1].shape.changes.optional()});
 const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean(),media:z.boolean(),transcription:z.boolean().optional()});
 const empty=z.object({}).strict();
 const privateError=(e:unknown)=>({ok:false,success:false,error:(e instanceof ScreenError?e:new ScreenError('unavailable')).publicError()});
@@ -78,6 +81,9 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   const assetRefs=[...new Set(hint?.selection.flatMap(s=>s.kind==='asset'?[s.id]:[])??[])];
   const layers=hint?.selection.flatMap(s=>s.kind==='asset'?[]:[s.kind==='layer'?s.id:s.layer_id])??[];
   let committed:Receipt|undefined,writeTried=false,dispatching=false,calls=0;
+  const videoLayer=scope.context?.videoLayer, live=scope.live;
+  let recheckSpeech:(()=>Promise<void>)|undefined;
+  let captions:{lines:ReturnType<typeof mapSpeech>;style:'classic'|'bold'}|undefined;
 
   async function authorize() {
     signal.throwIfAborted();await store.verify();
@@ -94,6 +100,11 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     const media=!!row && state.data.assets && state.data.media && await evidence.available(row,layers);
     // Older database deployments only authorize speech through media.
     const canProcess=state.data.assets && (state.data.transcription ?? state.data.media);
+    if(recheckSpeech){
+      if(!canProcess || !caps.update || !row?.permissions.update)fail('forbidden');
+      if(!committed && row.head_version!==row.version)fail('version_conflict');
+      await recheckSpeech();
+    }
     signal.throwIfAborted();return {row,summary,caps,media,canProcess};
   }
   async function validateWrite(raw:unknown) {
@@ -130,6 +141,50 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     return {...r};
   }
   type State=Awaited<ReturnType<typeof authorize>>;
+  // Only the original editor turn can request paid speech. Close the tool
+  // after the first call, before any untrusted document content enters chat.
+  function canTranscribe(s:State) {
+    return !!(bound && videoLayer && live && live.routing.siteId===site && live.routing.payer==='platform' &&
+      message.trim() && !assetRefs.length && !readOnly && !writeTried && s.canProcess && s.caps.update &&
+      s.row?.permissions.update && s.row.head_version===bound.version);
+  }
+  async function transcribe({mode}:z.infer<typeof speechInput>,state:State) {
+    if(!bound || !videoLayer || !live || !state.row || calls!==1)fail('forbidden');
+    const parsed=workspaceClip(state.row.html,videoLayer,layers);
+    if(mode!=='transcript' && (state.row.bytes>96000 || parsed.doc.layers.length>=512))fail('payload_too_large');
+    const {liveSpeech}=await import('./live-speech');
+    const speech=await liveSpeech(store,args,bound,parsed,live,async()=>{
+      if(!canTranscribe(await authorize()))fail('transcription_disabled');
+    },signal,mode);
+    recheckSpeech=speech.recheckSource;
+    if(speech.mode==='transcript')return {text:speech.text,saved:false};
+    captions={lines:speech.lines,style:speech.mode};
+    return {saved:false,layer_id:videoLayer,items:speech.lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
+  }
+  async function saveCaptions(input:z.infer<typeof captionWrite>,s:State) {
+    const row=s.row;
+    if(!captions || !row || !live || !videoLayer || input.canvas_id!==row.canvas_id || input.expected_version!==row.version)fail('stale_selection');
+    // Validate a complete read of the original revision before combining the
+    // agent's additional edits and server-escaped captions in one CAS write.
+    await sources.authorize({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version});
+    let source=row.html;
+    for(const {old_text,new_text} of input.changes??[]) {
+      const pos=source.indexOf(old_text);
+      if(pos<0 || source.lastIndexOf(old_text)!==pos)fail('patch_conflict');
+      source=source.slice(0,pos)+new_text+source.slice(pos+old_text.length);
+      if(Buffer.byteLength(source)>262144)fail('payload_too_large');
+    }
+    const original=workspaceClip(row.html,videoLayer,layers),edited=workspaceClip(source,videoLayer,layers);
+    if(row.html.slice(original.clip.range.start,original.clip.range.end)!==source.slice(edited.clip.range.start,edited.clip.range.end))fail('invalid_binding');
+    const html=captionSource(edited.doc,captions.lines,captions.style,operation);
+    live.step?.('captions');
+    const receipt=await write({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version,html,summary:input.summary??'Add timed captions'});
+    try {
+      const saved=await sources.row(receipt.canvas_id,receipt.version);
+      if(!receipt.changed || saved.html!==html)fail('unknown_outcome');
+      await live.assertActive();live.step?.('verified');return receipt;
+    }catch{fail('unknown_outcome');}
+  }
   async function inspect():Promise<RoutedTool[]> {
     const initial=await authorize();
     type Definition={name:string;description:string;schema:z.ZodTypeAny;allowed:(s:State)=>boolean;run:(a:any,s:State)=>Promise<unknown>|unknown};
@@ -143,59 +198,21 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
       {name:'read_canvas_media_references',description:'Read existing transcript windows, coverage, and approximate frame metadata for the active Canvas clip. Use timeline times for captions; never starts analysis.',schema:mediaInput,allowed:s=>s.media,run:(a,s)=>{
         if(!s.row || s.row.canvas_id!==a.canvas_id || s.row.version!==a.version)fail('stale_selection');return evidence.read(a,hint?.view.playhead_ms);
       }},
-      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version; preserve unrelated content. A title must resolve uniquely. Only explicit requests may create, clone or restore. Do not retry conflicts.',schema:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,run:a=>write(a)},
+      {name:'transcribe_canvas_video',description:'First call only, for a direct user request to transcribe this clip or create captions from speech. Bills once. Use transcript for plain text, classic or bold to prepare timed captions. Does not save.',schema:speechInput,allowed:canTranscribe,run:transcribe},
+      captions ? {name:'write_on_canvas',description:'Save prepared captions once with action apply_captions. Read the entire original first. Include other requested edits as optional exact changes to the original; captions are inserted automatically.',schema:captionWrite,allowed:writer,run:saveCaptions} :
+        {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version; preserve unrelated content. A title must resolve uniquely. Only explicit requests may create, clone or restore. Do not retry conflicts.',schema:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,run:a=>write(a)},
     ];
-    return defs.filter(d=>d.allowed(initial)).map(d=>({name:d.name,effect:d.name==='write_on_canvas'?'write':'read',description:d.description,
+    return defs.filter(d=>d.allowed(initial) && (d.name!=='transcribe_canvas_video' || calls===0)).map(d=>({name:d.name,effect:d.name==='write_on_canvas'||d.name==='transcribe_canvas_video'?'write':'read',description:d.description,
       parameters:toolParameters(d.schema),execute:async(raw:unknown)=>{
         if(dispatching || ++calls>32)return privateError(new ScreenError('quota_exceeded'));dispatching=true;
         try{
+          if(d.name==='write_on_canvas' && captions && d.schema!==captionWrite)fail('forbidden');
           const s=await authorize();if(!d.allowed(s))fail('forbidden');const input=d.schema.safeParse(raw);if(!input.success)fail('invalid_input');
           const output=await d.run(input.data,s);return {ok:true,output};
         }catch(e){return privateError(e);}finally{dispatching=false;}
       }}));
   }
-  // A confirmed operation is narrower than an arbitrary model edit. Use the
-  // same native source reader, CAS writer, journal and receipt checks. Audio
-  // and transcript never enter the outer workflow or a second language model.
-  let speechStarted=false;
-  async function transcribe(options:LiveOptions) {
-    const approval=scope.context?.speech;
-    if(!approval || !bound || readOnly || writeTried || speechStarted || assetRefs.length)fail('forbidden');
-    speechStarted=true;
-    const target=bound;
-    const check=async()=>{
-      const {row,caps,canProcess}=await authorize();
-      if(!canProcess)fail('transcription_disabled');
-      if(!row || !caps.update || !row.permissions.update)fail('forbidden');
-      if(row.head_version!==target.version)fail('version_conflict');
-      return row;
-    };
-    const row=await check();
-    const {workspaceClip,captionSource}=await import('./timed-captions');
-    const parsed=workspaceClip(row.html,approval.layer,layers);
-    if(approval.mode!=='transcript') {
-      if(row.bytes>96000 || parsed.doc.layers.length>=512)fail('payload_too_large');
-      let offset:number|null=0;
-      do {offset=(await sources.read({canvas_id:target.id,version:target.version,offset})).next_offset;}while(offset!==null);
-    }
-    const {liveSpeech}=await import('./live-speech');
-    const speech=await liveSpeech(store,args,target,parsed,options,async()=>{await check();},signal,approval.mode);
-    if(speech.mode==='transcript')return {text:speech.text,receipt:undefined};
-    const html=captionSource(parsed.doc,speech.lines,speech.mode,operation);
-    options.step?.('captions');
-    await speech.check();
-    const receipt=await write({action:'replace',canvas_id:target.id,expected_version:target.version,html,summary:'Add timed captions'});
-    try {
-      const saved=await sources.row(target.id,receipt.version);
-      if(!receipt.changed || saved.html!==html)fail('unknown_outcome');
-      await options.assertActive();
-      const state=await authorize();
-      if(!state.canProcess)fail('unknown_outcome');
-      options.step?.('verified');
-      return {text:'',receipt};
-    }catch{fail('unknown_outcome');}
-  }
-  return {inspect,transcribe,receipt:async()=>{
+  return {inspect,receipt:async()=>{
     if(!committed){await authorize();return;}
     // A write has already committed. Losing visibility of its clip, journal or
     // revision now forbids delivery; it cannot prove that the edit failed.
