@@ -348,7 +348,8 @@ export function createRequirementExecutionBoundary(input: Input): {
   ].map(tool => ({ ...tool, execute: (args: any) => executeControl(tool.name, args) }));
 
   const boundary: AssistantExecutionBoundary & { redact: (text: string) => string } = {
-    requirementRun: { session_id: session.id, run_id: input.run.runId },
+    requirementRun: { session_id: session.id, run_id: input.run.runId,
+      requirement_id: input.run.requirementId, execution_generation: generation },
     signal: input.signal,
     redact: input.redact,
     beforeModel: request => guard(async () => {

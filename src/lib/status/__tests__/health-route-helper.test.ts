@@ -1,7 +1,8 @@
 const mockMaybeSingle = jest.fn();
+const mockExcludeTrigger = jest.fn().mockReturnThis();
 const mockRun = jest.fn();
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn(() => ({
-  select: jest.fn(() => ({ eq: jest.fn(() => ({ order: jest.fn(() => ({ limit: jest.fn(() => ({ maybeSingle: mockMaybeSingle })) })) })) })),
+  select: jest.fn(() => ({ eq: jest.fn(() => ({ neq: mockExcludeTrigger, order: jest.fn(() => ({ limit: jest.fn(() => ({ maybeSingle: mockMaybeSingle })) })) })) })),
 })) } }));
 jest.mock('@/lib/status/handler-registry', () => ({ getHealthHandler: jest.fn(() => ({ runCheck: mockRun })) }));
 import { getPersistedHealthResponse, runHealthHandlerResponse } from '../health-route-helper';
@@ -24,6 +25,7 @@ describe('persisted health evidence', () => {
     await runHealthHandlerResponse('isolated');
     mockMaybeSingle.mockResolvedValue({ data: row('down'), error: null });
     const response = await getPersistedHealthResponse('isolated');
+    expect(mockExcludeTrigger).toHaveBeenCalledWith('trigger', 'github_push');
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ status: 'down', stale: false });
   });

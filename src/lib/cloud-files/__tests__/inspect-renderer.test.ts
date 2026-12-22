@@ -90,8 +90,9 @@ const chrome = execFileSync(process.execPath, ['-p', "require('puppeteer').execu
     box.writeFiles.mockImplementation(async files => {
       for (const file of files) await writeFile(join(dir, basename(file.path)), file.content);
     });
-    box.runCommand.mockResolvedValueOnce({ exitCode: 0 }).mockImplementationOnce(async ({ args }) => {
-      await promisify(execFile)(process.execPath, ['render.cjs', args.at(-1)], { cwd: dir, timeout: 20000,
+    box.runCommand.mockResolvedValueOnce({ exitCode: 0 }).mockImplementationOnce(async ({ args, timeoutMs }) => {
+      // Give local Chrome the same bounded startup and render window as the VM.
+      await promisify(execFile)(process.execPath, ['render.cjs', args.at(-1)], { cwd: dir, timeout: timeoutMs,
         env: { NODE_ENV: 'test', HOME: dir, PATH: process.env.PATH, NODE_PATH: join(process.cwd(), 'node_modules') } });
       return { exitCode: 0 };
     });
@@ -106,4 +107,4 @@ const chrome = execFileSync(process.execPath, ['-p', "require('puppeteer').execu
     expect(result.page_errors.join()).toContain('fixture error');
     expect(result.failed_requests.join()).toContain('https://example.invalid');
   } finally { await rm(dir, { recursive: true, force: true }); }
-}, 30000);
+}, 40000);

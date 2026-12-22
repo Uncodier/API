@@ -1,4 +1,5 @@
 const mockFrom = jest.fn();
+const mockExcludeTrigger = jest.fn().mockReturnThis();
 const mockComputeSlaBySystem = jest.fn();
 const mockComputeOverallSla = jest.fn();
 const mockAcquireLock = jest.fn();
@@ -104,13 +105,14 @@ describe('getPublicSummary', () => {
     try {
       mockGetCachedJson.mockResolvedValue(null);
       mockAcquireLock.mockResolvedValue({ state: 'contended' });
-      mockFrom.mockReturnValue({ select: jest.fn().mockReturnValue({ order: jest.fn().mockReturnValue({
+      mockFrom.mockReturnValue({ select: jest.fn().mockReturnValue({ neq: mockExcludeTrigger, order: jest.fn().mockReturnValue({
         limit: jest.fn().mockReturnValue({ maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }) }),
       }) }) });
       const pending = getPublicSummary();
       await jest.advanceTimersByTimeAsync(10_000);
       expect(await pending).toMatchObject({ overall: 'degraded', sourceUnavailable: true,
         overallSla24h: null, lastRunAt: null, systems: [] });
+      expect(mockExcludeTrigger).toHaveBeenCalledWith('trigger', 'github_push');
       expect(mockComputeSlaBySystem).not.toHaveBeenCalled();
       expect(mockSetCachedJson).not.toHaveBeenCalled();
       expect(mockReleaseLock).not.toHaveBeenCalled();
@@ -130,6 +132,7 @@ describe('getPublicSummary', () => {
   it('stores fresh and stale copies after a successful refresh', async () => {
     mockFrom.mockReturnValue({
       select: jest.fn().mockReturnValue({
+        neq: mockExcludeTrigger,
         order: jest.fn().mockReturnValue({
           limit: jest.fn().mockReturnValue({
             maybeSingle: jest.fn().mockResolvedValue({
@@ -144,15 +147,16 @@ describe('getPublicSummary', () => {
     const summary = await getPublicSummary();
 
     expect(summary.overallSla24h).toBeNull();
+    expect(mockExcludeTrigger).toHaveBeenCalledWith('trigger', 'github_push');
     expect(mockSetCachedJson).toHaveBeenNthCalledWith(
       1,
-      'cache:status:public-summary:v2',
+      'cache:status:public-summary:v3',
       expect.objectContaining({ lastRunAt: null, systems: [] }),
       30,
     );
     expect(mockSetCachedJson).toHaveBeenNthCalledWith(
       2,
-      'cache:status:public-summary:stale:v2',
+      'cache:status:public-summary:stale:v3',
       expect.objectContaining({ lastRunAt: null, systems: [] }),
       3600,
     );

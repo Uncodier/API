@@ -9,6 +9,11 @@ import { visitorsHandler } from '@/lib/status/handlers/visitors';
 import { workflowHandler } from '@/lib/status/handlers/workflow';
 import { publicApiHandler } from '@/lib/status/handlers/public-api';
 import type { SystemHealthHandler } from '@/lib/status/types';
+import { NextRequest } from 'next/server';
+import { GET as getRequirementStatus } from '@/app/api/agents/tools/requirement_status/route';
+import { listRequirementStatusCore } from '@/lib/tools/requirement-status-core';
+
+jest.mock('@/lib/tools/requirement-status-core', () => ({ listRequirementStatusCore: jest.fn() }));
 
 const originalEnv = process.env;
 const originalFetch = globalThis.fetch;
@@ -31,7 +36,7 @@ function publicResponse(path: string): Response {
 
 function contractResponse(path: string, method = 'GET'): Response {
   switch (path) {
-    case '/api/agents/apps/list': return json({ success: false, error: 'site_id is required' }, 400);
+    case '/api/agents/tools/requirement_status': return json({ success: false, error: 'requirement_id is required' }, 400);
     case '/api/site/requirements': return json({
       error: 'Parámetros inválidos', details: [{ path: ['url'] }, { path: ['segment_id'] }],
     }, 400);
@@ -272,6 +277,20 @@ const contractHandlers = [agentsHandler, finderHandler, siteHandler, visitorsHan
 const allHandlers = [...contractHandlers, robotsHandler, publicApiHandler];
 
 describe('handler contracts and failure propagation', () => {
+  it('checks the actual Agents validation response without reading requirements or invoking the supervisor', async () => {
+    fetchMock.mockImplementation(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (init?.method !== 'GET') throw new Error('Only GET is allowed');
+      if (path === '/api/agents/tools/requirement_status') return getRequirementStatus(new NextRequest(String(url)));
+      if (path === '/api/agents/supervisor') return new Response(null, { status: 405 });
+      throw new Error('Unexpected route');
+    });
+    expect(await agentsHandler.runCheck()).toMatchObject({ status: 'up', checks: { sampleRoutes: [
+      { status: 400, ok: true }, { status: 405, ok: true },
+    ] } });
+    expect(listRequirementStatusCore).not.toHaveBeenCalled();
+  });
+
   it.each(contractHandlers.map((handler) => [handler.systemKey, handler] as const))(
     '%s verifies only its safe route contract, without claiming functional/DB evidence', async (_, handler) => {
       fetchMock.mockImplementation(async (url, options) => contractResponse(new URL(String(url)).pathname, options?.method));

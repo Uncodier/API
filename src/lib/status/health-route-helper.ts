@@ -27,6 +27,7 @@ export async function getPersistedHealthResponse(systemKey: string) {
     .from('system_status')
     .select('status, summary, latency_ms, health_payload, created_at')
     .eq('system_key', systemKey)
+    .neq('trigger', 'github_push')
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();

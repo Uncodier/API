@@ -24,14 +24,23 @@ async function source(db:SupabaseClient,j:Job){
 }
 /** Only exact PCM digital silence counts. Empty text, low volume, decoding
  * defects and a provider rejection are NOT evidence of silence. */
-export function silentWindow(wav:Buffer,duration:number){
+export function decodedPcm(wav:Buffer){
   if(wav.toString('ascii',0,4)!=='RIFF'||wav.toString('ascii',8,12)!=='WAVE')throw Error('Invalid PCM.');
   let typed=false;
   for(let i=12;i+8<=wav.length;){const tag=wav.toString('ascii',i,i+4),n=wav.readUInt32LE(i+4),a=i+8;
     if(tag==='fmt '&&n>=16&&a+n<=wav.length)typed=wav.readUInt16LE(a)===1&&wav.readUInt16LE(a+2)===1&&wav.readUInt32LE(a+4)===16000&&wav.readUInt32LE(a+8)===32000&&wav.readUInt16LE(a+12)===2&&wav.readUInt16LE(a+14)===16;
-    if(tag==='data'){const len=wav.length-a;if(!typed||(n!==len&&n!==0xffffffff)||len!==duration*32||len===0)throw Error('Unproven audio coverage.');return wav.subarray(a).every(b=>b===0)}
+    if(tag==='data'){
+      const len=wav.length-a;
+      if(!typed||(n!==len&&n!==0xffffffff)||len%2!==0||len===0)throw Error('Unproven audio coverage.');
+      return wav.subarray(a);
+    }
     i=a+n+(n%2);
   }throw Error('Missing PCM data.');
+}
+export function silentWindow(wav:Buffer,duration:number){
+  const pcm=decodedPcm(wav);
+  if(pcm.length!==duration*32)throw Error('Unproven audio coverage.');
+  return pcm.every(b=>b===0);
 }
 export function topicKeywords(text:string){
   const stop=new Set('that this with they have from your about these those would should could just more there their then than when what into were been because'.split(' '));

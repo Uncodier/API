@@ -7,19 +7,37 @@ import { fail } from './contract';
 const segments = z.array(z.object({start:z.number().finite().nonnegative(),end:z.number().finite().positive(),
   text:z.string().trim().min(1).max(300)})).min(1).max(160);
 
-export function workspaceClip(html:string,layer:string,selected:string[]) {
-  const doc=parseCanvasDocument(html);
-  const videos=doc.layers.filter(l=>l.kind==='video' && !l.hidden);
-  const clip=videos.find(l=>l.id===layer);
-  const source=workspaceMediaReferences(doc).find(r=>r.kind==='video' && r.layer===layer);
-  if(!source || !clip || (selected.length ? selected.length!==1 || selected[0]!==layer : videos.length!==1) ||
-    !doc.managed || !sourceIndex(doc).stage?.sourceCodeLocation?.endTag || clip.outMs-clip.inMs>120000 ||
-    !html.slice(clip.range.start,clip.range.end).includes(`data-workspace-video="${source.id}:${source.digest}"`)) fail('clip_unavailable');
+/** Inventory only the authorized revision. Layer metadata is not proof of audio or a grant. */
+export function workspaceVideos(html:string,selected:string[]) {
+  const doc=parseCanvasDocument(html), refs=workspaceMediaReferences(doc);
+  const all=doc.layers.filter(l=>l.kind==='video');
+  const videos=all.filter(l=>!l.hidden);
+  const picked=all.filter(v=>selected.includes(v.id));
+  const candidates=picked.length?picked.filter(v=>!v.hidden):videos;
+  const items=videos.map(clip=>{
+    const source=refs.find(r=>r.kind==='video' && r.layer===clip.id);
+    const workspace=!!source && html.slice(clip.range.start,clip.range.end).includes(`data-workspace-video="${source.id}:${source.digest}"`);
+    return {layer_id:clip.id,name:clip.name.slice(0,96),selected:picked.includes(clip),
+      bounds:{x:clip.x,y:clip.y,width:clip.w,height:clip.h},
+      timeline_from_ms:clip.inMs,timeline_to_ms:clip.outMs,media_offset_ms:clip.mediaOffsetMs,
+      workspace,within_limit:clip.outMs-clip.inMs<=120000};
+  });
+  return {doc,refs,candidates,items};
+}
+
+export function workspaceClip(html:string,layer:string|undefined,selected:string[]) {
+  const {doc,refs,candidates,items}=workspaceVideos(html,selected);
+  if(!layer && candidates.length>1)fail('clip_ambiguous');
+  const clip=layer?candidates.find(l=>l.id===layer):candidates[0];
+  const source=refs.find(r=>r.kind==='video' && r.layer===clip?.id);
+  if(!clip || !source || !items.find(item=>item.layer_id===clip.id)?.workspace || !doc.managed ||
+    !sourceIndex(doc).stage?.sourceCodeLocation?.endTag)fail('clip_unavailable');
+  if(clip.outMs-clip.inMs>120000)fail('clip_too_long');
   return {doc,clip,source};
 }
 
 // The decoder already trimmed the input to the source offset. The provider's
-// zero therefore maps to clip.inMs, not the start of the original source.
+// zero maps to the first decoded composition millisecond, including stream delay.
 export function mapSpeech(raw:unknown,clip:CanvasLayer,duration:number) {
   const rows=segments.safeParse(raw);
   if(!rows.success) fail('timing_unavailable');

@@ -10,6 +10,7 @@
     "dev": "next dev -H 0.0.0.0 -p 3001",
     "ws": "node wsServer.js",
     "dev:all": "concurrently \"npm run dev\" \"npm run ws\"",
+    "prebuild": "node scripts/build-canvas-audio.mjs",
     "build": "next build --webpack",
     "typecheck": "next typegen && tsc --noEmit -p tsconfig.typecheck.json",
     "postbuild": "node scripts/build-search-index.mjs",

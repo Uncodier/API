@@ -153,9 +153,19 @@ describe('social publish end-to-end contract without external side effects', () 
     expect(createContent).not.toHaveBeenCalled();
   });
 
+  it('rejects an implicit email route before saving or publishing social content', async () => {
+    const result = await publishTool(site).execute({ ...input, audience_id: 'audience', channel: 'email', subject: 'Caption' });
+    expect(result).toMatchObject({ success: false, error: 'Select an explicitly licensed connection for every delivery route.' });
+    expect(createContent).not.toHaveBeenCalled();
+    expect(createPost).not.toHaveBeenCalled();
+    expect(bulkSend).not.toHaveBeenCalled();
+  });
+
   it('keeps a confirmed rejection as draft, returns its content ID, and does not send other channels', async () => {
     createPost.mockRejectedValue(Object.assign(new Error('Invalid identifiers'), { upstreamStatus: 400 }));
-    const result = await publishTool(site).execute({ ...input, audience_id: 'audience', channel: 'email', subject: 'Caption' });
+    const result = await publishTool(site).execute({ ...input, audience_id: 'audience', channel: 'email',
+      connection_id: 'email-selected', subject: 'Caption' });
+    expect(createPost).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ success: false, content: { id: 'content-one' },
       social: { status: 'failed', retry_safe: true } });
     expect(updateContent).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'draft', published_at: null }));

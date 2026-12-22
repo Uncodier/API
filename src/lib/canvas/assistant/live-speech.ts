@@ -4,8 +4,8 @@ import { resolveExecutionRouting, type ExecutionRoutingReference } from '../../s
 import { getAzureTranscriptionConfig } from '../../services/ai/azure-transcription-config';
 import { transcribeAudioBuffer } from '../../services/ai/transcribeAudio';
 import { matchesLibraryVideo } from '../media/library-video-signature';
-import { withCanvasLocalMedia } from '../media/local-decoder';
-import { silentWindow } from '../media/worker';
+import { DecoderUnavailable, withCanvasLocalMedia } from '../media/local-decoder';
+import { decodedPcm } from '../media/worker';
 import { fail, ScreenError, uuid } from './contract';
 import { mapSpeech, type workspaceClip } from './timed-captions';
 import type { ScreenStore } from './store';
@@ -48,15 +48,24 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
   const bytes=await store.downloadVideo(key,info.bytes,signal);
   if(bytes.length!==info.bytes || createHash('sha256').update(bytes).digest('hex')!==source.digest || !matchesLibraryVideo(bytes,info.mime))fail('asset_unavailable');
   await check();
-  const audio=await withCanvasLocalMedia({bytes,expectedSha256:source.digest,mime:info.mime},async m=>{
-    if(!m.has_video)fail('clip_unavailable');
+  const audio=await withCanvasLocalMedia({bytes,expectedSha256:source.digest,mime:info.mime,speechOnly:true},async m=>{
+    if(!m.has_video)fail('audio_decode_failed');
     if(!m.has_audio)fail('no_audio');
-    const from=clip.mediaOffsetMs,duration=Math.min(clip.outMs-clip.inMs,m.duration_ms-from);
-    if(duration<=0)fail('clip_unavailable');
-    const wav=await m.audio(from,from+duration);
-    if(silentWindow(wav,duration))fail('no_audio');
-    return {wav,duration};
-  }).catch(e=>{if(e instanceof ScreenError)throw e;fail('clip_unavailable');});
+    const from=Math.max(clip.mediaOffsetMs,m.audio_start_ms??0);
+    const to=Math.min(clip.mediaOffsetMs+clip.outMs-clip.inMs,m.audio_end_ms??m.duration_ms);
+    if(to<=from)fail('clip_out_of_range');
+    const wav=await m.audio(from,to);
+    // WebM can report only the container duration, including codec padding.
+    // Meter the actual mono 16 kHz samples, not a missing tail. A substantial
+    // short read is still a decoding error, never permission to bill a partial clip.
+    const pcm=decodedPcm(wav),duration=Math.ceil(pcm.length/32);
+    if(duration>to-from || to-from-duration>50)fail('audio_decode_failed');
+    if(pcm.every(b=>b===0))fail('no_audio');
+    return {wav,duration,inMs:clip.inMs+from-clip.mediaOffsetMs};
+  }).catch(e=>{
+    if(e instanceof ScreenError)throw e;
+    fail(e instanceof DecoderUnavailable?'decoder_unavailable':'audio_decode_failed');
+  });
   options.step?.('clip');
   await check();
   let dispatch;
@@ -76,7 +85,7 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
       if(!text || text.includes('\0') || Buffer.byteLength(text)>12000)fail('transcription_unconfirmed');
       return {mode,text,recheckSource} as const;
     }
-    const lines=mapSpeech(result.segments,clip,audio.duration);
+    const lines=mapSpeech(result.segments,{...clip,inMs:audio.inMs},audio.duration);
     options.step?.('speech');
     return {mode,lines,recheckSource} as const;
   } catch(e) {

@@ -103,3 +103,6 @@ RESET ROLE;
 \ir ../../migrations/20261220020000_orphan_read_handoff.sql
 \set test_read_handoff on
 \ir orphan_turn_checkpoint.sql
+\ir ../../migrations/20261222030000_cancel_retired_manual_ask.sql
+\ir cancel_retired_manual.sql
+\ir cancel_retired_orphan.sql

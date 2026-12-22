@@ -1,7 +1,8 @@
 /**
  * status-tests (npm run test:status): unit helpers only — no live HTTP.
- * system-probes (npm run status:probe): live checks + persist + broadcast.
+ * Only the deployed monitor and explicit manual runs publish snapshots.
  */
+import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { persistProbeRun } from '@/lib/status/persist-status';
 import { publishSystemStatus } from '@/lib/status/publish-status';
 import type { SystemHealthResponse } from '@/lib/status/types';
@@ -52,14 +53,20 @@ describe('persistProbeRun', () => {
     jest.clearAllMocks();
   });
 
+  it('rejects runner snapshots before any database access or broadcast', async () => {
+    await expect(persistProbeRun('github_push', [system()], 12)).rejects.toThrow('CI diagnostics');
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
+    expect(publishSystemStatus).not.toHaveBeenCalled();
+  });
+
   it('persists then broadcasts a public snapshot', async () => {
-    const result = await persistProbeRun('github_push', [system()], 12);
+    const result = await persistProbeRun('cron_hourly', [system()], 12);
     expect(result.runId).toBe('run-1');
     expect(result.overallStatus).toBe('healthy');
     expect(publishSystemStatus).toHaveBeenCalledTimes(1);
     const payload = (publishSystemStatus as jest.Mock).mock.calls[0][0];
     expect(payload.overall).toBe('operational');
-    expect(payload.lastTrigger).toBe('github_push');
+    expect(payload.lastTrigger).toBe('cron_hourly');
     expect(payload.systems[0].systemKey).toBe('env_core');
   });
 

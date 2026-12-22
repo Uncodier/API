@@ -35,6 +35,21 @@ load error is displayed as unavailable, not as an empty history.
 
 ## Deployment configuration
 
+- `npm run status:probe` defaults to diagnostics only. GitHub Actions (including
+  workflow dispatch) and `CI=true` never insert monitor snapshots or broadcast
+  runner results, even if an explicit manual trigger is supplied. Outside CI,
+  only use `STATUS_PROBE_TRIGGER=manual` when intentionally publishing a real
+  monitor run. The deployed hourly cron remains the regular source of truth.
+  Current public cards ignore old `github_push` snapshots; historical checks
+  remain intact and will age out of their reporting windows.
+- The GitHub variable `STATUS_PROBE_CI_LENIENT` defaults to `true` (only core
+  environment and main database block). Set `false` for the strict capability
+  gate; skipped required capabilities fail this gate. Without an OpenRouter key
+  or Redis URL on the runner, configuration alone cannot prove an outage. Do
+  not copy production credentials to CI just to turn a skipped check green.
+- Agents checks the missing `requirement_id` response on the requirement status
+  tool and GET rejection on the POST-only supervisor. The connector catalog
+  requires a verified user and is not a service-key health endpoint.
 - Set `STATUS_PROBE_BASE_URL` to the intended deployment origin.
 - Set `STATUS_PROBE_SITE_ID` to an operator-selected site's UUID for read-only
   public content/posts/RSS response checks. Without it, Public API is unverified;
@@ -124,7 +139,7 @@ Stripe, WhatsApp and AgentMail use independent 15-minute webhook receipt windows
 A public invalid signature is not a provider outage. Receipts attest to the
 documented acceptance/processing stage, not downstream completion or email delivery.
 
-All 12 scheduled business crons in `vercel.json` have independent, awaited
+All 14 scheduled business crons in `vercel.json` have independent, awaited
 invocation/dispatch receipts. The status monitor excludes itself. Freshness:
 
 | Schedule | Receipt freshness |
@@ -139,6 +154,11 @@ When it is enabled, `checks.catalogIndexQueue` reports separate three-minute
 evidence about exhausted catalog embedding jobs. It can show degradation while
 the catalog dispatch receipt remains `up`; it never certifies indexing coverage.
 See [catalog queue alerting and recovery](CATALOG_SEARCH.md#exhausted-job-alert).
+
+The `sandbox-housekeeping` reason `missing_resources` indicates an observed
+provider lookup failure needing billing review, not permission to retire meters.
+See [housekeeping recovery](SANDBOX_HOUSEKEEPING_RECOVERY.md).
+
 Only repetitive authentication successes are sampled. Every business-operation
 receipt and every failure/recovery transition is retained. Missing Redis sampling
 no longer silently drops telemetry writes. Reads/writes have a three-second

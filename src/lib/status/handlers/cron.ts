@@ -1,6 +1,6 @@
 import { buildHealthResponse, type SystemHealthHandler } from '@/lib/status/types';
 import { getLatestTelemetry } from '@/lib/status/telemetry';
-import { CRON_JOBS, cronTelemetryKey } from '@/lib/status/cron-observation';
+import { CRON_JOBS, cronTelemetryKey, MISSING_SANDBOX_RECEIPT } from '@/lib/status/cron-observation';
 import { CATALOG_INDEX_QUEUE_FRESHNESS_MS, CATALOG_INDEX_QUEUE_TELEMETRY, catalogIndexQueueEvidence } from '@/lib/status/catalog-index-evidence';
 
 export const cronHandler: SystemHealthHandler = {
@@ -24,6 +24,8 @@ export const cronHandler: SystemHealthHandler = {
       const now = Date.now();
       const fresh = Number.isFinite(at) && at <= now && now - at <= job.freshnessMs;
       const observed = fresh && !!telemetry && ['up', 'degraded', 'down'].includes(telemetry.status);
+      const missingSandboxes = job.key === 'sandbox-housekeeping' && telemetry?.status === 'degraded'
+        && telemetry.message === MISSING_SANDBOX_RECEIPT;
       return [job.key, {
         status: observed ? telemetry!.status : 'skipped',
         lastEventAt: telemetry?.created_at ?? null,
@@ -34,7 +36,8 @@ export const cronHandler: SystemHealthHandler = {
         disabled,
         expected: !disabled,
         verification: observed ? 'passive' : 'unverified',
-        reason: observed ? null : disabled ? 'disabled' : !telemetry ? 'missing_receipt' : !fresh ? 'stale_receipt' : 'unverified_receipt',
+        reason: observed ? (missingSandboxes ? 'missing_resources' : null)
+          : disabled ? 'disabled' : !telemetry ? 'missing_receipt' : !fresh ? 'stale_receipt' : 'unverified_receipt',
       }] as const;
     })));
     const catalogIndexQueue = catalogIndexQueueEvidence(catalogEnabled, await catalogReceipt, Date.now());
@@ -50,6 +53,7 @@ export const cronHandler: SystemHealthHandler = {
     const degradedReasons = [
       ...expected.filter(job => job.verification !== 'passive').map(job => `${job.telemetryKey}_${job.reason}`),
       ...observed.filter(job => job.status !== 'up').map(job => `${job.telemetryKey}_${job.status}`),
+      ...observed.filter(job => job.reason).map(job => `${job.telemetryKey}_${job.reason}`),
       ...(catalogEnabled && catalogIndexQueue.reason ? [`catalog_index_queue_${catalogIndexQueue.reason}`] : []),
       ...(!secret ? ['cron_secret_missing'] : []),
     ];
@@ -60,6 +64,7 @@ export const cronHandler: SystemHealthHandler = {
       latencyMs: Date.now() - start,
       summary: catalogIndexQueue.reason === 'exhausted' ? 'Catalog embedding jobs are exhausted; operator review required'
         : catalogIndexQueue.reason === 'unavailable' ? 'Unable to verify exhausted catalog embedding jobs'
+        : jobs['sandbox-housekeeping']?.reason === 'missing_resources' ? MISSING_SANDBOX_RECEIPT
         : observed.length === 0 ? 'No fresh cron execution receipts; execution unverified'
         : `${observed.length}/${expected.length} scheduled jobs have fresh execution/dispatch receipts; downstream completion unverified`,
       checks: {

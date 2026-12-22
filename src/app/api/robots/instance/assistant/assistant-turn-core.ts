@@ -405,7 +405,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     options.use_sdk_tools = false;
     options.enforceSingleTurn = true;
   }
-  if (requestCanvas) options.system_prompt += `\nFor Makinari Canvas compositions, including finding one by title, reading its existing transcript or editing timeline text, use the native tools router: call canvas with {}. The original user request supplies the task. Do not ask for a transcript before checking Canvas or substitute cloud HTML, generated video or a sandbox. The makinari-canvas skill explains this capability. A handoff is not a save.${context.canvasBound ? ' The current editor selection is available for references to this composition.' : ''}`;
+  if (requestCanvas) options.system_prompt += `\nFor Makinari Canvas compositions, including finding one by title, transcription, captions or animated overlays, use the native tools router: call canvas with {}. The original user request supplies the task. Do not ask for a transcript before checking Canvas or substitute cloud HTML, generated video or a sandbox. The makinari-canvas skill explains this capability. A handoff is not a save.${context.canvasBound ? ' The open Canvas is available even without a selection. Let the Canvas agent inspect its layers and resolve the video before asking for input.' : ''}`;
   if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
     options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
   }

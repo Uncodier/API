@@ -32,12 +32,15 @@ function step(value = 'ordinary text') {
 }
 
 it.each([false, true])('distinguishes chat about a requirement from its background runner (runner=%s)', async runner => {
-  const scope = { session_id: 'session', run_id: 'cycle' };
+  const scope = { session_id: 'session', run_id: 'cycle', requirement_id: 'requirement', execution_generation: 0 };
   await createAssistantOnStepHandler('instance', 'site', 'user', 'openrouter', undefined, undefined, 'requirement', undefined,
     runner ? { strict: true, requirementRun: scope } : undefined)(step());
   expect(writes).toHaveLength(3);
   if (runner) for (const row of writes) expect(row.details).toMatchObject({ ...scope, execution_mode: 'requirement' });
-  else expect(writes[0].details).toMatchObject({ requirement_id: 'requirement', execution_mode: 'conversation' });
+  else {
+    expect(writes[0].details).toMatchObject({ requirement_id: 'requirement', execution_mode: 'conversation' });
+    expect(writes[0].details).not.toHaveProperty('execution_generation');
+  }
 });
 
 it('redacts detached serialized step, reasoning, arguments, results, and console while preserving canonical usage', async () => {

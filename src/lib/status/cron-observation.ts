@@ -94,7 +94,9 @@ function resultFailed(jobKey: CronJobKey, result: Record<string, unknown>): bool
   return jobKey === 'credit-auto-top-up' && result.outcome === 'needs_reconciliation';
 }
 
-async function receiptStatus(jobKey: CronJobKey, response: Response): Promise<SystemHealthStatus> {
+export const MISSING_SANDBOX_RECEIPT = 'Tracked sandbox resources missing; billing reconciliation requires review';
+
+async function receiptStatus(jobKey: CronJobKey, response: Response): Promise<SystemHealthStatus | 'missing_sandboxes'> {
   if (response.status >= 500) return 'down';
   if (!response.ok) return 'degraded';
   if (response.status === 204 || response.status === 205) return 'up';
@@ -102,6 +104,8 @@ async function receiptStatus(jobKey: CronJobKey, response: Response): Promise<Sy
   if (!body || body.disabled === true) return 'skipped';
   if (hasFailures(body)) return 'degraded';
   const result = object(body.result) ?? object(body.results);
+  if (jobKey === 'sandbox-housekeeping' && typeof result?.missingResources === 'number'
+    && Number.isSafeInteger(result.missingResources) && result.missingResources > 0) return 'missing_sandboxes';
   if (result && hasFailures(result)) return 'degraded';
   if (Array.isArray(body.results) && body.results.some(item => {
     const entry = object(item);
@@ -149,9 +153,11 @@ export function withCronObservation<RequestType extends Request, Context extends
       await emit(scheduler.status, scheduler.message);
       return response;
     }
-    let status: SystemHealthStatus = 'skipped';
+    let status: Awaited<ReturnType<typeof receiptStatus>> = 'skipped';
     try { status = await receiptStatus(jobKey, response); } catch { /* Uninspectable is unverified. */ }
-    if (status !== 'skipped') {
+    if (status === 'missing_sandboxes') {
+      await emit('degraded', MISSING_SANDBOX_RECEIPT);
+    } else if (status !== 'skipped') {
       await emit(status, status === 'up'
         ? 'Cron execution completed or dispatch accepted; downstream completion unverified'
         : status === 'down' ? 'Cron execution returned a server failure' : 'Cron execution reported errors or was not accepted');

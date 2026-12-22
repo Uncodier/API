@@ -10,6 +10,7 @@ require('./scripts/check-production-supabase.cjs').checkProductionSupabase(proce
 // during Next configuration. A narrow list prevents shipping secrets or the full repo.
 const harnessReference = readFileSync(new URL('./src/lib/services/harness-diagnostics/reference.ts', import.meta.url), 'utf8')
 const harnessSourceFiles = [...harnessReference.matchAll(/^  \w+: '((?:src|supabase)\/[^']+)',?$/gm)].map(match => `./${match[1]}`)
+const canvasAudioFiles = ['./build/canvas-audio/ffmpeg', './build/canvas-audio/ffprobe', './build/canvas-audio/COPYING.LGPLv2.1']
 // Only reviewed recovery copies, never the entire mixed-project migration directory.
 const migrationRecoveryFiles = JSON.parse(readFileSync(new URL('./src/lib/services/apps-platform/migration-restoration-archives.json', import.meta.url), 'utf8')).map(entry => `./${entry.archive}`)
 
@@ -52,8 +53,8 @@ const nextraConfig = withNextra({
       './node_modules/unpdf/package.json',
       './node_modules/unpdf/dist/**/*',
     ],
-    '/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md'],
-    '/api/robots/instance/assistant/canvas': [...harnessSourceFiles, './src/skills/*/SKILL.md'],
+    '/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles],
+    '/api/robots/instance/assistant/canvas': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles],
     '/api/cron/requirements-apps': [...harnessSourceFiles, ...migrationRecoveryFiles],
     '/api/skills/system': ['./src/skills/*/SKILL.md'],
     '**/.well-known/workflow/v1/step': [

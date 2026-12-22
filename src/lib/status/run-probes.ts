@@ -28,6 +28,21 @@ async function runPool<T, R>(
   return results;
 }
 
+// Missing runner configuration cannot establish an outage. Retain actual queue
+// failures and independent HTTP failures even if the runner lacks credentials.
+function runnerDiagnostic(result: SystemHealthResponse): SystemHealthResponse {
+  if (result.status !== 'down' || result.checks.observedFailure === true) return result;
+  const missingRedis = result.systemKey === 'redis' && result.checks.configured === false
+    && ![result.checks.tracking, result.checks.recordings].some(queue =>
+      queue && typeof queue === 'object' && 'status' in queue && ['down', 'degraded'].includes(String(queue.status)));
+  const missingText = !process.env.OPENROUTER_API_KEY?.trim() && (
+    (['ai_text', 'ai_portkey'].includes(result.systemKey) && result.degradedReasons?.includes('no_providers_configured'))
+    || (result.systemKey === 'ai_text_continuation' && result.checks.continuationRouteRegistered === true));
+  if (!missingRedis && !missingText) return result;
+  return { ...result, status: 'skipped', checks: { ...result.checks, verification: 'unverified' },
+    summary: `Not verified in CI: ${missingRedis ? 'REDIS_URL' : 'OPENROUTER_API_KEY'} not configured on runner` };
+}
+
 export async function runChecksOnly(trigger: ProbeTrigger): Promise<{
   systems: SystemHealthResponse[];
   durationMs: number;
@@ -37,7 +52,8 @@ export async function runChecksOnly(trigger: ProbeTrigger): Promise<{
 
   const systems = await runPool(handlers, async (handler) => {
     try {
-      return await handler.runCheck({ useCache: false });
+      const result = await handler.runCheck({ useCache: false });
+      return trigger === 'github_push' ? runnerDiagnostic(result) : result;
     } catch (err) {
       return {
         systemKey: handler.systemKey,
@@ -61,6 +77,17 @@ export async function runChecksOnly(trigger: ProbeTrigger): Promise<{
 export async function runProbes(trigger: ProbeTrigger): Promise<ProbeRunResult> {
   const { systems, durationMs } = await runChecksOnly(trigger);
   return persistProbeRun(trigger, systems, durationMs);
+}
+
+/** A runner must never impersonate a scheduled or manual production monitor. */
+export function probeCommandOptions(env: NodeJS.ProcessEnv) {
+  const ci = env.CI === 'true' || env.GITHUB_ACTIONS === 'true';
+  const trigger = ci ? 'github_push' : env.STATUS_PROBE_TRIGGER || 'github_push';
+  if (trigger !== 'github_push' && trigger !== 'manual' && trigger !== 'cron_hourly') {
+    throw new Error('Invalid STATUS_PROBE_TRIGGER');
+  }
+  const ciLenient = env.STATUS_PROBE_CI_LENIENT === undefined ? ci : env.STATUS_PROBE_CI_LENIENT === 'true';
+  return { trigger: trigger as ProbeTrigger, ciLenient };
 }
 
 export function validateCriticalSystems(

@@ -60,6 +60,7 @@ export async function persistProbeRun(
   systems: SystemHealthResponse[],
   durationMs: number,
 ): Promise<ProbeRunResult> {
+  if (trigger === 'github_push') throw new Error('CI diagnostics cannot publish monitor snapshots');
   const slaSnapshot = await computeSlaBySystem().catch(() => ({}));
   const overallStatus = overallFromSystems(systems);
   const checksPassed = systems.filter((s) => s.status === 'up').length;

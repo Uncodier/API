@@ -12,13 +12,16 @@ on:
 #   No live HTTP.
 # system-probes: live npm run status:probe against STATUS_PROBE_BASE_URL.
 #   CI lenient: only database_main + env_core fail the job.
-#   Persists via service_role; public reads are webhook + Realtime broadcast.
+#   Diagnostic only: no status history writes or public broadcasts from CI.
+permissions:
+  contents: read
+
 jobs:
   status-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -31,8 +34,8 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -41,7 +44,7 @@ jobs:
         run: npm run status:probe
         env:
           CI: 'true'
-          STATUS_PROBE_CI_LENIENT: 'true'
+          STATUS_PROBE_CI_LENIENT: ${{ vars.STATUS_PROBE_CI_LENIENT || 'true' }}
           STATUS_PROBE_TRIGGER: github_push
           # Explicit opt-in only; push/deploy probes must not create billable work by default.
           STATUS_AI_PROBE_ENABLED: ${{ vars.STATUS_AI_PROBE_ENABLED || 'false' }}

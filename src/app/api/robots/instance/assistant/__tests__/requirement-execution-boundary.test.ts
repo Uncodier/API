@@ -59,6 +59,8 @@ function fixture(options: { session?: Partial<HarnessSession>; tools?: HarnessTo
 describe('canonical requirement execution durability boundary (offline)', () => {
   test('persists model allocation before inference without a system log; prose does not complete', async () => {
     const f = fixture(); await f.adapter.initialize();
+    expect(f.adapter.boundary.requirementRun).toEqual({ requirement_id: f.run.requirementId, session_id: f.run.sessionId,
+      run_id: f.run.runId, execution_generation: f.run.executionGeneration });
     await f.model([], 'Everything is done.');
     expect(f.snapshots[0]).toMatchObject({ turns: 1, status: 'running' });
     expect(f.snapshots[0].allocatedTokens).toBeGreaterThan(100);

@@ -46,6 +46,9 @@ jest.unstable_mockModule('@/lib/database/supabase-server', () => ({ supabaseAdmi
 jest.unstable_mockModule('@/lib/messaging/delivery-routing', async () => {
   const actual = await import('@/lib/custom-automation/test-helpers/load-runtime-module');
   const routing = actual.loadRuntimeModule<typeof import('@/lib/messaging/delivery-routing')>('src/lib/messaging/delivery-routing.ts', {
+    '@/lib/billing/default-channels': {
+      allowsDefaultChannels: () => { throw new Error('Unexpected default-channel check in the isolated publish routing mock.'); },
+    },
     '@/lib/billing/licensed-resources': {
       getSiteLicensedResources: () => { throw new Error('Unexpected license lookup in the isolated publish routing mock.'); },
     },

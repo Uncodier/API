@@ -268,6 +268,23 @@ describe('execution/accepted dispatch receipts', () => {
     expect(JSON.stringify(recordTelemetry.mock.calls)).not.toContain(secret);
   });
 
+  it('explains missing sandbox meters without publishing identifiers or hiding degradation', async () => {
+    const response = Response.json({ success: true, results: { billingErrors: 2, missingResources: 2, detail: secret } });
+    expect(await withCronObservation('sandbox-housekeeping', async () => response)(request())).toBe(response);
+    const [key, status, message] = recordTelemetry.mock.calls[0];
+    expect(key).toBe('cron_sandbox-housekeeping');
+    expect(status).toBe('degraded');
+    if (typeof message !== 'string') throw new Error('Missing housekeeping receipt');
+    expect(message).toMatch(/sandbox resources missing/);
+    expect(JSON.stringify(recordTelemetry.mock.calls)).not.toContain(secret);
+    getLatestTelemetry.mockImplementation(async name => name === key ? { ...receipt('degraded'), message } : receipt());
+    const health = await cronHandler.runCheck();
+    expect(health).toMatchObject({ status: 'degraded', summary: message,
+      checks: { jobs: { 'sandbox-housekeeping': { reason: 'missing_resources' } } } });
+    expect(health.degradedReasons).toContain('cron_sandbox-housekeeping_missing_resources');
+    expect(JSON.stringify(health)).not.toContain(secret);
+  });
+
   const failures: Array<[CronJobKey, unknown]> = [
     ['catalog-index', { success: false }],
     ['workflows', { errors: 1 }],

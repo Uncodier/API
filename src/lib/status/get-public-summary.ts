@@ -15,8 +15,8 @@ import {
   setCachedJson,
 } from '@/lib/security/upstash-rest';
 
-const STATUS_SUMMARY_CACHE_KEY = 'cache:status:public-summary:v2';
-const STATUS_SUMMARY_STALE_CACHE_KEY = 'cache:status:public-summary:stale:v2';
+const STATUS_SUMMARY_CACHE_KEY = 'cache:status:public-summary:v3';
+const STATUS_SUMMARY_STALE_CACHE_KEY = 'cache:status:public-summary:stale:v3';
 const STATUS_SUMMARY_CACHE_SECONDS = 30;
 const STATUS_SUMMARY_STALE_CACHE_SECONDS = 60 * 60;
 const STATUS_SUMMARY_LOCK_KEY = 'lock:status:public-summary';
@@ -60,12 +60,18 @@ export function withSummaryFreshness(summary: PublicStatusSummary, sourceUnavail
   };
 }
 
+// Older CI runs share the history tables, but are not deployment observations.
+function latestMonitorRun() {
+  return supabaseAdmin.from('system_status_runs')
+    .select('id, trigger, created_at').neq('trigger', 'github_push')
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+}
+
 /** A cold cache contender must not fail the page while another request loads
  * historical metrics. Read only the latest small snapshot, without recomputing
  * history or claiming the owner's cache is current. */
 async function getLatestSnapshotWithoutMetrics(): Promise<PublicStatusSummary> {
-  const { data: run, error: runError } = await supabaseAdmin.from('system_status_runs')
-    .select('id, trigger, created_at').order('created_at', { ascending: false }).limit(1).maybeSingle();
+  const { data: run, error: runError } = await latestMonitorRun();
   if (runError) throw new Error('Latest status snapshot is unavailable');
   let systems: PublicSystemCard[] = [];
   if (run) {
@@ -131,12 +137,7 @@ async function getStoredPublicSummary(): Promise<PublicStatusSummary> {
       await computeSlaBySystem();
     const overallSla24h = computeOverallSla(slaBySystem);
 
-    const { data: latestRun, error: latestRunError } = await supabaseAdmin
-      .from('system_status_runs')
-      .select('id, overall_status, trigger, created_at')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const { data: latestRun, error: latestRunError } = await latestMonitorRun();
     if (latestRunError) {
       throw new Error(`Failed to load latest system status run: ${latestRunError.message}`);
     }

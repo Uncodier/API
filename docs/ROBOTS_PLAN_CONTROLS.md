@@ -32,6 +32,12 @@ For legacy plans where `execute_step` marked a step completed but retained its e
 
 See also [assistant response and recovery](ASSISTANT_RESPONSE_LIFECYCLE.md). Local tests and the existence of a migration file do not establish deployment or live model behavior.
 
+### Cancel after a manual Records interruption
+
+`20261222030000_cancel_retired_manual_ask.sql` is a forward-only follow-up to the plan controls, retired orphan cancellation, standalone cancellation v2 and read handoff migrations. It changes **Ask cancellation only**, not the browser RPC, start or resume authority. A new authorized `cancel_plan` may retire an exact v2 manual checkpoint when the protected pause binding, retired start receipt, keyed original paused plan turn and standalone checks agree. A legacy null pause reason is allowed only with the same proof. Active work, unknown checkpoint fields, other unsafe steps, pending work and even expired-looking workspace leases remain blockers.
+
+Cancellation is terminal for future work. It neither confirms nor reverses the interrupted write. Keep the entire checkpoint and the two independent facts (cancelled plan, unconfirmed prior operation); never retry the write to test it. Only this protected terminal history stops blocking future plans. An old `busy` receipt remains final: after installation send a **new explicit cancellation Ask**, not a replay. No backfill or automatic cancellation. Run the socket-only PostgreSQL 17 fixture in `supabase/tests/assistant_plan_control/offline.sql` before rollout.
+
 ## Opt-in scheduling of new standalone plans
 
 In an eligible, fresh Robots Ask, creating a one-off plan with `ready_for_execution: true` requests **queue enrollment**, not execution by the conversation. The default is false. Drafts, proposals and future automations should not set the flag. The tool reports the outcome separately from the saved plan (`queued`, `not_queued`, or `unconfirmed`); an unconfirmed enrollment must not cause automatic recreation or a second start. A template or an edit cannot enroll an existing plan.
