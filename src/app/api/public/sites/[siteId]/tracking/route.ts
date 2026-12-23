@@ -13,6 +13,56 @@ const paramsSchema = z.object({
 
 type TrackingRecord = Record<string, unknown>;
 
+// A fixed-size alpha plane only. Never forward source files or arbitrary URLs.
+function launcherMask(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length === 2735
+    && /^v1:[A-Za-z0-9+/]{2731}=$/.test(value) ? value : undefined;
+}
+
+type Eligibility = 'paid' | 'free' | 'unavailable';
+// Coalesce concurrent reads on this worker, never cache a settled grant.
+const pendingBilling = new Map<string, Promise<Eligibility>>();
+
+function canBrandLauncher(siteId: string): Promise<Eligibility> {
+  const pending = pendingBilling.get(siteId);
+  if (pending) return pending;
+  const lookup = readEligibility(siteId).finally(() => pendingBilling.delete(siteId));
+  pendingBilling.set(siteId, lookup);
+  return lookup;
+}
+
+async function readEligibility(siteId: string): Promise<Eligibility> {
+  try {
+    const { data, error } = await supabaseAdmin.from('billing')
+      .select('plan, status, direct_license_id, direct_license_period_end')
+      .eq('site_id', siteId)
+      .order('updated_at', { ascending: false, nullsFirst: false })
+      .order('id', { ascending: false }).limit(1).maybeSingle();
+    if (error) return 'unavailable';
+    if (!data || (data.direct_license_id && data.status !== 'active')) return 'free';
+    const plan = data.plan?.trim().toLowerCase();
+    if (plan === 'credits') {
+      return data.direct_license_id && Date.parse(data.direct_license_period_end) > Date.now() ? 'paid' : 'free';
+    }
+    return ['starter', 'engine', 'startup', 'foundry', 'reactor', 'enterprise'].includes(plan) ? 'paid' : 'free';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function publicResponse(data: ReturnType<typeof normalizeConfig>) {
+  const { launcher_mask, invalid_launcher, ...chat } = data.chat;
+  const mask = launcherMask(launcher_mask);
+  const custom = chat.enabled && (mask || invalid_launcher);
+  const eligibility = custom ? await canBrandLauncher(data.site_id) : 'free';
+  const branding = eligibility === 'paid' && mask ? { launcher_mask: mask }
+    : eligibility === 'free' ? {} : { launcher_fallback: 'neutral' };
+  return NextResponse.json({
+    success: true,
+    data: { ...data, chat: { ...chat, ...branding } },
+  }, { headers: { 'Cache-Control': custom ? 'private, no-store' : 'public, max-age=60, stale-while-revalidate=300' } });
+}
+
 function booleanValue(value: unknown, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
@@ -33,6 +83,7 @@ function normalizeConfig(
       : {}
   ) as TrackingRecord;
   const position = stringValue(source.chat_position);
+  const mask = launcherMask(website.chat_launcher_mask);
 
   return {
     site_id: siteId,
@@ -41,6 +92,8 @@ function normalizeConfig(
     record_screen: booleanValue(source.record_screen),
     chat: {
       enabled: booleanValue(source.enable_chat),
+      launcher_mask: mask,
+      invalid_launcher: !!website.chat_launcher_mask && !mask,
       accent_color: stringValue(source.chat_accent_color),
       position: ['bottom-right', 'bottom-left', 'top-right', 'top-left']
         .includes(position || '')
@@ -65,7 +118,7 @@ export async function GET(
 ) {
   try {
     const { siteId } = paramsSchema.parse(await context.params);
-    const cacheKey = `cache:public-tracking-config:${siteId}`;
+    const cacheKey = `cache:public-tracking-config:v3:${siteId}`;
     const cached = await getCachedJson<{
       siteUrl: string | null;
       data: ReturnType<typeof normalizeConfig>;
@@ -81,10 +134,7 @@ export async function GET(
           { status: 403 },
         );
       }
-      return NextResponse.json(
-        { success: true, data: cached.data },
-        { headers: { 'Cache-Control': 'public, max-age=60, stale-while-revalidate=300' } },
-      );
+      return publicResponse(cached.data);
     }
 
     const { data: site, error: siteError } = await supabaseAdmin
@@ -127,6 +177,11 @@ export async function GET(
         '[Public tracking config] Settings lookup failed:',
         settingsError,
       );
+      // Never cache a permissive legacy policy or a default brand during an outage.
+      return NextResponse.json(
+        { success: false, error: { code: 'settings_unavailable' } },
+        { status: 503, headers: { 'Cache-Control': 'private, no-store' } },
+      );
     }
 
     const channels = (
@@ -150,17 +205,7 @@ export async function GET(
       60,
     );
 
-    return NextResponse.json(
-      {
-        success: true,
-        data: normalized,
-      },
-      {
-        headers: {
-          'Cache-Control': 'public, max-age=60, stale-while-revalidate=300',
-        },
-      },
-    );
+    return publicResponse(normalized);
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(

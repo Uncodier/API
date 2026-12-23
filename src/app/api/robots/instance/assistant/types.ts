@@ -12,9 +12,6 @@ export interface AssistantContext {
   callerSource?: 'interactive' | 'background';
   /** From verified user-session admission, never model or request body. */
   planControlSession?: true;
-  /** Live human turn only. No token or editor data in workflow state. */
-  canvasSession?: true;
-  canvasBound?: true;
   leadBulkUserSession?: true;
   catalogUserSession?: true;
   /** Set by the workflow only before its first fresh, user-only turn. Never restored from a checkpoint. */

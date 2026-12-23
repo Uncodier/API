@@ -11,6 +11,7 @@ export function askStorage(siteId: string, instanceId: string) {
   const source = `<main class="cv-stage" data-cv-runtime="1" data-width="640" data-height="480" data-duration-ms="6000"><div class="cv-layer cv-video" data-layer-id="take"><video data-asset-id="${asset}"></video></div><!--${sourceMarker}--></main>`;
   const excerpt = {id:randomUUID(),kind:'transcript',text:speech,source_from_ms:31000,source_to_ms:32500,timeline_from_ms:800,timeline_to_ms:2300};
   const locator = `not-for-inference/${randomUUID()}`;
+  const history:string[]=[];
   const versions = [source], instance = {id:instanceId,site_id:siteId,user_id:actor,status:'running'};
   const auth = {getUser: jest.fn(async (bearer: string) => ({data:{user:bearer === token ? {id:actor,role:'authenticated',is_anonymous:false} : null},error:null}))};
   const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, blockedScreens:[] as string[]};
@@ -18,6 +19,7 @@ export function askStorage(siteId: string, instanceId: string) {
   const published = jest.fn(async (_record: unknown) => ({error:null}));
   const insertAction = jest.fn(async (row: any) => {
     if (state.actionId === row.actionId) throw Object.assign(Error('Duplicate'),{code:'23505'});
+    history.push(row.message);
     state.actionId = row.actionId;
     state.requestId = row.details.request_id;state.digest = row.details.ask_request_sha256;
     state.ownerHash = row.details.native_canvas_owner_hash;
@@ -35,17 +37,25 @@ export function askStorage(siteId: string, instanceId: string) {
   }, from:(table:string) => {
     switch (table) {
       case 'remote_instances': return query(instance);
+      case 'instance_context_state': return query(null);
+      case 'instance_plans': {const q=query([]);q.order=()=>q;q.limit=async()=>({data:[],error:null});return q;}
       case 'sites': return query({user_id:instanceId});
       case 'site_ownership': return query(null);
       case 'site_members': return query({role:'collaborator',blocked_screens:state.blockedScreens});
-      case 'instance_logs': return {...query({id:state.actionId,request_id:state.requestId,digest:state.digest,status:state.status}),insert:published};
+      case 'instance_logs': {
+        const q=query({id:state.actionId,request_id:state.requestId,digest:state.digest,status:state.status});
+        q.insert=published;q.in=q.order=()=>q;
+        q.limit=async()=>({data:history.map((message,index)=>({id:randomUUID(),created_at:new Date(1000*index).toISOString(),
+          user_id:actor,trusted_user_action:true,log_type:'user_action',message,details:{}})).reverse(),error:null});
+        return q;
+      }
       default: throw Error(`Unexpected public table: ${table}`);
     }
   }};
   const rpc = jest.fn(async (name:string, args:any) => {
     const ok = (data:unknown) => ({data,error:null});
     const denied = {data:null,error:{code:'42501'}};
-    if (args.p_site_id !== siteId) return denied;
+    if (args.p_site_id !== siteId || state.blockedScreens.includes('canvases')) return denied;
     if (['inspect_native_canvas','write_native_canvas'].includes(name) && (!state.ownerHash ||
         digest(args.p_owner) !== state.ownerHash || args.p_instance_id !== instanceId || args.p_action_id !== state.actionId)) return denied;
     switch (name) {
@@ -76,11 +86,16 @@ export function askStorage(siteId: string, instanceId: string) {
   });
   const client = jest.fn((_url:string, _publicKey:string, options:any) => {
     if (options.global.headers.Authorization !== `Bearer ${token}`) throw Error('Missing original delegation');
-    return {auth,rpc,from:(table:string) => {
+    return {auth,rpc:(name:string,args:any)=>{
+      const result=rpc(name,args);return Object.assign(result,{abortSignal:()=>result});
+    },from:(table:string) => {
       if (table==='remote_instances') return query(instance);
+      if (table==='instance_logs') {
+        const q=query({user_id:actor,canvas:state.ownerHash});q.limit=q.order=()=>q;return q;
+      }
       if (table!=='canvases') throw Error(`Unexpected delegated table: ${table}`);
       const q=query(null); q.in=async(_key:string, ids:string[])=>({data:ids.includes(canvas)?[{id:canvas}]:[],error:null});return q;
     }};
   });
-  return {actor,token,sourceMarker,source,asset,canvas,locator,excerpt,speech,title,versions,saved,state,insertAction,published,ordinary,client,rpc};
+  return {history,actor,token,sourceMarker,source,asset,canvas,locator,excerpt,speech,title,versions,saved,state,insertAction,published,ordinary,client,rpc};
 }

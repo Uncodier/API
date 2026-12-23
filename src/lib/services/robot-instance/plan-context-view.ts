@@ -20,6 +20,34 @@ export function fitPlanWindow(messages: Message[], capacity: { availableTokens: 
 }
 
 type Group = { rows: Message[]; pinned: boolean };
+// In-process metadata only. JSON from a caller, tool or model cannot mark an
+// instruction as optional. The request builder copies enumerable symbols.
+const memoryAlternatives = Symbol('requirement memory alternatives');
+type MemoryRow = Message & { [memoryAlternatives]?: string[] };
+export function markRequirementMemory(row: MemoryRow, alternatives: string[]) {
+  row[memoryAlternatives] = alternatives;
+}
+
+/** Reserve room for the latest complete batch before spending the remaining
+ * window on optional memory. Measure actual wire rows in the payer's units. */
+function fitMemory(groups: Group[], budget: number, measure: (rows: Message[]) => number) {
+  const memory = groups.find(g => (g.rows[0] as MemoryRow)[memoryAlternatives]);
+  if (!memory) return;
+  const row = memory.rows[0] as MemoryRow;
+  const choices = [row.content!, ...row[memoryAlternatives]!];
+  const essential = groups.filter(g => g.pinned && g !== memory).flatMap(g => g.rows);
+  const latest = groups.findLast(g => !g.pinned)?.rows ?? [];
+  const measured = choices.map(content => ({ content, cost: measure([...essential, { role: 'user', content }]) }));
+  const minimal = measured.reduce((a, b) => a.cost < b.cost ? a : b);
+  const fixed = minimal.cost;
+  const room = Math.max(0, budget - fixed);
+  const recentCost = measure([...essential, { role: 'user', content: minimal.content }, ...latest]) - fixed;
+  const reserve = recentCost <= room ? Math.max(recentCost, Math.floor(room / 2)) : Math.floor(room / 2);
+  const chosen = measured.find(choice => choice.cost <= budget - reserve) ?? minimal;
+  memory.rows = [{ role: 'user', content: chosen.content }];
+  return true;
+}
+
 function groupsFor(messages: Message[], keepVision: boolean): Group[] {
   const groups: Group[] = [];
   const firstUser = messages.findIndex(m => m.role === 'user');
@@ -87,6 +115,10 @@ export function fitPlanContext(messages: Message[], budget: number, measure: (ro
   const original = measure(messages);
   if (original <= budget) return messages;
   const groups = groupsFor(messages, keepVision);
+  if (fitMemory(groups, budget, measure)) {
+    const resized = groups.flatMap(group => group.rows);
+    if (measure(resized) <= budget) return resized;
+  }
   const kept = new Set(groups.filter(group => group.pinned));
   const notice: Message = { role: 'user', content: '' };
   // Insert only where an omission actually occurred, never into a tool batch.

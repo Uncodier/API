@@ -67,7 +67,7 @@ test('a completed Records task projects the inferred summary without a second Gi
   });
   const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
   expect(await runtime.run(f.run)).toMatchObject({ status: 'completed' });
-  expect(runtime.finish).toHaveBeenCalledWith(f.run, 'completed', 'unable', args.summary);
+  expect(runtime.finish).toHaveBeenCalledWith(f.run, 'completed', 'unable', args.summary, undefined);
   const answers = jest.mocked(writeRequirementInstanceLog).mock.calls.map(([, event]) => event)
     .filter(event => event.log_type === 'agent_action' && event.message.trim());
   expect(answers).toEqual([expect.objectContaining({ message: args.summary, details: expect.objectContaining({ source: 'finish_task' }) })]);
@@ -123,11 +123,9 @@ test('cloud cycle creates a repository-free session and delegates to the canonic
 });
 
 test.each(['canonical_audit_unavailable', 'session_save_failed'] as const)(
-  'diagnostic log failure cannot replace the persisted cloud outcome for %s', async code => {
+  'cycle diagnostics stay out of the user timeline for %s', async code => {
     const f = fixture();
     jest.mocked(runRequirementAssistantSlice).mockRejectedValueOnce(new AssistantExecutionBoundaryError(code));
-    jest.mocked(writeRequirementInstanceLog).mockRejectedValueOnce(
-      Object.assign(new Error('Offline diagnostic log outage'), { name: 'RecoveryError' }));
     const expected = code === 'canonical_audit_unavailable'
       ? { status: 'waiting', reason: code }
       : { status: 'paused', reason: 'assistant_execution_session_save_failed' };
@@ -135,11 +133,74 @@ test.each(['canonical_audit_unavailable', 'session_save_failed'] as const)(
     const result = await runtime.run(f.run);
     expect(result).toMatchObject({ status: expected.status });
     expect(runtime.finish).toHaveBeenCalledTimes(1);
-    expect(runtime.finish).toHaveBeenCalledWith(f.run, expected.status, expected.reason, expected.reason);
+    expect(runtime.finish).toHaveBeenCalledWith(f.run, expected.status, expected.reason, expect.stringMatching(/^Work /), undefined);
+    expect(writeRequirementInstanceLog).not.toHaveBeenCalled();
     expect(await f.store.load(f.run.sessionId, f.run.siteId)).toMatchObject(expected);
     expect(f.store.release).toHaveBeenCalledTimes(1);
     expect(runRequirementAssistantSlice).toHaveBeenCalledTimes(1);
   });
+
+test('a repeated cloud outage pauses at the same checkpoint, not on a turn or run quota', async () => {
+  const f = fixture();
+  const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if (attempt > 1) await f.store.control(f.run.sessionId, f.run.siteId, 'resume');
+    f.run.runId = randomUUID();
+    jest.mocked(runRequirementAssistantSlice).mockRejectedValueOnce(new Error('Internal diagnostic'));
+    const status = attempt < 3 ? 'waiting' : 'paused';
+    expect(await runtime.run(f.run)).toMatchObject({ status });
+    expect(await f.store.load(f.run.sessionId, f.run.siteId)).toMatchObject({ status, cloudFailure: { attempts: attempt } });
+    expect(runtime.notice).toHaveBeenCalledTimes(attempt < 3 ? 0 : 1);
+  }
+  expect(writeRequirementInstanceLog).not.toHaveBeenCalled();
+  expect(runtime.finish).toHaveBeenLastCalledWith(f.run, 'paused', 'cloud_runtime_stalled', expect.stringMatching(/^Work paused/), undefined);
+  expect(runtime.notice).toHaveBeenCalledWith(f.run, expect.objectContaining({ key: 'requirement-paused:1', log_type: 'system' }));
+  expect(JSON.stringify(runtime.notice.mock.calls)).not.toContain('Internal diagnostic');
+});
+
+test.each(['load', 'save'] as const)('a lost cloud checkpoint %s never authorizes another automatic retry', async method => {
+  const f = fixture();
+  jest.mocked(runRequirementAssistantSlice).mockImplementationOnce(async () => {
+    jest.mocked(f.store[method]).mockRejectedValueOnce(new Error('Checkpoint unavailable'));
+    throw new Error('Offline outage');
+  });
+  await expect(f.cycle()).rejects.toMatchObject({ code: 'session_save_failed' });
+  expect(f.store.release).toHaveBeenCalledTimes(1);
+  expect(writeRequirementInstanceLog).not.toHaveBeenCalled();
+});
+
+test('new durable evidence or a new generation starts a fresh retry window', async () => {
+  const f = fixture();
+  for (const attempt of [1, 2, 3, 4]) {
+    if (attempt > 1) await f.store.control(f.run.sessionId, f.run.siteId, 'resume');
+    if (attempt === 3) f.run.executionGeneration++;
+    jest.mocked(runRequirementAssistantSlice).mockImplementationOnce(async input => {
+      if (attempt === 4) await input.store.save({ ...input.session, turns: 320,
+        messages: [...input.session.messages, { role: 'assistant', content: 'Confirmed progress' }] }, f.run.siteId, input.owner);
+      throw new Error('Offline outage');
+    });
+    expect(await f.cycle()).toMatchObject({ status: 'waiting', session: { cloudFailure: { attempts: attempt === 2 ? 2 : 1 } } });
+  }
+});
+
+test('only a confirmed context pause may notify, and a notice outage cannot undo the pause', async () => {
+  for (const lostFinish of [true, false]) {
+    const f = fixture();
+    const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
+    jest.mocked(runRequirementAssistantSlice).mockRejectedValueOnce(new AssistantExecutionBoundaryError('context_overflow'));
+    runtime.notice.mockRejectedValueOnce(new Error('Notice outage'));
+    if (lostFinish) {
+      runtime.finish.mockRejectedValueOnce(new Error('Unknown acknowledgement'));
+      await expect(runtime.run(f.run)).rejects.toThrow('Unknown acknowledgement');
+      expect(runtime.notice).not.toHaveBeenCalled();
+    } else {
+      expect(await runtime.run(f.run)).toMatchObject({ status: 'paused' });
+      expect(runtime.notice).toHaveBeenCalledWith(f.run, expect.objectContaining({ message: expect.stringContaining('shorten') }));
+    }
+    expect(runtime.finish).toHaveBeenCalledTimes(1);
+    expect(await f.store.load(f.run.sessionId, f.run.siteId)).toMatchObject({ status: 'paused', reason: 'assistant_execution_context_overflow' });
+  }
+});
 
 test('continuation retains the same session, requirement binding and durable transcript', async () => {
   const f = fixture();
@@ -296,9 +357,14 @@ test('canonical execution failure preserves the session, releases ownership and 
   const f = fixture();
   const secret = randomBytes(32).toString('hex');
   jest.mocked(runRequirementAssistantSlice).mockRejectedValue(new Error(`Bearer ${secret}`));
-  expect(await f.cycle()).toMatchObject({ status: 'waiting', session: { id: f.run.sessionId, reason: 'cloud_runtime_unavailable' } });
+  const diagnostic = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await f.cycle()).toMatchObject({ status: 'waiting', session: { id: f.run.sessionId, reason: 'cloud_runtime_unavailable' } });
+    expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ runId: f.run.runId, phase: 'cloud' }));
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain(secret);
+  } finally { diagnostic.mockRestore(); }
   expect(f.store.release).toHaveBeenCalledTimes(1);
-  expect(writeRequirementInstanceLog).toHaveBeenCalledTimes(1);
+  expect(writeRequirementInstanceLog).not.toHaveBeenCalled();
   expect(JSON.stringify(jest.mocked(writeRequirementInstanceLog).mock.calls)).not.toContain(secret);
   expect(JSON.stringify(await f.store.load(f.run.sessionId, f.run.siteId))).not.toContain(secret);
 });

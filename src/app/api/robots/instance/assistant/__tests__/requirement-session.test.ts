@@ -40,6 +40,15 @@ async function fixture(cloud = false) {
 
 beforeEach(() => { jest.clearAllMocks(); });
 
+test('a mandatory request overflow stops the slice before dispatch instead of spinning', async () => {
+  const input = await fixture(true);
+  processTurn.mockResolvedValueOnce({ planContextOverflow: true });
+  await expect(runRequirementAssistantSlice(input)).rejects.toMatchObject({ code: 'context_overflow' });
+  expect(processTurn).toHaveBeenCalledTimes(1);
+  expect(writeLog).not.toHaveBeenCalled();
+  expect(await input.store.load(input.run.sessionId, input.run.siteId)).toMatchObject({ turns: 0 });
+});
+
 test('cron uses canonical context and turns, durable logs and the same session; finish is not prose', async () => {
   const input = await fixture();
   const getContext = jest.fn(async () => 'Current authorized requirement snapshot');

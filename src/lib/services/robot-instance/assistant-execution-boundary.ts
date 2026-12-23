@@ -11,7 +11,14 @@ export interface AssistantExecutionBoundaryBilling {
 
 /** Host-provided execution callbacks. Never populate this interface from request JSON. */
 export interface AssistantExecutionBoundary {
-  /** This host admits exactly one provider request, including admission errors. */
+  /** Interactive owner-only turns can continue inside one act(), without
+   * returning private tool results to a durable step between iterations. */
+  readonly requestContext?: {
+    readonly signal: AbortSignal;
+    settled(): boolean;
+    prepare(messages: any[]): Promise<any[] | undefined>;
+  };
+  /** One attempt per model iteration, including admission errors. */
   readonly singleProviderAttempt?: true;
   /** Host-owned timeline scope; a chat about a requirement is not its runner. */
   readonly requirementRun?: { session_id: string; run_id: string; requirement_id?: string; execution_generation?: number };
@@ -33,7 +40,7 @@ export interface AssistantExecutionBoundary {
 
 /** Fatal to existing recovery-aware catches; never expose hook payloads in the message. */
 export class AssistantExecutionBoundaryError extends Error {
-  constructor(public readonly code: 'boundary_failed' | 'execution_check_failed' | 'session_lease_failed' | 'session_save_failed' | 'assistant_log_failed' | 'canonical_audit_unavailable' | 'canonical_slice_interrupted' | 'model_predispatch_cancelled' = 'boundary_failed') {
+  constructor(public readonly code: 'boundary_failed' | 'execution_check_failed' | 'session_lease_failed' | 'session_save_failed' | 'assistant_log_failed' | 'canonical_audit_unavailable' | 'canonical_slice_interrupted' | 'model_predispatch_cancelled' | 'context_overflow' = 'boundary_failed') {
     super('Assistant execution boundary failed');
     this.name = 'RecoveryError';
     Object.setPrototypeOf(this, new.target.prototype);

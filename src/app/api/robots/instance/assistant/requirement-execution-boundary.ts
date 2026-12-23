@@ -7,7 +7,8 @@ import { sameJson } from '@/lib/harness/store';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import type { ArtifactStore, HarnessSession, HarnessTool, Message, SessionStore, ToolCall, ToolContext, ToolResult } from '@/lib/harness/types';
 import { isCompletedLocalCommand, isRequirementDiagnosticRead, requirementOperationFingerprint, requirementOperationResult } from './requirement-operation';
-import { HISTORY_RECEIPT_BUDGET, readRequirementHistory } from './requirement-history';
+import { HISTORY_RECEIPT_BUDGET, historySchema, artifactSchema } from './requirement-history';
+import { compactRequirement, historyLength, historyStart, providerMessages, readSessionPage, type Summarize } from './requirement-memory';
 import { withRequirementChargeContext } from '@/lib/services/billing/requirement-charge-context';
 import { requirementRecoveryPolicy } from './requirement-recovery-policy';
 
@@ -28,25 +29,12 @@ const finishSchema = z.object({
   outcome: z.enum(['implemented', 'partial', 'unable']),
   disposition: z.enum(['continue', 'final']).optional(),
 }).strict();
-const historySchema = z.object({ offset: z.number().int().min(0).safe(),
-  limit: z.number().int().min(1).max(10).optional(), contentOffset: z.number().int().min(0).safe().optional() }).strict()
-  .transform(page => ({ ...page, limit: page.limit ?? (page.contentOffset === undefined ? 5 : 1) }))
-  .refine(page => page.contentOffset === undefined || page.limit === 1, 'contentOffset requires limit 1.');
-const artifactSchema = z.object({ id: z.string().min(1).max(200), offset: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(8000).default(4000) }).strict();
-
-function canonical(message: Message): any {
-  return { role: message.role, content: message.content,
-    ...(message.toolCalls?.length ? { tool_calls: message.toolCalls.map(call => ({ id: call.id, type: 'function',
-      function: { name: call.name, arguments: call.arguments } })) } : {}),
-    ...(message.toolCallId ? { tool_call_id: message.toolCallId } : {}),
-    ...(message.reasoningDetails ? { reasoning_details: message.reasoningDetails } : {}) };
-}
 
 /** Durability adapter only. The canonical assistant owns inference, routing and execution wrappers. */
 export function createRequirementExecutionBoundary(input: Input): {
   boundary: AssistantExecutionBoundary; getSession: () => HarnessSession; getMessages: () => any[];
   initialize: () => Promise<void>; finish: () => Promise<void>; controlTools: any[];
+  compact: (objective: string, summarize: Summarize) => Promise<boolean>;
   executeHarnessTool: (name: string, args: any) => Promise<ToolResult>;
 } {
   let session: AssistantSession = structuredClone(input.session);
@@ -203,13 +191,13 @@ export function createRequirementExecutionBoundary(input: Input): {
       // Its bounded receipt is stored atomically in the already-reserved snapshot space.
       const receipt: Message = { role: 'tool', toolCallId: call.id,
         content: JSON.stringify(redactData(result, input.redact)) };
-      const index = session.messages.findIndex(message => message.toolCalls?.some(candidate => candidate.id === call.id));
+      const index = historyStart(session) + session.messages.findIndex(message => message.toolCalls?.some(candidate => candidate.id === call.id));
       await log({ key: key('tool-recovery', index, call.id), log_type: 'tool_result',
         message: 'Interrupted canonical call resolved without replay.', tool_name: call.name, tool_call_id: call.id,
         tool_result: JSON.parse(receipt.content), is_error: true, details: { recovery: true, dispatched_checkpoint: wasPending } });
       session.messages.push(receipt);
       if (wasPending) delete session.pending;
-      session.assistantAuditCursor = session.messages.length;
+      session.assistantAuditCursor = historyLength(session);
       await save();
     }
     // Defensive compatibility with an already-receipted pending call: no duplicate receipt.
@@ -229,7 +217,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       (session.assistantExecutionVersion === undefined && Number.isSafeInteger(session.assistantAuditCursor) && session.assistantAuditCursor! >= 0 &&
         session.reason !== 'migration_pending_operation_requires_reconciliation');
     const cursor = Number.isSafeInteger(session.assistantAuditCursor) && session.assistantAuditCursor! >= 0
-      ? Math.min(session.assistantAuditCursor!, session.messages.length) : 0;
+      ? Math.min(session.assistantAuditCursor!, historyLength(session)) : 0;
     const migrationPending = !canonicalCheckpoint && (!!session.pending || outstanding().length > 0);
     if (migrationPending) {
       // Unlike the old engine, NEVER replay even a read or an undispatched legacy call.
@@ -237,12 +225,12 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (session.pending?.effect === 'write' && !session.uncertainOperations.includes(session.pending.fingerprint)) {
         session.uncertainOperations.push(session.pending.fingerprint);
       }
-      await log({ key: key('migration-pending', session.messages.length, session.pending?.call.id), log_type: 'error',
+      await log({ key: key('migration-pending', historyLength(session), session.pending?.call.id), log_type: 'error',
         message: 'Imported unfinished operation requires trusted reconciliation. No operation was replayed.', is_error: true });
       session.status = 'paused'; session.reason = 'migration_pending_operation_requires_reconciliation';
     }
-    session.assistantAuditCursor = session.messages.length;
-    if (migrationPending || cursor < session.messages.length) await save();
+    session.assistantAuditCursor = historyLength(session);
+    if (migrationPending || cursor < historyLength(session)) await save();
     initialized = true;
     // Upgrade old transport fingerprints without removing their original fences.
     let upgradedFence = false;
@@ -270,7 +258,7 @@ export function createRequirementExecutionBoundary(input: Input): {
           // A wrapper's generic success is not an accepted finish_task result.
           if (!sameJson(receipt.output, answer)) return fatal();
           const finish = finishSchema.parse(answer);
-          const index = session.messages.findIndex(message => message.toolCalls?.some(call => call.id === finishCall.id));
+          const index = historyStart(session) + session.messages.findIndex(message => message.toolCalls?.some(call => call.id === finishCall.id));
           const origin = last!.requirementGeneration === undefined
             ? await input.readLegacyFinishGeneration?.(key('tool-result', index, finishCall.id), finishCall.id)
             : last!.requirementGeneration;
@@ -323,7 +311,8 @@ export function createRequirementExecutionBoundary(input: Input): {
     }
     if (name === 'read_session_history') {
       const page = historySchema.parse(args);
-      return readRequirementHistory({ ...page, messages: session.messages, callId: executing.call.id, redact: input.redact });
+      const id = executing.call.id;
+      return guard(() => readSessionPage(session, input, page, id));
     }
     if (name === 'read_result_artifact') {
       const page = artifactSchema.parse(args);
@@ -372,7 +361,8 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (!awaitingModel || outstanding().length || session.pending || raw?.role !== 'assistant' || serializedBytes(raw) > 200000) return fatal();
       const calls = z.array(callSchema).max(32).parse((raw.tool_calls || []).map((call: any) => ({
         id: call.id, name: call.function?.name, arguments: call.function?.arguments })));
-      const seen = new Set(session.messages.flatMap(message => message.toolCalls || []).map(call => call.id));
+      const seen = new Set(session.requirementMemory?.callIds);
+      for (const message of session.messages) for (const call of message.toolCalls ?? []) seen.add(call.id);
       for (const call of calls) {
         if (seen.has(call.id) || !sameJson(call, redactData(call, input.redact))) return fatal();
         seen.add(call.id); argsFor(call);
@@ -381,10 +371,11 @@ export function createRequirementExecutionBoundary(input: Input): {
       const message: Message = { role: 'assistant', content: input.redact(typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content ?? '')),
         ...(calls.length ? { toolCalls: calls } : {}), ...(raw.reasoning_details ? { reasoningDetails: raw.reasoning_details } : {}) };
       session.messages.push(message);
+      delete session.cloudFailure;
       await save();
-      await log({ key: key('assistant', session.messages.length - 1), log_type: 'agent_action', message: message.content.slice(0, 6000),
-        details: { message_index: session.messages.length - 1, tool_calls: calls.map(call => ({ id: call.id, name: call.name })) } });
-      session.assistantAuditCursor = session.messages.length;
+      await log({ key: key('assistant', historyLength(session) - 1), log_type: 'agent_action', message: message.content.slice(0, 6000),
+        details: { message_index: historyLength(session) - 1, tool_calls: calls.map(call => ({ id: call.id, name: call.name })) } });
+      session.assistantAuditCursor = historyLength(session);
       await save();
       awaitingModel = false;
     }),
@@ -407,7 +398,7 @@ export function createRequirementExecutionBoundary(input: Input): {
         : call.name === 'finish_task' ? 180000 : 100000;
       if (serializedBytes({ ...session, pending }) + receiptBudget + 4000 > SNAPSHOT_MAX_BYTES) return pause('transcript_storage_budget_exhausted');
       if (!inlineControl) await input.artifacts.reserve(session.id, input.run.siteId, input.owner, call.id, RESULT_MAX_BYTES);
-      const index = session.messages.findIndex(message => message.toolCalls?.some(candidate => candidate.id === call.id));
+      const index = historyStart(session) + session.messages.findIndex(message => message.toolCalls?.some(candidate => candidate.id === call.id));
       await log({ key: key('tool-start', index, call.id), log_type: 'tool_call', message: 'Tool execution checkpoint.',
         tool_name: call.name, tool_call_id: call.id, tool_args: { preview: input.redact(call.arguments).slice(0, 6000) } });
       session.pending = pending;
@@ -455,7 +446,7 @@ export function createRequirementExecutionBoundary(input: Input): {
         tool_name: call.name, tool_call_id: call.id, tool_result: JSON.parse(receipt.content), is_error: !result.ok });
       session.messages.push(receipt);
       delete session.pending;
-      session.assistantAuditCursor = session.messages.length;
+      session.assistantAuditCursor = historyLength(session);
       if (call.name === 'finish_task' && (!result.ok || acceptedFinish?.answer.disposition === 'continue')) acceptedFinish = undefined;
       await save();
       return diagnosticRead ? result : safeOutput;
@@ -479,7 +470,29 @@ export function createRequirementExecutionBoundary(input: Input): {
     }),
   };
   return { boundary, getSession: () => structuredClone(session),
-    getMessages: () => redactData(session.messages.map(canonical), input.redact), initialize,
+    getMessages: () => providerMessages(session, input.redact, generation), initialize,
+    compact: async (objective, summarize) => {
+      const data = await guard(async () => {
+        await ready();
+        if (awaitingModel || executing || session.pending || outstanding().length || acceptedFinish) return false;
+        const archive = await compactRequirement(session, input, objective, active);
+        // Commit a usable fallback BEFORE optional paid inference. A lost reply
+        // cannot cause a second summary charge for this same prefix.
+        if (archive) await save();
+        return archive;
+      });
+      if (!data) return false;
+      const brief = await summarize(data);
+      if (brief) await guard(async () => {
+        await ready();
+        if (session.requirementMemory?.through !== data.end) return fatal();
+        session.requirementMemory.brief = brief;
+        session.requirementMemory.briefGeneration = generation;
+        session.requirementMemory.briefInstructionIndex = data.latestCorrection?.index;
+        await save();
+      });
+      return true;
+    },
     finish: () => guard(async () => {
       await boundary.afterTurn([]);
       if (session.status === 'running') await checkpoint();

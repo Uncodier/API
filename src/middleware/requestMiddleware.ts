@@ -255,6 +255,7 @@ export default async function requestMiddleware(
   const contentLength = Number(request.headers.get('content-length'));
   const maxRequestBytes = pathname === '/api/visitors/upload'
     ? 30 * 1024 * 1024
+    : pathname === '/api/internal/transactional-email' ? 4_300_000
     : webhookRequest
       ? 1024 * 1024
       : positiveIntegerSetting('API_MAX_REQUEST_BYTES', 2 * 1024 * 1024);

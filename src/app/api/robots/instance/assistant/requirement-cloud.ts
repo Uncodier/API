@@ -8,10 +8,9 @@ import { createRedactor } from '@/lib/harness/security';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import type { HarnessTool } from '@/lib/harness/types';
 import { runRequirementAssistantSlice } from './requirement-session';
-import { writeRequirementInstanceLog } from './requirement-instance-log';
 import { assertToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/assistant-execution-boundary';
-import { requirementCycleFailure } from './requirement-cycle-failure';
+import { recordCycleDiagnostic, requirementCycleFailure } from './requirement-cycle-failure';
 import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 
 /** Canonical session/turn executor with no workspace, Git checkout or VM lease. */
@@ -81,21 +80,36 @@ export async function runCloudRequirementCycle(run: RequirementRun, objective: s
     // File receipts and publication retries are independent of the model's finish.
     return { status: result.status, session: result };
   } catch (error) {
-    const current = await store.load(run.sessionId, run.siteId);
-    if (current?.status === 'running') {
-      const failure = requirementCycleFailure(error);
+    recordCycleDiagnostic(run, 'cloud', error);
+    const failure = requirementCycleFailure(error);
+    try {
+      const current = await store.load(run.sessionId, run.siteId);
+      if (!current) throw new AssistantExecutionBoundaryError('session_save_failed');
+      if (current.status !== 'running') return { status: current.status, session: current };
       const uncertain = current.pending || (error instanceof Error && /Recovery|Billing/.test(error.name));
       const sliceExpired = signal.aborted && error === signal.reason && error instanceof DOMException && error.name === 'TimeoutError';
       current.status = failure?.status ?? (uncertain ? 'paused' : 'waiting');
       current.reason = failure?.reason ?? (uncertain ? 'assistant_execution_boundary_failed'
         : sliceExpired ? 'runtime_slice_expired' : 'cloud_runtime_unavailable');
-      await store.save(current, run.siteId, owner);
+      // Neither a new cron run ID nor a lease renewal is progress. Count only
+      // unclassified failures, never successful turns or typed recovery yields.
+      if (current.reason === 'cloud_runtime_unavailable') {
+        const { cloudFailure: previous } = current;
+        const generation = run.executionGeneration, messages = (current.requirementMemory?.through ?? 0) + current.messages.length;
+        const attempts = previous?.generation === generation && previous.messages === messages
+          ? previous.attempts + 1 : 1;
+        current.cloudFailure = { generation, messages, attempts };
+        if (attempts >= 3) {
+          current.status = 'paused';
+          current.reason = 'cloud_runtime_stalled';
+        }
+      } else delete current.cloudFailure;
+      const saved = await store.save(current, run.siteId, owner);
+      return { status: saved.status, session: saved };
+    } catch {
+      if (failure?.status === 'paused') throw error;
+      throw new AssistantExecutionBoundaryError('session_save_failed');
     }
-    await writeRequirementInstanceLog(run, { key: `cloud-cycle-error:${run.runId}`, log_type: 'error', is_error: true,
-      message: 'Cloud requirement cycle stopped. Saved revisions remain available; no workspace was started.',
-      // Diagnostic only: the authoritative transition above has already succeeded.
-      details: { ...(error instanceof AssistantExecutionBoundaryError ? { boundary_code: error.code } : {}) } }).catch(() => undefined);
-    return { status: current?.status ?? 'waiting', session: current };
   } finally {
     await store.release(run.sessionId, run.siteId, owner);
   }

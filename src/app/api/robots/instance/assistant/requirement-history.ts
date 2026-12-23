@@ -1,9 +1,17 @@
+import { z } from 'zod';
 import { serializedBytes } from '@/lib/harness/engine-results';
 import { redactData } from '@/lib/harness/security';
 import type { Message } from '@/lib/harness/types';
 import { requirementOperationResult } from './requirement-operation';
 
 export const HISTORY_RECEIPT_BUDGET = 350000;
+
+export const historySchema = z.object({ offset: z.number().int().min(0).safe(),
+  limit: z.number().int().min(1).max(10).optional(), contentOffset: z.number().int().min(0).safe().optional() }).strict()
+  .transform(page => ({ ...page, limit: page.limit ?? (page.contentOffset === undefined ? 5 : 1) }))
+  .refine(page => page.contentOffset === undefined || page.limit === 1, 'contentOffset requires limit 1.');
+export const artifactSchema = z.object({ id: z.string().min(1).max(200), offset: z.number().int().min(0).default(0),
+  limit: z.number().int().min(1).max(8000).default(4000) }).strict();
 
 type HistoryMessage = {
   index: number;
@@ -45,14 +53,17 @@ function legacyHistoryReceipt(message: Message): boolean {
 /** A read-only projection, not a replacement for the provider's canonical transcript. */
 export function readRequirementHistory(input: {
   messages: readonly Message[]; offset: number; limit: number; contentOffset?: number;
+  /** Absolute offsets remain stable when the requested page is in an older segment. */
+  start?: number; total?: number;
   callId: string; redact: (text: string) => string;
 }): HistoryResult {
+  const startIndex = input.start ?? 0, total = input.total ?? input.messages.length;
   const names = new Map<string, string>();
   for (const message of input.messages) for (const call of message.toolCalls || []) names.set(call.id, call.name);
   const messages: HistoryMessage[] = [];
   const result = (entries: HistoryMessage[]): HistoryResult => ({ ok: true, output: {
-    offset: input.offset, total: input.messages.length, messages: entries,
-    nextOffset: input.offset + entries.length < input.messages.length ? input.offset + entries.length : null,
+    offset: input.offset, total, messages: entries,
+    nextOffset: input.offset + entries.length < total ? input.offset + entries.length : null,
   } });
   // Measure the same redaction, normalization and nested JSON envelope that the
   // boundary will persist, not just the unescaped array or its character count.
@@ -60,8 +71,8 @@ export function readRequirementHistory(input: {
     content: JSON.stringify(requirementOperationResult(redactData(result(entries), input.redact))),
   }) <= HISTORY_RECEIPT_BUDGET;
 
-  for (let index = input.offset; index < Math.min(input.messages.length, input.offset + input.limit); index++) {
-    const message = input.messages[index];
+  for (let index = input.offset; index < Math.min(startIndex + input.messages.length, input.offset + input.limit); index++) {
+    const message = input.messages[index - startIndex];
     const reference = { source: 'messages' as const, index };
     const identity: HistoryMessage = { index, role: message.role, reference };
     // No reasoningDetails or raw arguments (which can contain thought_process).

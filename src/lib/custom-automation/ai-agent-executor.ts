@@ -24,6 +24,11 @@ export class AIAgentExecutor extends ModelTransport {
     const provider = this.provider;
     const isReasoningModel = isOpenRouterReasoningModel(modelName);
     const { finalTools, openaiTools, messages } = prepareConversation(options);
+    const live = executionBoundary?.requestContext;
+    if (live && (!options.privateToolContext || !executionBoundary?.singleProviderAttempt ||
+      live.signal !== executionBoundary.signal || schema || onStep || onContextUsage || options.stream || enforceSingleTurn)) {
+      throw Error('Request-local execution requires a private, cancellable conversation');
+    }
     const screenshots: ScreenshotState = { lastHash: null, identicalCount: 0, history: [] };
     const steps: Step[] = [];
     let totalUsage: ActResponse['usage'] = {
@@ -39,10 +44,11 @@ export class AIAgentExecutor extends ModelTransport {
     const MAX_ITERATIONS_WITHOUT_OUTPUT = 30;
     let iterationsWithoutOutput = 0;
 
-    while (iterations < maxIterations) {
+    while (live ? !live.settled() : iterations < maxIterations) {
+      live?.signal.throwIfAborted();
       iterations++;
 
-      console.log(`₍ᐢ•(ܫ)•ᐢ₎ [EXECUTOR] Iteration ${iterations}/${maxIterations}`);
+      console.log(`₍ᐢ•(ܫ)•ᐢ₎ [EXECUTOR] Iteration ${iterations}${live ? '' : `/${maxIterations}`}`);
 
       if (schema && iterationsWithoutOutput > MAX_ITERATIONS_WITHOUT_OUTPUT) {
         console.error(`⚠️ [EXECUTOR] Safety limit reached: ${iterationsWithoutOutput} iterations without structured output. Stopping.`);
@@ -53,14 +59,18 @@ export class AIAgentExecutor extends ModelTransport {
         const iterationStartTime = Date.now();
         console.log(`\n⏱️ ========== ITERATION ${iterations} TIMING BREAKDOWN ==========`);
         const capacityModel = this.contextModelId || modelName;
+        // Only the provider view gets ephemeral evidence. It is never appended
+        // to the transcript, and must be authorized again for the next call.
+        const view = await live?.prepare(messages);
         const completionOptions = await prepareIterationRequest(options, provider, modelName, isReasoningModel, capacityModel,
-          options.siteId || this.siteId, messages, openaiTools, iterations).catch(error => {
+          options.siteId || this.siteId, view ?? messages, openaiTools, iterations).catch(error => {
           // Proven ONLY at this invocation's first request build. A similar error
           // after dispatch (or from a nested tool execution) cannot clear a fence.
           if (iterations === 1 && options.planContextView && isPlanContextOverflow(error)) return null;
           throw error;
         });
         if (!completionOptions) return { planContextOverflow: true, messages, steps, text: '', usage: totalUsage };
+        if (view) completionOptions.provider = {allow_fallbacks:false,require_parameters:true};
         // Only transport and input telemetry see the fitted view. The tool host,
         // afterTurn checkpoints and returned result operate on the complete rows.
         const response = await this.requestTurn(options, completionOptions, completionOptions.messages, modelName, openaiTools.length,

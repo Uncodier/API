@@ -103,9 +103,9 @@ describe('scheduled registry and actual route authentication (offline)', () => {
   it('matches every Vercel cron except the self-monitor, with a minimal wrapper', () => {
     const config = JSON.parse(readFileSync(resolve(process.cwd(), 'vercel.json'), 'utf8'));
     const configured = config.crons.filter((job: { path: string }) => job.path !== '/api/cron/system-status');
-    expect(CRON_JOBS).toHaveLength(14);
+    expect(CRON_JOBS).toHaveLength(15);
     expect(CRON_JOBS.map(({ path, schedule }) => ({ path, schedule }))).toEqual(configured);
-    expect(new Set(CRON_JOBS.map(job => cronTelemetryKey(job.key))).size).toBe(14);
+    expect(new Set(CRON_JOBS.map(job => cronTelemetryKey(job.key))).size).toBe(15);
     for (const job of CRON_JOBS) {
       const source = readFileSync(resolve(process.cwd(), `src/app${job.path}/route.ts`), 'utf8');
       expect(source).toContain(`export const GET = withCronObservation('${job.key}', runCron)`);

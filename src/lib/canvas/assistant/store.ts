@@ -56,13 +56,17 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
       return attestScreenBindings(args,url,request.signal);
     },
     rpc:async(name,args)=>{
+      if(name==='begin_screen_canvas_speech') {
+        const {authorizeCardSpeech}=await import('./speech-permit');
+        await authorizeCardSpeech(actor,args,request.signal);
+      }
       const {data,error}=await db.rpc(name,args);
       if (error) {
         if (error.code==='42501' || error.code==='P0002') fail('forbidden');
         if (error.code==='22023') fail('invalid_input');
         // Known deployment absence or rejected permission never selects an alternative RPC.
         if(error.code==='PGRST202' || error.code==='42883') fail('unavailable');
-        if(name==='begin_native_canvas_speech')fail('transcription_unconfirmed');
+        if(name==='begin_native_canvas_speech'||name==='begin_screen_canvas_speech')fail('transcription_unconfirmed');
         if(name==='admit_screen_turn' || name==='write_screen_canvas' || name==='write_native_canvas' || name==='finish_screen_turn') fail('unknown_outcome');
         fail('unavailable');
       }

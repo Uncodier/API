@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { listInput, readInput, writeInput } from '@/lib/canvas/assistant/contract';
+import { collectionWriterSchema } from '@/lib/canvas/assistant/collection';
+import { titleInput } from '@/lib/canvas/assistant/native-sources';
+import { mediaInput } from '@/lib/canvas/assistant/media-reader';
+import { EmbeddingsService } from '@/lib/services/embeddings-service';
+import { publicInputSchema } from '@/lib/tools/public-input-schema';
+import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
+import { routeTools, withToolsRouter, TOOL_CATEGORIES } from '../assistantProtocol';
+import { guardFinalToolCatalog, loadToolScreenAccess } from '../screen-access';
+
+jest.mock('@/lib/services/embeddings-service', () => ({ EmbeddingsService: { generateEmbeddings: jest.fn() } }));
+jest.mock('../screen-access', () => ({ ...jest.requireActual('../screen-access'), loadToolScreenAccess: jest.fn() }));
+
+const scope = { siteId: randomUUID(), userId: randomUUID() };
+const canvas_id = randomUUID();
+const layer_id = 'clip';
+const version = 7;
+const patch = writeInput.options[1];
+const captions = patch.extend({ action: z.literal('apply_captions'), changes: patch.shape.changes.optional() });
+const changes = [{ old_text: 'data-enter="fade"', new_text: 'data-enter="slide-up" data-enter-ms="370"' }];
+const edit = { action: 'apply_captions', canvas_id, expected_version: version, changes };
+const schemas = {
+  list_canvases: listInput,
+  resolve_canvas_by_title: titleInput,
+  read_screen_context: z.object({}).strict(),
+  read_canvas: readInput,
+  read_canvas_media_references: mediaInput,
+  transcribe_canvas_video: z.object({ mode: z.enum(['transcript', 'classic', 'bold']), layer_id: z.string().optional() }).strict(),
+  write_on_canvas: captions,
+};
+const names = Object.keys(schemas);
+const denied = { success: false, code: 'TOOL_SCREEN_ACCESS_DENIED', executed: false };
+function definition(name: string, schema: z.ZodTypeAny = z.object({}).strict()) {
+  return { name, description: `Private ${name}`, parameters: publicInputSchema(schema),
+    execute: jest.fn(async (_input: unknown) => ({ ok: true, output: { operation: name } })) };
+}
+function setup(screen: 'canvases' | 'assets' | 'contentCreator' = 'canvases') {
+  const operations = Object.entries(schemas).map(([name, schema]) => definition(name, schema));
+  const definitions = [...operations, definition('canvas'), definition('webSearch'), definition('sales')];
+  const allowed = new Set(definitions.map(t => t.name));
+  const authorize = jest.fn(async () => allowed);
+  const host = { ...scope, screenHost: { screen, authorize } };
+  const [router] = routeTools(definitions, host);
+  return { router, host, allowed, authorize, operations, definitions };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.mocked(loadToolScreenAccess).mockResolvedValue({ isAdmin: true, isSiteOwner: true, blockedScreens: [] });
+});
+
+it('discovers and calls each concrete operation with its exact arguments and private result, never a proxy', async () => {
+  const { router, authorize, operations, definitions } = setup();
+  const inputs = [{ query: 'Launch' }, { title: 'Launch v 13' }, {}, { canvas_id, version, offset: 8000 },
+    { canvas_id, version, layer_id }, { mode: 'classic', layer_id }, edit];
+  expect(router.name).toBe('tools');
+  expect(router.parameters.properties).not.toHaveProperty('screen');
+  expect((await router.execute({ action: 'list' })).tools.map((t: any) => t.name)).toEqual(names);
+  for (const [i, tool] of operations.entries()) {
+    const { name, parameters } = tool;
+    const category = name === 'read_screen_context' ? 'ui' : 'content';
+    const found = await router.execute({ action: 'search', query: name, category });
+    expect(found.tools).toContainEqual({ name, category, description: tool.description });
+    expect(await router.execute({ action: 'describe', name })).toMatchObject({ success: true, name, category, parameters });
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(await router.execute({ action: 'call', name, args: JSON.stringify(inputs[i]) })).toEqual({
+      success: true, name, result: { ok: true, output: { operation: name } },
+    });
+    expect(tool.execute.mock.calls).toEqual([[inputs[i]]]);
+    expect(relevantScreensForTool(name)).toContain('canvases');
+  }
+  expect(authorize).toHaveBeenCalledTimes(1 + 3 * names.length);
+  expect(loadToolScreenAccess).not.toHaveBeenCalled();
+  expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+  for (const tool of definitions.slice(operations.length)) expect(tool.execute).not.toHaveBeenCalled();
+});
+
+it('requires fresh live permission even for known names and fails closed on lost delegation', async () => {
+  const { router, authorize, allowed, operations } = setup();
+  for (const { name, execute } of operations) {
+    expect(await router.execute({ action: 'describe', name })).toMatchObject({ success: true });
+    allowed.delete(name);
+    for (const action of ['describe', 'call']) {
+      const result = await router.execute({ action, name, args: '{}' });
+      expect(result).toMatchObject(denied);
+      expect(result).not.toHaveProperty('parameters');
+    }
+    expect(execute).not.toHaveBeenCalled();
+  }
+  for (const action of ['list', 'search']) expect(await router.execute({ action, query: 'canvas' })).toMatchObject({ tools: [] });
+  authorize.mockRejectedValue(new Error('private lookup details'));
+  const result = await router.execute({ action: 'list' });
+  expect(result).toMatchObject(denied);
+  expect(JSON.stringify(result)).not.toContain('private lookup details');
+  expect(loadToolScreenAccess).not.toHaveBeenCalled();
+});
+
+it('keeps reserved names and the retired gateway out of ordinary discovery and custom direct tools', async () => {
+  const { operations } = setup();
+  const injected = [...operations, definition('canvas')];
+  const [router] = routeTools(injected, scope);
+  expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [] });
+  expect(TOOL_CATEGORIES).not.toHaveProperty('canvas');
+  expect(relevantScreensForTool('canvas')).toEqual([]);
+  const custom = withToolsRouter(operations, new Set(names), scope);
+  expect(custom.map(t => t.name)).toEqual(['tools']);
+  for (const tool of injected) {
+    for (const action of ['describe', 'call']) {
+      expect(await router.execute({ action, name: tool.name, screen: 'canvases', args: '{}' })).toMatchObject(denied);
+    }
+    await expect(guardFinalToolCatalog([tool], scope)[0].execute({})).rejects.toMatchObject({ status: 403 });
+    expect(tool.execute).not.toHaveBeenCalled();
+  }
+});
+
+it('enforces host boundaries even when given extra definitions and an overinclusive name set', async () => {
+  const assets = setup('assets');
+  expect((await assets.router.execute({ action: 'list' })).tools).toEqual([expect.objectContaining({ name: 'read_screen_context' })]);
+  expect(await assets.router.execute({ action: 'call', name: 'read_screen_context', args: '{}' })).toMatchObject({ success: true });
+  const card = setup('contentCreator');
+  for (const name of ['list_canvases', 'resolve_canvas_by_title']) {
+    expect(await card.router.execute({ action: 'describe', name })).toMatchObject({ success: false });
+  }
+  const [missingActor] = routeTools(card.definitions, { ...card.host, userId: undefined });
+  expect(await missingActor.execute({ action: 'list' })).toMatchObject(denied);
+  expect(loadToolScreenAccess).not.toHaveBeenCalled();
+});
+
+it('rejects principal overrides on every operation and invalid typed inputs before dispatch', async () => {
+  const { router, operations } = setup();
+  for (const { name } of operations) {
+    for (const args of [{ site_id: randomUUID() }, { userId: randomUUID() }]) {
+      expect(await router.execute({ action: 'call', name, args })).toMatchObject(denied);
+    }
+  }
+  for (const [name, args] of [
+    ['read_screen_context', { thought_process: 'unexpected' }],
+    ['resolve_canvas_by_title', {}], ['resolve_canvas_by_title', { title: ['Launch'] }],
+    ['transcribe_canvas_video', { mode: 'invent' }], ['transcribe_canvas_video', { mode: 'bold', prompt: 'edit' }],
+    ['write_on_canvas', { ...edit, action: 'replace' }], ['write_on_canvas', { ...edit, changes: JSON.stringify(changes) }],
+    ['write_on_canvas', { ...edit, changes: [{ new_text: 'missing original' }] }],
+  ]) {
+    expect(await router.execute({ action: 'call', name, args })).toMatchObject({
+      success: false, code: 'INVALID_TOOL_ARGUMENTS', executed: false, effectStarted: false,
+    });
+  }
+  for (const tool of operations) expect(tool.execute).not.toHaveBeenCalled();
+});
+
+it('only describes and accepts the writer variant supplied at this step, including optional caption changes', async () => {
+  const { host, router } = setup();
+  const name = 'write_on_canvas';
+  const collection = definition(name, collectionWriterSchema({ insert: true, update: false }));
+  const [before] = routeTools([collection], host);
+  const schema = (await before.execute({ action: 'describe', name })).parameters;
+  expect(JSON.stringify(schema)).toContain('clone_version');
+  expect(JSON.stringify(schema)).not.toContain('apply_captions');
+  expect(await before.execute({ action: 'call', name, args: edit })).toMatchObject({ executed: false });
+  expect(collection.execute).not.toHaveBeenCalled();
+  expect(await before.execute({ action: 'call', name, args: { action: 'clone_version', canvas_id, version, title: 'Copy' } }))
+    .toMatchObject({ success: true });
+  const after = (await router.execute({ action: 'describe', name })).parameters;
+  expect(after.properties.action.const).toBe('apply_captions');
+  expect(after.required).not.toContain('changes');
+  expect(await router.execute({ action: 'call', name, args: { action: 'apply_captions', canvas_id, expected_version: version } }))
+    .toMatchObject({ success: true });
+});

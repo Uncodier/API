@@ -82,6 +82,33 @@ it('fits the real request including schema/reserve; admission retry and billing 
   expect(create.mock.calls[2][0].messages).toEqual(first.messages);
 });
 
+it('fits a long requirement transcript after a large tool turn without losing durable receipts', async () => {
+  capacity(1_050_000, 128_000);
+  const rules = 'Required instructions. '.repeat(2100);
+  const task = { role: 'user' as const, content: 'Continue the audit from confirmed results.' };
+  const prior = Array.from({ length: 310 }, (_, n) => batch(n, 1, 'x'.repeat(5100))).flat();
+  const latest = batch(311, 1, 'latest evidence');
+  latest[0].reasoning_details = [{ type: 'reasoning.encrypted', data: 'x'.repeat(48000) }];
+  const messages = [task, ...prior, ...latest];
+  const agent = executor(), create = jest.fn().mockResolvedValue(completion());
+  (agent as any).client.chat.completions.create = create;
+  const boundary = { beforeModel: jest.fn(), afterTurn: jest.fn(), executeTool: jest.fn(), onModelMessage: jest.fn(),
+    requirementRun: { session_id: randomUUID(), run_id: randomUUID(), requirement_id: randomUUID() } };
+  const options = { system: rules, messages, maxIterations: 1, executionBoundary: boundary, enforceContextBudget: true,
+    tools: [{ name: 'record', description: 'Scoped tool. '.repeat(4000), execute: jest.fn() }] };
+  expect(estimatePromptTokens([{ role: 'system', content: rules }, task, ...prior]) + estimateTokens(options.tools)).toBeLessThan(922_000);
+  await expect(agent.act(options)).rejects.toMatchObject({ code: 'INSTANCE_CONTEXT_OVERFLOW' });
+  expect(boundary.beforeModel).not.toHaveBeenCalled();
+  const turn = await agent.act({ ...options, planContextView: true });
+  expect(create).toHaveBeenCalledTimes(1);
+  const request = create.mock.calls[0][0];
+  expect(estimatePromptTokens(request.messages) + estimateTokens({ ...request, messages: undefined })).toBeLessThanOrEqual(922_000);
+  expect(request.messages.slice(0, 2)).toEqual([{ role: 'system', content: rules }, task]);
+  expect(request.messages.slice(-2)).toEqual(latest);
+  expect(turn.messages.slice(1, -1)).toEqual(messages);
+  expect(boundary.afterTurn).toHaveBeenCalledWith(turn.messages);
+});
+
 it('streaming consumes the same fitted view without altering canonical media or serializing private fields in omission notes', async () => {
   capacity(1200);
   const secret = randomBytes(16).toString('hex');

@@ -1,6 +1,5 @@
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
-import { createRedactor } from '@/lib/harness/security';
-import { requirementCycleFailure } from '../../requirement-cycle-failure';
+import { recordCycleDiagnostic, requirementCycleFailure } from '../../requirement-cycle-failure';
 import type { SessionStore } from '@/lib/harness/types';
 import { admitAssistantRouting, withAssistantRouting } from '../../execution-routing';
 import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
@@ -9,6 +8,7 @@ import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 export function cycleRuntime(input: { store: SessionStore; environment: 'cloud' | 'workspace'; execute: (...args: any[]) => Promise<any>;
   evaluateBudget?: () => Promise<boolean> }) {
   const finish = jest.fn(async () => {});
+  const notice = jest.fn(async () => {});
   const query = (table: string): any => ({
     select: () => query(table), eq: () => query(table), not: () => query(table),
     order: () => query(table), limit: () => query(table),
@@ -33,13 +33,12 @@ export function cycleRuntime(input: { store: SessionStore; environment: 'cloud' 
       }) },
       '@/lib/harness/requirement-provisioning': {},
       '@/lib/harness/requirement-checkpoint-hook': { requirementCheckpointHook: () => undefined },
-      '@/lib/harness/security': { createRedactor },
       '@/app/api/agents/tools/router/screen-access': { assertToolScreenAccess: async () => {} },
-      './requirement-instance-log': { writeRequirementInstanceLog: async () => {} },
+      './requirement-instance-log': { writeRequirementInstanceLog: notice },
       './requirement-budget': { evaluateRequirementCycleBudget: input.evaluateBudget || (async () => false) },
-      './requirement-cycle-failure': { requirementCycleFailure },
+      './requirement-cycle-failure': { recordCycleDiagnostic, requirementCycleFailure },
       './execution-routing': { admitAssistantRouting, withAssistantRouting },
       '@/lib/services/ai/customer-routing': { getExecutionRouting },
     });
-  return { run: runtime.runRequirementCycle, finish };
+  return { run: runtime.runRequirementCycle, finish, notice };
 }

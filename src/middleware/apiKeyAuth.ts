@@ -3,7 +3,7 @@ import type { NextFetchEvent } from 'next/server';
 import { ApiKeyService } from '@/lib/services/api-keys/ApiKeyService';
 import { recordTelemetry } from '@/lib/status/telemetry';
 import { enforceRequestRateLimit } from '@/lib/security/request-rate-limit';
-import { extractApiKeyCredential, isServiceApiKeyCredential } from '@/lib/security/api-key-credential';
+import { extractApiKeyCredential, isServiceApiKeyCredential, isWebMailCredential } from '@/lib/security/api-key-credential';
 
 function positiveIntegerSetting(name: string, fallback: number): number {
   const parsed = Number(process.env[name]);
@@ -83,7 +83,8 @@ export async function apiKeyAuth(req: NextRequest, event?: Pick<NextFetchEvent, 
     }
 
     // Primero verificar si es el SERVICE_API_KEY para servicios internos
-    if (await isServiceApiKeyCredential(apiKey)) {
+    const mailRoute = req.nextUrl.pathname === '/api/internal/transactional-email';
+    if (mailRoute ? await isWebMailCredential(apiKey) : await isServiceApiKeyCredential(apiKey)) {
       const limited = await enforceRequestRateLimit(req, {
         namespace: 'service-api-key',
         identity: 'service-key',
@@ -105,7 +106,7 @@ export async function apiKeyAuth(req: NextRequest, event?: Pick<NextFetchEvent, 
       };
       
       const requestHeaders = sanitizedForwardHeaders(req);
-      requestHeaders.set('x-api-key-data', JSON.stringify(serviceKeyData));
+      if (!mailRoute) requestHeaders.set('x-api-key-data', JSON.stringify(serviceKeyData));
       
       return NextResponse.next({
         request: {
@@ -114,6 +115,7 @@ export async function apiKeyAuth(req: NextRequest, event?: Pick<NextFetchEvent, 
       });
     }
 
+    if (mailRoute) return NextResponse.json({ success: false }, { status: 401 });
     // Si no es el SERVICE_API_KEY, validar contra la base de datos
     const startTime = Date.now();
     const { isValid, keyData } = await ApiKeyService.validateApiKey(apiKey);

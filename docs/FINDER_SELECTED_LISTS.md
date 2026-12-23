@@ -3,6 +3,25 @@
 Local implementation checkpoint: November 17, 2026. Not deployed or remotely
 migrated by this change.
 
+## Business search
+
+`POST /api/finder/businesses` accepts one `search`, `details` or `lead` action
+per request through the existing web Finder proxy. The API independently
+verifies the user bearer and applies Finder site, membership and location
+guards. Reads require `select`; lead creation requires `insert`. User-scoped
+RLS controls both the saved reference and any returned lead ID.
+
+Use the existing `GOOGLE_CLOUD_API_KEY` configured for `regionVenues` and
+enable Places API (New). The legacy regional workflow has a different contract
+and is not called from interactive searches. Places requests use the API's
+per-user rate limiter (30/minute, fail closed in production). Each search page
+per postal code debits `CreditService.PRICING.PLACES_SEARCH` before dispatch,
+without automatic retries. Lead creation and details do not incur a search
+debit. Details require a visible same-site lead, not a caller-supplied Place ID.
+No new web credential, database migration or worker change is needed. Deploy
+this API route before the web proxy change. Run the Finder Jest configuration
+to exercise the contract offline; verify provider enablement separately.
+
 ## Authenticated contracts
 
 - `POST /api/finder/lists`: `{site_id, name, person_ids, request_id}`.

@@ -6,6 +6,8 @@ import { validateLease } from './store';
 export const ARTIFACT_MAX_BYTES = 1024 * 1024;
 export const ARTIFACT_SESSION_MAX_BYTES = 16 * ARTIFACT_MAX_BYTES;
 export const ARTIFACT_PAGE_MAX_CHARS = 16_000;
+// Unlike result pages, these may include native reasoning and call arguments.
+export const TRANSCRIPT_PREFIX = 'harness-private-transcript:v1:';
 interface ArtifactRow extends ResultArtifact { text: string; siteId: string }
 interface MemoryArtifacts { artifacts: Map<string, ArtifactRow>; reservations: Map<string, number> }
 
@@ -70,7 +72,17 @@ export function createArtifactStore(client?: Pick<SessionStoreClient, 'rpc'>): A
       throw new ArtifactStoreError('storage');
     }
   };
+  async function load(sessionId: string, siteId: string, owner: string, id: string) {
+    validateScope(sessionId, siteId, owner); validatePage(id, 0, 1);
+    const result = await rpc('read_harness_artifact', { p_id: sessionId, p_site_id: siteId, p_owner: owner, p_artifact_id: id }) as { text: string } | null;
+    if (result === null) return null;
+    if (typeof result?.text !== 'string' || Buffer.byteLength(result.text) > ARTIFACT_MAX_BYTES) throw new ArtifactStoreError('storage');
+    return result.text;
+  }
   return {
+    async readTranscript(sessionId, siteId, owner, operationId, id) {
+      return verifyTranscript(sessionId, operationId, id, await load(sessionId, siteId, owner, id));
+    },
     async reserve(sessionId, siteId, owner, operationId, bytes) {
       validateScope(sessionId, siteId, owner); validateReservation(operationId, bytes);
       if (await rpc('reserve_harness_artifact', { p_id: sessionId, p_site_id: siteId, p_owner: owner,
@@ -90,14 +102,15 @@ export function createArtifactStore(client?: Pick<SessionStoreClient, 'rpc'>): A
       validateScope(sessionId, siteId, owner); validatePage(id, offset, limit);
       // Fetch <=1 MiB through an owner-guarded RPC, then slice UTF-16 in the host.
       // SQL substring counts Unicode code points and cannot implement JS char offsets.
-      const result = await rpc('read_harness_artifact', { p_id: sessionId, p_site_id: siteId, p_owner: owner, p_artifact_id: id }) as { text: string } | null;
-      if (result === null) return null;
-      if (!result || typeof result.text !== 'string' || Buffer.byteLength(result.text, 'utf8') > ARTIFACT_MAX_BYTES) {
-        throw new ArtifactStoreError('storage');
-      }
-      return page(result.text, offset, limit);
+      const text = await load(sessionId, siteId, owner, id);
+      return text === null || text.startsWith(TRANSCRIPT_PREFIX) ? null : page(text, offset, limit);
     },
   };
+}
+
+function verifyTranscript(sessionId: string, operationId: string, id: string, text?: string | null) {
+  if (!text?.startsWith(TRANSCRIPT_PREFIX) || artifact(sessionId, operationId, text).id !== id) throw new ArtifactStoreError('storage');
+  return text;
 }
 
 const memoryRows = new WeakMap<SessionStore, Map<string, MemoryArtifacts>>();
@@ -143,8 +156,14 @@ export function createMemoryArtifactStore(sessionStore: SessionStore): ArtifactS
       validateScope(sessionId, siteId, owner); validatePage(id, offset, limit);
       await sessionStore.assertOwner(sessionId, siteId, owner, 180);
       const row = storage.get(sessionId)?.artifacts.get(id);
-      if (!row || row.siteId !== siteId) return null;
+      if (!row || row.siteId !== siteId || row.text.startsWith(TRANSCRIPT_PREFIX)) return null;
       return page(row.text, offset, limit);
+    },
+    async readTranscript(sessionId, siteId, owner, operationId, id) {
+      validateScope(sessionId, siteId, owner); validatePage(id, 0, 1);
+      await sessionStore.assertOwner(sessionId, siteId, owner, 180);
+      const row = storage.get(sessionId)?.artifacts.get(id);
+      return verifyTranscript(sessionId, operationId, id, row?.siteId === siteId ? row.text : null);
     },
   };
 }

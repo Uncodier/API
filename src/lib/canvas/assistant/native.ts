@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { captionWrite, speechInput, speechConsent, combinedSource, toolParameters, captionWriter, type StagedCaptions } from './caption-edit';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { resolveBindingChallenge } from '../media/binding-challenge';
 import { resolveCanvasSelection } from '../resolve-selection';
@@ -12,28 +12,12 @@ import { NativeSources, titleInput } from './native-sources';
 import { delegatedStore, type ScreenStore } from './store';
 import type { AskCanvasContext } from './ask-hint';
 import type { LiveOptions } from './live-speech';
-import { captionSource, workspaceClip, workspaceVideos, type mapSpeech } from './timed-captions';
+import { workspaceClip, workspaceVideos } from './timed-captions';
 
 type Scope={siteId:string;instanceId:string;actorId:string;actionId:string;ownerProof:string;context?:AskCanvasContext;message?:string;signal?:AbortSignal;live?:LiveOptions};
-const speechInput=z.object({mode:z.enum(['transcript','classic','bold']),layer_id:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional()}).strict();
-const captionWrite=writeInput.options[1].extend({action:z.literal('apply_captions'),changes:writeInput.options[1].shape.changes.optional()});
 const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean(),media:z.boolean(),transcription:z.boolean().optional()});
 const empty=z.object({}).strict();
 const privateError=(e:unknown)=>({ok:false,success:false,error:(e instanceof ScreenError?e:new ScreenError('unavailable')).publicError()});
-
-// Function-calling providers require an object schema at the root; the existing
-// strict discriminated/collection schemas remain authoritative at execution.
-function toolParameters(schema:z.ZodTypeAny):Record<string,any> {
-  const json=zodToJsonSchema(schema,{$refStrategy:'none'}) as Record<string,any>;
-  const choices=json.anyOf??json.oneOf;
-  if(!Array.isArray(choices))return json;
-  const properties:Record<string,any>={},actions:string[]=[];
-  for(const choice of choices)for(const sub of choice.anyOf??choice.oneOf??[choice]){
-    Object.assign(properties,sub.properties);if(sub.properties?.action?.const)actions.push(sub.properties.action.const);
-  }
-  if(actions.length)properties.action={type:'string',enum:[...new Set(actions)]};
-  return {type:'object',properties,required:['action'],additionalProperties:false};
-}
 
 function singleLink(message:string) {
   // Read a literal editor path as a selector only. Never follow any URL, use an
@@ -83,7 +67,8 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   let committed:Receipt|undefined,writeTried=false,dispatching=false,speechAttempted=false;
   const live=scope.live;
   let recheckSpeech:(()=>Promise<void>)|undefined;
-  let captions:{lines:ReturnType<typeof mapSpeech>;style:'classic'|'bold';layer:string}|undefined;
+  let captions:StagedCaptions|undefined;
+  const consent=speechConsent(message);
 
   async function authorize() {
     signal.throwIfAborted();await store.verify();
@@ -144,11 +129,11 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   // A document read does not spend the turn's one speech dispatch.
   function canTranscribe(s:State) {
     return !!(bound && !scope.context?.omitSelection && live && live.routing.siteId===site && live.routing.payer==='platform' &&
-      message.trim() && !assetRefs.length && !readOnly && !writeTried && s.canProcess && s.caps.update &&
+      consent && !assetRefs.length && !readOnly && !writeTried && s.canProcess && s.caps.update &&
       s.row?.permissions.update && s.row.head_version===bound.version && s.row.html.includes('data-workspace-video'));
   }
   async function transcribe({mode,layer_id}:z.infer<typeof speechInput>,state:State) {
-    if(!bound || !live || !state.row || speechAttempted)fail('forbidden');
+    if(!bound || !live || !state.row || speechAttempted || !canTranscribe(state) || (mode==='transcript')!==(consent==='transcript'))fail('forbidden');
     const hinted=scope.context?.videoLayer;
     if(hinted && layer_id && layer_id!==hinted)fail('clip_unavailable');
     const parsed=workspaceClip(state.row.html,hinted??layer_id,layers);
@@ -171,16 +156,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     // Validate a complete read of the original revision before combining the
     // agent's additional edits and server-escaped captions in one CAS write.
     await sources.authorize({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version});
-    let source=row.html;
-    for(const {old_text,new_text} of input.changes??[]) {
-      const pos=source.indexOf(old_text);
-      if(pos<0 || source.lastIndexOf(old_text)!==pos)fail('patch_conflict');
-      source=source.slice(0,pos)+new_text+source.slice(pos+old_text.length);
-      if(Buffer.byteLength(source)>262144)fail('payload_too_large');
-    }
-    const original=workspaceClip(row.html,captions.layer,layers),edited=workspaceClip(source,captions.layer,layers);
-    if(row.html.slice(original.clip.range.start,original.clip.range.end)!==source.slice(edited.clip.range.start,edited.clip.range.end))fail('invalid_binding');
-    const html=captionSource(edited.doc,captions.lines,captions.style,operation);
+    const html=combinedSource(row,input,captions,layers,operation);
     live.step?.('captions');
     const receipt=await write({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version,html,summary:input.summary??'Add timed captions'});
     try {
@@ -208,14 +184,18 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         if(!s.row || s.row.canvas_id!==a.canvas_id || s.row.version!==a.version)fail('stale_selection');return evidence.read(a,hint?.view.playhead_ms);
       }},
       {name:'transcribe_canvas_video',description:'Paid, once per request for speech or new captions. May follow reads. Omit layer_id for a single video; otherwise use a matching layer_id from the Canvas. transcript returns text; classic or bold prepares timed captions without saving.',schema:speechInput,allowed:s=>!speechAttempted && canTranscribe(s),run:transcribe},
-      captions ? {name:'write_on_canvas',description:'Save prepared captions once with action apply_captions. Read the entire original first. Include other requested edits as optional exact changes to the original; captions are inserted automatically.',schema:captionWrite,allowed:writer,run:saveCaptions} :
-        {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version; preserve unrelated content. A title must resolve uniquely. Only explicit requests may create, clone or restore. Do not retry conflicts.',schema:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,run:a=>write(a)},
+      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version. After staging speech only apply_captions is allowed; read the complete source and include additional changes in that same save. Only explicit requests may create, clone or restore.',
+        schema:captions?captionWrite:canTranscribe(initial) && consent==='captions'?captionWriter:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,
+        run:(a,s)=>{
+          if(a.action==='apply_captions')return saveCaptions(a,s);
+          if(captions)fail('forbidden');
+          return write(a);
+        }},
     ];
     return defs.filter(d=>d.allowed(initial)).map(d=>({name:d.name,effect:d.name==='write_on_canvas'||d.name==='transcribe_canvas_video'?'write':'read',description:d.description,
       parameters:toolParameters(d.schema),execute:async(raw:unknown)=>{
         if(dispatching)return privateError(new ScreenError('quota_exceeded'));dispatching=true;
         try{
-          if(d.name==='write_on_canvas' && captions && d.schema!==captionWrite)fail('forbidden');
           const s=await authorize();if(!d.allowed(s))fail('forbidden');const input=d.schema.safeParse(raw);if(!input.success)fail('invalid_input');
           const output=await d.run(input.data,s);return {ok:true,output};
         }catch(e){return privateError(e);}finally{dispatching=false;}

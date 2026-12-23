@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { ARTIFACT_MAX_BYTES, ARTIFACT_PAGE_MAX_CHARS, createArtifactStore, createMemoryArtifactStore } from '../artifact-store';
+import { ARTIFACT_MAX_BYTES, ARTIFACT_PAGE_MAX_CHARS, createArtifactStore, createMemoryArtifactStore, TRANSCRIPT_PREFIX } from '../artifact-store';
 import { createMemorySessionStore } from '../memory-store';
 import { createSession, sessionRequestSchema } from '../session';
 import { createRedactor } from '../security';
@@ -15,6 +15,17 @@ async function fixture() {
 }
 
 describe('complete redacted result artifacts', () => {
+  it('keeps private transcript segments out of result pages and verifies the scoped readback', async () => {
+    const id = randomUUID(), site = randomUUID(), operation = randomUUID();
+    const text = TRANSCRIPT_PREFIX + 'offline segment';
+    const rpc = jest.fn(async (name: string, args: Record<string, unknown>) => ({ error: null,
+      data: name === 'put_harness_artifact' ? { id: args.p_artifact_id, chars: text.length, bytes: Buffer.byteLength(text) } : { text } }));
+    const store = createArtifactStore({ rpc });
+    const saved = await store.put(id, site, 'worker', operation, text);
+    expect(await store.read(id, site, 'worker', saved.id, TRANSCRIPT_PREFIX.length, 10)).toBeNull();
+    expect(await store.readTranscript!(id, site, 'worker', operation, saved.id)).toBe(text);
+    await expect(store.readTranscript!(id, site, 'worker', randomUUID(), saved.id)).rejects.toMatchObject({ code: 'storage' });
+  });
   it('retains complete output and late tail with JS UTF-16 offsets across memory adapter reconstruction', async () => {
     const f = await fixture();
     const username = randomBytes(16).toString('hex'), password = randomBytes(24).toString('hex'), token = randomBytes(32).toString('hex');

@@ -1,12 +1,17 @@
 import { z } from 'zod';
-import { extractApiKeyCredential, isServiceApiKeyCredential } from '@/lib/security/api-key-credential';
+import { after } from 'next/server';
+import { extractApiKeyCredential, isWebMailCredential } from '@/lib/security/api-key-credential';
 import { BodyTooLargeError, readBoundedText } from '@/lib/security/request-body';
 import { getTransactionalEmailProvider } from '@/lib/services/email/transactional-email-config';
 import { sendGridService } from '@/lib/services/sendgrid-service';
+import { admitMail, dispatchMail, mailReady } from '@/lib/services/email/web-mail-queue';
+
+export const maxDuration = 60;
 
 const mail = z.object({
   kind: z.enum(['orders', 'sales', 'bills', 'quotations', 'booking']),
   operationId: z.string().uuid(),
+  context: z.object({ siteId: z.string().uuid(), documentId: z.string().uuid(), actorId: z.string().uuid().nullable() }).strict().optional(),
   to: z.array(z.string().trim().max(254).email()).min(1).max(22),
   subject: z.string().trim().min(1).max(998).regex(/^[^\r\n]+$/),
   html: z.string().min(1).max(128_000),
@@ -17,7 +22,8 @@ const mail = z.object({
     content: z.string().min(8).max(4_000_000),
     disposition: z.literal('attachment'),
   }).strict()]),
-}).strict().refine(({ kind, to, attachments: [file] }) => {
+}).strict().refine(({ kind, to, attachments: [file], context }) => {
+  if (context && (kind === 'booking') !== (context.actorId === null)) return false;
   const bytes = Buffer.from(file.content, 'base64');
   if (bytes.toString('base64') !== file.content) return false;
   if (kind === 'booking') {
@@ -32,9 +38,17 @@ function failure(status: number) {
   return Response.json({ success: false }, { status });
 }
 
+// No email, credential details or test recipient needed to verify the deployed boundary.
+export async function GET(request: Request) {
+  if (!await isWebMailCredential(extractApiKeyCredential(request))) return failure(403);
+  if (new URL(request.url).search) return failure(400);
+  if (!await mailReady()) return failure(503);
+  return Response.json({ ready: true }, { headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 // Only the trusted web server renders templates and resolves authorized document recipients.
 export async function POST(request: Request) {
-  if (!await isServiceApiKeyCredential(extractApiKeyCredential(request))) return failure(403);
+  if (!await isWebMailCredential(extractApiKeyCredential(request))) return failure(403);
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') return failure(415);
   let raw: unknown;
   try {
@@ -44,7 +58,21 @@ export async function POST(request: Request) {
   }
   const parsed = mail.safeParse(raw);
   if (!parsed.success) return failure(400);
-  const { kind, operationId, ...message } = parsed.data;
+  const { kind, operationId, context, ...message } = parsed.data;
+  if (context) {
+    try {
+      const admission = await admitMail({ ...message, kind, operationId, context });
+      if (admission === 'invalid') return failure(400);
+      if (admission === 'conflict' || admission === 'busy') return failure(409);
+      if (admission === 'created') after(() => dispatchMail(operationId));
+      return Response.json({ success: true, queued: true, operationId }, { status: 202 });
+    } catch {
+      // The insert response could have been lost. Never dispatch a second copy.
+      console.error('Web email admission unavailable', { kind, operationId });
+      return failure(502);
+    }
+  }
+  // Compatibility for pre-outbox web releases. They expect synchronous provider acceptance.
   try {
     // Only Zavu isolates each recipient and supports per-operation idempotency.
     if (getTransactionalEmailProvider() !== 'zavu') return failure(503);

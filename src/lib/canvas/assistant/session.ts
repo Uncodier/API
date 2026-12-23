@@ -1,3 +1,7 @@
+import { captionWrite, combinedSource, speechConsent, speechInput, type StagedCaptions } from './caption-edit';
+import { workspaceClip, workspaceVideos } from './timed-captions';
+import type { LiveOptions } from './live-speech';
+import { SourceRanges } from './source-ranges';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { resolveCanvasSelection } from '../resolve-selection';
@@ -14,8 +18,22 @@ const workspace=z.object({actor_id:uuid,site_id:uuid,role:z.enum(['owner','admin
 /** Never serialize this object: the store is a request-local user delegation.
  * Only references/fingerprint and the Canvas operation link are durable. */
 export class ScreenSession {
-  private reads=new Set<number>();
+  private reads=new SourceRanges(524288);
   private step=0;
+  private speech?:{routing:LiveOptions['routing'];signal:AbortSignal};
+  private attempted=false;
+  private processing=false;
+  private staged?:StagedCaptions;
+  private recheckSpeech?:()=>Promise<void>;
+  enableInteractiveSpeech(routing:LiveOptions['routing'],signal:AbortSignal) {
+    if(!this.speech && this.host==='contentCreator' && routing.siteId===this.request.site_id && routing.payer==='platform') {
+      this.speech={routing,signal};
+    }
+  }
+  hasCaptions(){return !!this.staged;}
+  private layers() {
+    return this.request.hint!.selection.flatMap(r=>r.kind==='asset'?[]:[r.kind==='layer'?r.id:r.layer_id]);
+  }
   private listed=new Set<string>();
   private stopWrites=false;
   private evidence:MediaEvidence;
@@ -66,12 +84,52 @@ export class ScreenSession {
     if(current.archived_at!==null) fail('archived');
     const mediaEnabled=access.data.canvas_features.media && !blocked.has('assets');
     await this.evidence.recheck(mediaEnabled);
-    const selected=h.selection.flatMap(r=>r.kind==='asset'?[]:[r.kind==='layer'?r.id:r.layer_id]);
+    const selected=this.layers();
     if(mediaEnabled && await this.evidence.available(current,selected)) allowed.add('read_canvas_media_references');
     let summary;try{summary={...resolveCanvasSelection(h,original.html,original.duration_ms),...(assets.length?{assets}:{})};} catch {fail('stale_selection');}
     allowed.add('read_canvas');
     if(!s.screen_read_only && current.permissions.update && !this.stopWrites && current.version===current.head_version) allowed.add('write_on_canvas');
-    return {allowed,receipt,summary,current};
+    if(this.host==='contentCreator') {
+      const {items,doc}=workspaceVideos(original.html,selected);
+      if(doc.managed)Object.assign(summary,{stage:{width:doc.width,height:doc.height,duration_ms:doc.durationMs},
+        video_count:items.length,videos:items.slice(0,32),videos_truncated:items.length>32});
+    }
+    const eligible=this.speech && !refs.length && !blocked.has('assets') && !s.screen_read_only &&
+      current.permissions.update && speechConsent(s.message) && original.html.includes('data-workspace-video') &&
+      (await this.store.rpc('read_canvas_features',{p_site_id:s.site_id}))?.transcription===true;
+    if(this.recheckSpeech){
+      if(!eligible || (!receipt && current.head_version!==resource.version))fail('forbidden');
+      await this.recheckSpeech();
+    }
+    const speechAllowed=!!(eligible && !receipt && !this.step && allowed.has('write_on_canvas'));
+    if(speechAllowed && !this.attempted)allowed.add('transcribe_canvas_video');
+    return {allowed,receipt,summary,current,speechAllowed};
+  }
+  async transcribe(raw:unknown) {
+    const input=speechInput.safeParse(raw);
+    if(!input.success)fail('invalid_input');
+    const {mode,layer_id}=input.data;
+    const {current,allowed}=await this.inspect();
+    const live=this.speech;
+    if(!live || !current || this.attempted || !allowed.has('transcribe_canvas_video') ||
+       (mode==='transcript')!==(speechConsent(this.request.message)==='transcript'))fail('forbidden');
+    const clip=workspaceClip(current.html,layer_id,this.layers());
+    if(mode!=='transcript' && (current.bytes>96000 || clip.doc.layers.length>=512))fail('payload_too_large');
+    this.attempted=true;this.processing=true;
+    const check=async()=>{
+      live.signal.throwIfAborted();
+      if(!(await this.inspect()).speechAllowed)fail('transcription_disabled');
+    };
+    try {
+      await check();
+      const {liveSpeech}=await import('./live-speech');
+      const speech=await liveSpeech(this.store,{...this.scope(),p_owner:executionOwner(this.store,this.request),p_grant:randomUUID()},
+        {id:current.canvas_id,version:current.version},clip,{routing:live.routing,assertActive:async()=>live.signal.throwIfAborted()},check,live.signal,mode);
+      this.recheckSpeech=speech.recheckSource;
+      if(speech.mode==='transcript')return {text:speech.text,saved:false};
+      this.staged={layer:clip.clip.id,style:speech.mode,lines:speech.lines};
+      return {saved:false,layer_id:clip.clip.id,items:speech.lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
+    } finally {this.processing=false;}
   }
   hasMediaSample(){return this.evidence.hasFrame();}
   async mediaSample(){
@@ -94,7 +152,7 @@ export class ScreenSession {
     if(s?.kind!=='canvas' || input.canvas_id!==s.id || (input.offset && !input.version)) fail('invalid_input');
     const {current}=await this.inspect();
     if(!current || (input.version!==undefined && input.version!==current.version)) fail('stale_selection');
-    const result=sourcePage(current,input.offset??0,input.max_chars??8000);this.reads.add(current.version);return result;
+    const result=sourcePage(current,input.offset??0,input.max_chars??8000);this.reads.record(current,result);return result;
   }
   private async authorizeWrite(raw:unknown) {
     const s=this.request.hint?.resource;
@@ -108,13 +166,24 @@ export class ScreenSession {
       const parsed=writeInput.safeParse(raw); if(!parsed.success) fail('invalid_input');
       if(s?.kind!=='canvas' || parsed.data.canvas_id!==s.id || !current?.permissions.update) fail('forbidden');
       if(!allowed.has('write_on_canvas') || parsed.data.expected_version!==current.version) throw new ScreenError('version_conflict',current.head_version);
-      if(!this.reads.has(current.version)) fail('stale_selection');
+      this.reads.requireRead(current,parsed.data.action==='patch'?parsed.data.changes:undefined);
       command=parsed.data;
     }
     return {command,current};
   }
   async write(raw:unknown) {
     const s=this.request.hint?.resource;
+    if(this.processing)fail('forbidden');
+    const staged=this.staged;
+    if(staged){
+      const {current,allowed}=await this.inspect();
+      const parsed=captionWrite.safeParse(raw);
+      if(!current || !allowed.has('write_on_canvas') || !parsed.success || parsed.data.canvas_id!==current.canvas_id ||
+        parsed.data.expected_version!==current.version)fail('stale_selection');
+      this.reads.requireRead(current);
+      const html=combinedSource(current,parsed.data,staged,this.layers(),this.request.request_id);
+      raw={action:'replace',canvas_id:current.canvas_id,expected_version:current.version,html,summary:parsed.data.summary??'Add timed captions'};
+    }
     const {command,current}=await this.authorizeWrite(raw);
     if(Buffer.byteLength(JSON.stringify(command))>524288) fail('payload_too_large');
     if(++this.step>10) fail('quota_exceeded');
@@ -137,7 +206,15 @@ export class ScreenSession {
         result=await dispatch();
         if(result && typeof result==='object' && Object.hasOwn(result,'binding_required')) fail('unavailable');
       }
-      return !s?collectionReceipt(result,command):savedReceipt(result,s.id,current!.version);
+      const receipt=!s?collectionReceipt(result,command):savedReceipt(result,s.id,current!.version);
+      if(staged){
+        this.stopWrites=true;
+        try {
+          const saved=await this.inspect();
+          if(!receipt.changed || JSON.stringify(saved.receipt)!==JSON.stringify(receipt) || saved.current?.html!==command.html)fail('unknown_outcome');
+        } catch {fail('unknown_outcome');}
+      }
+      return receipt;
     } catch(e) {
       this.stopWrites=true;
       if(e instanceof ScreenError) throw e;

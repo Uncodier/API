@@ -1,4 +1,5 @@
 import toolScreenMap from './tool-screen-map.json';
+import { screenToolNames } from './tool-routing-policy';
 import { readScreenAccess, ScreenAccessReadError } from './screen-access-read';
 
 /** Host-owned scope captured in a closure; never read from model/tool arguments. */
@@ -48,6 +49,10 @@ export function assertToolScopeArgs(name: string, args: unknown, scope?: ToolScr
   const rule = Object.hasOwn(rules, name) ? rules[name] : undefined;
   if (!rule || !args || typeof args !== 'object' || Array.isArray(args)) return;
   const values = args as Record<string, unknown>;
+  // Screen definitions bind the principal privately, including the shared context reader.
+  if (screenToolNames.has(name) && ['site_id', 'siteId', 'user_id', 'userId'].some(key => Object.hasOwn(values, key))) {
+    throw new ToolScreenAccessDenied();
+  }
   if (!rule.allowTenantSwitch) {
     for (const field of ['site_id', 'siteId']) {
       if (values[field] != null && values[field] !== scope?.siteId) throw new ToolScreenAccessDenied();
@@ -136,7 +141,8 @@ export async function loadToolScreenAccess(scope?: ToolScreenScope): Promise<Too
 }
 
 export async function assertToolScreenAccess(name: string, scope?: ToolScreenScope): Promise<void> {
-  if (!Object.hasOwn(rules, name)) throw new ToolScreenAccessDenied();
+  // Direct/final catalog guards cannot replace the live screen router, even for owners.
+  if (screenToolNames.has(name) || !Object.hasOwn(rules, name)) throw new ToolScreenAccessDenied();
   if (canUseToolScreen(name, null)) return;
   if (!canUseToolScreen(name, await loadToolScreenAccess(scope))) throw new ToolScreenAccessDenied();
 }

@@ -1,0 +1,66 @@
+import { PGlite } from '@electric-sql/pglite';
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('web mail: admission, isolated status reads, one claim, evidence ordering and partial delivery', async () => {
+  const db = new PGlite();
+  const site = randomUUID(), actor = randomUUID(), doc = randomUUID(), id = randomUUID();
+  const one = async (sql, args = []) => (await db.query(sql, args)).rows[0];
+  const rpc = async (name, ...args) => (await one(`select ${name}(${args.map((_, i) => `$${i+1}`)}) result`, args)).result;
+  const enqueue = (op, fingerprint='sum', tenant=site, kind='orders', recipients=['hash']) =>
+    rpc('enqueue_web_email',op,tenant,kind,doc,kind==='booking'?null:actor,fingerprint,'sender','sealed',recipients);
+  const receipt = (state, msg='m1', hash='hash', op=id, reason=null) => rpc('record_web_email',op,hash,'sender',msg,state,reason);
+  const state = async op => (await one('select state from web_email_jobs where operation_id=$1',[op])).state;
+  try {
+    await db.exec(`create role anon;create role authenticated;create role service_role;
+      create table sites(id uuid primary key,archived_at timestamptz); insert into sites(id) values('${site}');
+      create function user_can(uuid,text) returns boolean language sql as $$select $1::text=current_setting('test.site')$$;
+      create table notifications(user_id uuid,site_id uuid,title text,message text,type text,is_read boolean,action_url text);
+      create table tasks(id uuid,site_id uuid,type text);insert into tasks values('${doc}','${site}','meeting');
+      ${['sales','sale_orders','quotations','purchases'].map(t=>`create table ${t}(id uuid, site_id uuid, owner_site_id uuid,status text,last_emailed_at timestamptz);
+        insert into ${t} values('${doc}','${site}',null,'draft',null);grant select on ${t} to authenticated;`).join('')}`);
+    await db.exec(readFileSync(new URL('../migrations/20261222210000_web_email_delivery.sql',import.meta.url),'utf8'));
+    assert.equal(await enqueue(id,'sum',randomUUID()),'invalid');
+    assert.equal(await enqueue(id),'created');
+    assert.equal(await enqueue(id),'duplicate');
+    assert.equal(await enqueue(id,'changed'),'conflict');
+    assert.equal(await enqueue(randomUUID()),'busy');
+    await db.exec(`set role authenticated;set test.site='${site}'`);
+    assert.equal((await one('select state from web_email_jobs')).state,'pending');
+    await assert.rejects(db.query('select envelope from web_email_jobs'));
+    await assert.rejects(rpc('take_web_email',id));
+    await db.exec(`set test.site='${randomUUID()}'`);
+    assert.equal(await one('select state from web_email_jobs'),undefined);
+    await db.exec('reset role;set role anon');
+    await assert.rejects(db.query('select state from web_email_jobs'));
+    await db.exec('reset role');
+    assert.equal(await receipt('sent'),false);
+    assert.equal((await rpc('take_web_email',id)).envelope,'sealed');
+    assert.equal(await rpc('take_web_email',id),null);
+    assert.equal((await one('select envelope from web_email_jobs')).envelope,null);
+    assert.equal(await receipt('delivered','m1','other'),false);
+    await db.exec("update web_email_receipts set next_check=now();update web_email_jobs set created_at=now()-interval '16 minutes'");
+    assert.equal((await one('select * from due_web_email()')).check_number,1);
+    assert.equal(await state(id),'review');
+    assert.equal((await one('select last_emailed_at from sale_orders')).last_emailed_at,null);
+    assert.equal(await receipt('sent'),true);
+    assert.ok((await one('select last_emailed_at from sale_orders')).last_emailed_at);
+    assert.equal(await receipt('delivered','m2'),false);
+    await receipt('failed','m1','hash',id,'invalid_address'); await receipt('failed'); await receipt('queued');
+    assert.equal(await state(id),'failed');
+    assert.equal((await one('select invalid_address from web_email_jobs')).invalid_address,true);
+    assert.equal((await one('select count(*)::int n from notifications')).n,1);
+    await receipt('delivered'); await receipt('failed');
+    assert.equal(await state(id),'delivered');
+    const booking=randomUUID();
+    assert.equal(await enqueue(booking,'sum',site,'booking',['a','b']),'created');
+    await rpc('take_web_email',booking);
+    await receipt('delivered','a1','a',booking);
+    assert.equal(await state(booking),'pending');
+    await receipt('failed','b1','b',booking);
+    assert.equal(await state(booking),'failed');
+    assert.equal((await one('select count(*)::int n from notifications')).n,1);
+  } finally { await db.close(); }
+});

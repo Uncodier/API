@@ -5,6 +5,9 @@ import { getExecutionRouting, resolveExecutionRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, assertPlatformInference, type ExecutionRoutingReference } from '../customer-routing';
 import { chargeOpenRouterUsage } from '../../billing/openrouter-usage-billing';
 import { createRequirementAssistantBilling } from '@/app/api/robots/instance/assistant/requirement-billing';
+import { memorySummarizer } from '@/app/api/robots/instance/assistant/requirement-memory-inference';
+import { memoryBudget } from '@/app/api/robots/instance/assistant/requirement-memory';
+import { createRedactor } from '@/lib/harness/security';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { getCustomerSelection, resolveCustomerCredential } from '@/lib/integrations/openrouter/store';
 import { AIAgentExecutor } from '@/lib/custom-automation/ai-agent-executor';
@@ -62,6 +65,33 @@ it('routes customer with no platform key, records external receipt, never charge
     expect(JSON.stringify(rpc.mock.calls)).not.toContain(key);
   });
   expect(requiresPlatformInferenceCredits(siteId)).toBe(true);
+});
+
+it('summarizes under the pinned customer capability and requirement ledger, never as a work turn', async () => {
+  const run = { siteId, sessionId: randomUUID(), runId: randomUUID(), requirementId: randomUUID(),
+    userId: randomUUID(), instanceId: randomUUID(), executionGeneration: 3 };
+  const active = jest.fn(async () => {});
+  const boundary = { billing: createRequirementAssistantBilling(run, active), beforeModel: jest.fn(),
+    onModelMessage: jest.fn(), executeTool: jest.fn(), afterTurn: jest.fn() };
+  const memory = { goal: 'Audit', constraints: 'No writes', decisions: 'Compare annual prices', progress: '17 entries',
+    evidence: '[12]', unresolved: 'Unverified tax', next: 'Read tax rates' };
+  create.mockResolvedValueOnce({ id: randomUUID(), model: capability.modelId, usage: { cost: 0, is_byok: true,
+    cost_details: { upstream_inference_cost: 0.015 } }, choices: [{ finish_reason: 'stop',
+      message: { role: 'assistant', content: JSON.stringify(memory) } }] });
+  await restore(async () => {
+    expect(await memoryBudget(siteId)).toBeLessThan(128000);
+    const summarize = memorySummarizer(run, undefined, boundary, active, createRedactor());
+    const result = await summarize({ objective: 'Audit', observations: ['[12] 17 entries'], start: 0, end: 13, uncertain: 0 });
+    expect(result).toEqual(memory);
+  });
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(create.mock.calls[0][0].tools).toBeUndefined();
+  expect(rpc.mock.calls.map(([name]) => name)).toEqual(['openrouter_customer_dispatch', 'openrouter_customer_receipt']);
+  expect(rpc.mock.calls[0][1]?.p_intent).toMatchObject({ capability: 'summary',
+    operation_key: `requirement-summary:${run.sessionId}:3:0:13:0` });
+  expect(boundary.onModelMessage).not.toHaveBeenCalled();
+  expect(boundary.executeTool).not.toHaveBeenCalled();
+  expect(JSON.stringify(rpc.mock.calls)).not.toContain(key);
 });
 
 it('fits a scoped plan to the pinned customer model and final byte fence without consuming an extra dispatch ordinal', async () => {

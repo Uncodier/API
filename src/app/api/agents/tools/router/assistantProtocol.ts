@@ -17,7 +17,7 @@ import {
   acceptedArgumentConstraints, argumentCorrectionOutcome, argumentFailure, confirmsArgumentCorrection, findToolArgumentIssue, prepareToolArguments,
   withActionRequirements, type ActionRequirements, type NativeArgumentPolicy, type ToolArgumentIssue,
 } from '@/lib/tools/argument-contract';
-import { screenToolNames, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
+import { screenToolNames, matchesScreenHost, routerContract, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
 export { screenToolNames, DEFAULT_ALWAYS_ON_TOOL_NAMES, isAlwaysOnToolName } from './tool-routing-policy';
 
 import { shareQueryVector, withSearchContext } from './search-context';
@@ -89,12 +89,14 @@ function misplacedRecordFilterFailure() {
  */
 function nativeArgumentIssue(tool: RoutedTool, args: unknown, strictPaths?: readonly string[]): ToolArgumentIssue | null {
   const schema = tool[NATIVE_ARGUMENT_SCHEMA] ?? tool.parameters;
-  if (isObject(args) && Object.hasOwn(args, 'thought_process') && !tool.parameters?.properties?.thought_process) {
+  const screen = screenToolNames.has(tool.name);
+  if (!screen && isObject(args) && Object.hasOwn(args, 'thought_process') && !tool.parameters?.properties?.thought_process) {
     const { thought_process: _metadata, ...input } = args;
     args = input;
   }
-  const options = { allowNativeWireCompatibility: true, strictPaths };
-  const issue = findToolArgumentIssue(schema, args, options);
+  // Screen arguments are already decoded. Never relax their types for legacy string wire forms.
+  const options = { allowNativeWireCompatibility: !screen, strictPaths };
+  const issue = findToolArgumentIssue(screen && isObject(schema) ? publicInputSchema(schema) : schema, args, options);
   if (issue || !tool.requiredByAction || schema !== tool.parameters) return issue;
   if (!isObject(args)) return null;
   const action = args.action ?? tool.parameters.properties?.action?.default;
@@ -144,15 +146,14 @@ function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAccessUna
 export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenScope) {
   scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
   const host = scope?.screenHost;
-  routedTools = routedTools.filter(t => host ? screenToolNames.has(t.name) : !screenToolNames.has(t.name));
+  routedTools = routedTools.filter(t => host ? matchesScreenHost(t.name, host.screen) : !screenToolNames.has(t.name));
   routedTools = routedTools.filter(tool => tool.name !== 'use_composio_tools' ||
     (tool as any)[Symbol.for('makinari.connector-gateway')] === true).map(tool => bindCatalogBatchActor(tool, scope));
   // Catalog-local cache: one user's filtered catalog must not poison another's
   // semantic search. Only permitted toolIndex entries are returned below.
   const nativeEmbeddings = new Map<string, Promise<{ model: string; vector: number[] }>>();
   const byName = new Map<string, RoutedTool>(routedTools.map((t) => [t.name, t]));
-  const screenName = (name: string) => host && name === 'read_screen_context'
-    ? (host.screen === 'assets' ? 'assets' : 'read_canvas') : name === 'use_composio_tools' &&
+  const screenName = (name: string) => name === 'use_composio_tools' &&
     (byName.get(name) as any)?.[Symbol.for('makinari.connector-gateway')] === true ? 'connector_gateway' : name;
 
   const unfilteredToolIndex = routedTools.map((t) => ({
@@ -161,60 +162,8 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
     category: categoryOf(t.name),
   }));
 
-  const description = [
-    'Discover and invoke specialized tools (media, messaging, CRM, commerce, social, content, infra, research, ui) without every schema being loaded upfront.',
-    '',
-    TOOL_SCHEMA_GUIDANCE,
-    'Unknown tool: use action="search" with an intent query or action="list" to browse permitted names by category. Discovery does not execute a tool.',
-    'On fix_arguments with executed=false and effectStarted=false, correct the call in the same scope and continue. automatic_retry=false means do not replay unchanged, not that access was denied. If the outcome is uncertain, verify it before any new call.',
-    '',
-    'Core planning/sandbox/requirement tools (instance_plan, requirement_status, requirements, sandbox_*, skill_lookup) are NOT routed here — they are always directly available.',
-  ].join('\n');
-
-  const actions = ['list', 'search', 'describe', 'call'];
   const nativeRouter = {
-    name: 'tools',
-    description,
-    argumentPolicy: { publicEnums: { 'arguments.action': actions } },
-    parameters: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: [...actions],
-          description: 'Native tools: search/list for an unknown name; describe a known name with a missing or partial schema; call with a complete schema.',
-        },
-        name: {
-          type: 'string',
-          description: 'Tool name (required for "describe" and "call").',
-        },
-        query: {
-          type: 'string',
-          description: 'Natural language query (required for "search"). Describe what you want to achieve.',
-        },
-        // NOTE: Typed as a JSON-encoded string instead of `type: "object"`.
-        // Reason: Gemini's OpenAI-compat function declarations reject objects
-        // without explicit `properties` and reject `additionalProperties: true`,
-        // which is incompatible with a generic "pass anything" router argument.
-        // Other MCP-style routers solve this the same way. We JSON.parse it in
-        // `execute()` (with a fallback to a raw object for OpenAI/Azure callers
-        // that may still pass an inline object).
-        args: {
-          type: 'string',
-          description:
-            'JSON-encoded object with the arguments to pass to the underlying tool (required for "call"). Example: "{\\"prompt\\":\\"hello\\"}". Use "describe" first if unsure of the schema.',
-        },
-        ...(!host && { screen: {
-          type: 'string',
-          description: 'Optional exact workspace screen key for native list/search results. A relevance filter only; it does not select a host, filter connector results, or authorize a call.',
-        } }),
-        category: {
-          type: 'string',
-          description: 'Optional. Filter the "list" action by category (e.g. "media", "messaging", "crm", "commerce", "social", "content", "infra", "research", "ui").',
-        },
-      },
-      required: ['action'],
-    },
+    ...routerContract(TOOL_SCHEMA_GUIDANCE, host?.screen),
     execute: async (args: { action: 'list' | 'search' | 'describe' | 'call'; name?: string; args?: any; category?: string; query?: string; screen?: string;
       domain?: string; connector_id?: string; connector_cursor?: string; catalog_query?: string; tool_origin?: unknown }) => {
       const { action } = args;
@@ -230,8 +179,9 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           // Admission intersects the actual host screen(s), actor, live instance,
           // rollout, resource/version and operation under the delegated user's RLS.
           // No service-client permission approximation or unscoped reader.
+          if (!scope?.siteId || !scope.userId) return denied();
           hosted = await host.authorize();
-          if (target && !hosted.has(target.name)) return denied();
+          if (!hosted || typeof hosted.has !== 'function' || (target && !hosted.has(target.name))) return denied();
           access = null;
         } else access = target && canUseToolScreen(screenName(target.name), null) ? null : await loadToolScreenAccess(scope);
       } catch (error) {
@@ -456,7 +406,7 @@ function partitionTools(allTools: RoutedTool[], alwaysOn: (name: string) => bool
   const routed: RoutedTool[] = [];
   for (const tool of allTools) {
     if (!tool || typeof tool.name !== 'string') continue;
-    if (alwaysOn(tool.name)) {
+    if (!screenToolNames.has(tool.name) && alwaysOn(tool.name)) {
       // The screen/scope guard is outermost. Do not catch dispatch here: host-owned
       // results, context arguments, and control-flow exceptions keep their direct contract.
       const guarded = guardToolScreen({ ...tool, execute: (args: unknown, ...context: unknown[]) => {

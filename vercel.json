@@ -24,6 +24,10 @@
   "regions": ["iad1"],
   "crons": [
     {
+      "path": "/api/cron/web-mail",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/lead-bulk",
       "schedule": "* * * * *"
     },

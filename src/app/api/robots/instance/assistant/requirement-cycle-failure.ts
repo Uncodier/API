@@ -1,4 +1,14 @@
 import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/assistant-execution-boundary';
+import type { RequirementRun } from '@/lib/harness/requirement-types';
+
+/** Server telemetry only. Exceptions may contain tenant data or provider credentials. */
+export function recordCycleDiagnostic(run: RequirementRun, phase: 'admission' | 'cloud' | 'workspace', error: unknown) {
+  console.warn('[Requirement assistant] Cycle interrupted', {
+    phase, sessionId: run.sessionId, runId: run.runId, generation: run.executionGeneration,
+    reason: requirementCycleFailure(error)?.reason ?? 'runtime_unavailable',
+    ...(error instanceof AssistantExecutionBoundaryError && { boundary_code: error.code }),
+  });
+}
 
 /** Pure host boundary: importing the classifier must not load database I/O. */
 export class RequirementBudgetError extends Error {

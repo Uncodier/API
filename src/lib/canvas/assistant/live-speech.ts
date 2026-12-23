@@ -13,7 +13,8 @@ import type { ScreenStore } from './store';
 const video=z.object({id:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),mime:z.enum(['video/mp4','video/webm']),
   bytes:z.number().int().positive().max(16777216),object_id:uuid,object_version:z.string().max(200).regex(/\S/)}).strict();
 const grant=z.object({dispatch:z.literal(true),operation_id:uuid}).strict();
-type Owner={p_site_id:string;p_instance_id:string;p_action_id:string;p_owner:string};
+type Owner={p_site_id:string;p_instance_id:string;p_action_id:string;p_owner:string}
+  | {p_site_id:string;p_request_id:string;p_owner:string;p_grant:string};
 export type SpeechStep='clip'|'speech'|'captions'|'verified';
 export type LiveOptions={routing:ExecutionRoutingReference;assertActive:()=>Promise<unknown>;step?:(step:SpeechStep)=>void};
 
@@ -70,7 +71,7 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
   await check();
   let dispatch;
   try {
-    dispatch=grant.safeParse(await store.rpc('begin_native_canvas_speech',{...owner,p_canvas_id:target.id,p_version:target.version,
+    dispatch=grant.safeParse(await store.rpc('p_request_id' in owner?'begin_screen_canvas_speech':'begin_native_canvas_speech',{...owner,p_canvas_id:target.id,p_version:target.version,
       p_source:info,p_duration_ms:audio.duration,p_model:model}));
   } catch(e) {if(e instanceof ScreenError)throw e;fail('transcription_unconfirmed');}
   if(!dispatch.success)fail('transcription_unconfirmed');

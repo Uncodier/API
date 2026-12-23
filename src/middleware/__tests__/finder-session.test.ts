@@ -26,6 +26,7 @@ const paths = [
   '/api/finder/person_role_search',
   '/api/finder/person_role_search/totals',
   '/api/finder/person_role_search/createQuery',
+  '/api/finder/businesses',
 ];
 const origin = 'https://app.makinari.com';
 const previousNodeEnv = process.env.NODE_ENV;

@@ -273,7 +273,10 @@ export async function POST(request: NextRequest) {
     }
     if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
     if (canvasContext && (recordIds.length || approvedImport)) return NextResponse.json({execution_started:false,error:'Conflicting private targets.'},{status:400});
-    const ownerProof = canvasEligible && !trashCommand && !recordIds.length && !approvedImport && executionRouting ? randomBytes(32).toString('hex') : undefined;
+    // The verified live bearer, not the wording of the message, admits discovery.
+    // A pinned editor cannot fall back to an unbound conversation.
+    const eligible = canvasEligible && verifiedUserId && !trashCommand && !recordIds.length && !approvedImport && executionRouting;
+    const ownerProof = eligible && (canvasContext || request.headers.has('authorization')) ? randomBytes(32).toString('hex') : undefined;
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
       details: { ...(ownerProof && {native_canvas_owner_hash:createHash('sha256').update(ownerProof).digest('hex')}), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
         status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
@@ -288,6 +291,14 @@ export async function POST(request: NextRequest) {
     if (trashCommand && verifiedUserId) return await confirmRecordTrash(request, {
       actor: verifiedUserId, siteId, instanceId, actionId:userAction.id, recordId:trashCommand.recordId,
     });
+    if (ownerProof && executionRouting && verifiedUserId) {
+      const { requestBoundAsk } = await import('./request-bound-ask');
+      if (createdRevision) scheduleNewAskTitle(request,{instanceId,siteId,userId:verifiedUserId,createdRevision},message);
+      return requestBoundAsk(request, {siteId, instanceId, actorId:verifiedUserId, actionId:userAction.id,
+        ownerProof, message, context:canvasContext, routing:executionRouting, selectedSkills,
+        ordinary:!canvasContext, planControlSession,
+        contextString:parsedBody.context, systemPrompt:system_prompt});
+    }
     // Persisting a conversational turn must not implicitly resume plans or advance
     // requirement execution, even for its owner. Changes and explicit retries go
     // through the requirements command queue, which arbitrates execution claims.
@@ -306,7 +317,7 @@ export async function POST(request: NextRequest) {
       expectedResults,
       parsedBody.context,
       normalizedToolOverrides,
-      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(ownerProof && {canvasSession:true, ...(canvasContext && {canvasBound:true})}), ...(planControlSession && { planControlSession: true }),
+      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
         modelProfile: 'instance-assistant',
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
@@ -315,12 +326,7 @@ export async function POST(request: NextRequest) {
     if (createdRevision && catalogUserSession && verifiedUserId && !recordIds.length && !approvedImport) {
       scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
     }
-    const fulfillCanvas = ownerProof && executionRouting && verifiedUserId ? async (signal: AbortSignal) => {
-      const { finishCanvasAsk } = await import('./finish-canvas-ask');
-      return finishCanvasAsk(request,{siteId,actorId:verifiedUserId,instanceId:turn.instance_id,actionId:turn.user_log_id,
-        ownerProof,message,context:canvasContext,routing:executionRouting,signal});
-    } : undefined;
-    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal, fulfillCanvas,
+    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
       actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } });
 
   } catch (err: any) {

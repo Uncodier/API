@@ -225,6 +225,12 @@ export async function executeAssistantStep(
         const hydratedMessages = options.checkpointMediaOnly ? checkpointTextEvidence(messages)
           : options.privateAssetsHydrated ? messages : await hydrateMessageImages(messages);
 
+        // Only the owning requirement runner has a durable session transcript.
+        // An Ask about a requirement must not opt into history projection.
+        const run = options.executionBoundary?.requirementRun;
+        const scopedHistory = run
+          ? options.requirement_id && run.requirement_id === options.requirement_id && !options.plan_id && !options.step_id
+          : options.plan_id && options.step_id;
         executionResult = await executor.act({
                 tools: prepared.tools,
                 system: activeSystemPrompt,
@@ -238,8 +244,8 @@ export async function executeAssistantStep(
                 onReasoningTokensUsed: thinkingStreamCallbacks?.onReasoningTokensUsed,
                 preserveToolExecution: options.ownerConnectorContext || options.standalonePlanStep,
                 privateToolContext: options.ownerConnectorContext,
-                ...(instance_id && site_id && options.plan_id && options.step_id && !instance_node_id && expectedResults === 1 &&
-                  !options.ownerConnectorContext && !options.checkpointMediaOnly && !options.executionBoundary?.requirementRun &&
+                ...(instance_id && site_id && scopedHistory && !instance_node_id && expectedResults === 1 &&
+                  !options.ownerConnectorContext && !options.checkpointMediaOnly &&
                   { planContextView: true as const }),
                 maxIterations: nodeMaxIterations,
                 executionBoundary: options.executionBoundary,

@@ -355,7 +355,7 @@ export async function getInstanceAssistantTools(
   catalogUserSession?: true,
   beforePrivateRead?: () => Promise<void>,
   freshHrUserSession?: true,
-  directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void }; requestCanvas?: () => void },
+  directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void } },
   technicalSupport?: TechnicalSupportAdmission,
   planRecordWrite?: PlanRecordWriter,
 ) {
@@ -402,11 +402,8 @@ export async function getInstanceAssistantTools(
     supportScope.userMessageLogId === commandSource.actionId && (technicalSupport.host === 'gear'
       ? agentType === 'gear' && connectorHost === 'workflow' : agentType === undefined && connectorHost === 'assistant')
     ? [createTechnicalSupportTool(technicalSupport)] : [];
-  const canvas = directAsk?.requestCanvas && connectorHost === 'assistant' && connectorIdHint === undefined &&
-    !agentType && !uiMediaOutputType && commandSource && commandSource.siteId === siteId && commandSource.userId === userId && commandSource.instanceId === instanceId
-    ? [(await import('./canvas-tool')).canvasTool(directAsk.requestCanvas)] : [];
   // Never grant project provisioning from a background actor, Gear, or tool-supplied IDs.
   const channelSetup = interactiveAction && !connectorIdHint && !agentType && !uiMediaOutputType && !requirementId && !decorateHostTools
     ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support, ...canvas, ...channelSetup]);
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support, ...channelSetup]);
 }

@@ -140,6 +140,58 @@ export async function firstProductProjection(env: NodeJS.ProcessEnv = process.en
   }
 }
 
+const productFields = 'id,name,description,price::text,created_at,image_url';
+
+/** One exact-count response, not the v1 first-page projection. Preserve numeric precision. */
+async function completeProducts(env: NodeJS.ProcessEnv): Promise<Buffer> {
+  const headers = registryHeaders(env, 'service');
+  headers.Prefer = 'count=exact';
+  const response = await fetch(`${origin}/rest/v1/products?select=${productFields}&order=id.asc&limit=20`, {
+    method: 'GET', headers, redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(5000),
+  });
+  try {
+    if (response.status !== 200 || response.redirected || response.headers.get('sb-project-ref') !== project ||
+        response.headers.get('content-profile') !== 'public') throw new Error();
+    const rows = await boundedPage(response);
+    if (!Array.isArray(rows) || !rows.length || rows.length > 20 ||
+        response.headers.get('content-range') !== `0-${rows.length - 1}/${rows.length}`) throw new Error();
+    let previous = '';
+    const text = (value: unknown, max: number) => typeof value === 'string' && !value.includes('\0') &&
+      Buffer.byteLength(value) <= max && Buffer.from(value).toString() === value;
+    const ordered = rows.map(row => {
+      if (!row || Object.keys(row).sort().join(',') !== 'created_at,description,id,image_url,name,price') throw new Error();
+      const { created_at, description, id, image_url, name, price } = row;
+      if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id) || id <= previous || !text(name, 512) || !name ||
+          (description !== null && !text(description, 4096)) || (image_url !== null && !text(image_url, 2048)) ||
+          !text(price, 128) || !/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(price) ||
+          !text(created_at, 40) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(created_at) ||
+          !Number.isFinite(Date.parse(created_at))) throw new Error();
+      previous = id;
+      return { created_at, description, id, image_url, name, price };
+    });
+    const bytes = Buffer.from(JSON.stringify(ordered));
+    if (bytes.length > 8192) throw new Error();
+    return bytes;
+  } finally {
+    await response.body?.cancel().catch(() => undefined);
+  }
+}
+
+/** Explicit operator only. Two bounded observations; neither empty nor partial visibility authorizes removal. */
+export async function stableProducts(
+  env: NodeJS.ProcessEnv = process.env,
+  wait: () => Promise<void> = () => new Promise(resolve => setTimeout(resolve, 1000)),
+): Promise<Buffer> {
+  try {
+    const first = await completeProducts(env);
+    await wait();
+    if (!first.equals(await completeProducts(env))) throw new Error();
+    return first;
+  } catch {
+    throw new Error('Apps product reconciliation stopped');
+  }
+}
+
 /** Bounded active schema inventory, never a database snapshot. No row contents or keys in the return value. */
 export async function activeSchemaInventory(
   env: NodeJS.ProcessEnv = process.env,

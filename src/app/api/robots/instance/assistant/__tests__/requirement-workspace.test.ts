@@ -209,10 +209,7 @@ test.each([
   expect(await store.load(f.session.id, f.scope.siteId)).toMatchObject({ status: 'paused', reason });
   expect((await store.load(f.session.id, f.scope.siteId))?.creditRecoveryMinimum)
     .toBe(error instanceof RequirementCreditsExhaustedError ? 0.4 : undefined);
-  expect(writeLog).toHaveBeenCalledTimes(1);
-  expect(writeLog).toHaveBeenCalledWith(f.options.cronRun, expect.objectContaining({
-    log_type: 'error', is_error: true,
-  }));
+  expect(writeLog).not.toHaveBeenCalled();
   expect(suspend).toHaveBeenCalledTimes(1);
 });
 
@@ -228,11 +225,15 @@ test('typed shortage does not overwrite a concurrent user pause', async () => {
 
 test('logs a safe boundary stage code rather than losing the failed execution check', async () => {
   const f = await fixture();
+  const diagnostic = jest.spyOn(console, 'warn').mockImplementation(() => {});
   runSlice.mockRejectedValueOnce(new AssistantExecutionBoundaryError('execution_check_failed'));
-  await executeRequirementAssistantWorkspace(f.session.id, f.scope, f.options);
-  expect(writeLog).toHaveBeenCalledWith(f.options.cronRun, expect.objectContaining({
-    details: { error: 'Assistant execution boundary failed', boundary_code: 'execution_check_failed' },
-  }));
+  try {
+    await executeRequirementAssistantWorkspace(f.session.id, f.scope, f.options);
+    expect(writeLog).not.toHaveBeenCalled();
+    expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      phase: 'workspace', boundary_code: 'execution_check_failed', runId: f.options.cronRun.runId,
+    }));
+  } finally { diagnostic.mockRestore(); }
 });
 
 test('a host-verified secondary audit failure yields instead of blocking the requirement', async () => {

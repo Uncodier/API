@@ -19,10 +19,9 @@ import { withinDeadline } from '@/lib/harness/deadline';
 import { workspaceOpenRequiresOperator } from '@/lib/harness/workspace-open-failure';
 import type { HarnessTool, SessionScope, Workspace } from '@/lib/harness/types';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
-import { writeRequirementInstanceLog } from './requirement-instance-log';
 import { assertToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import type { HostProfile } from '@/lib/harness/profile';
-import { requirementCycleFailure } from './requirement-cycle-failure';
+import { recordCycleDiagnostic, requirementCycleFailure } from './requirement-cycle-failure';
 import { retireMissingWorkspace } from '@/lib/harness/retire-missing-workspace';
 
 export interface SessionRuntimeOptions {
@@ -167,12 +166,7 @@ export async function executeRequirementAssistantWorkspace(id: string, scope: Se
       onCheckpoint: options.checkpoint ? context => options.checkpoint!({ workspace: workspace!, redact, ...context }) : undefined });
     return { status: result.status, continue: result.status === 'running' };
   } catch (error) {
-    await writeRequirementInstanceLog(options.cronRun, {
-      key: `cycle-error:${options.cronRun.runId}`, log_type: 'error', is_error: true,
-      message: 'Assistant requirement cycle stopped. Inspect its durable checkpoint before retrying.',
-      details: { error: safeError(error, redact),
-        ...(error instanceof AssistantExecutionBoundaryError ? { boundary_code: error.code } : {}) },
-    }).catch(() => undefined);
+    recordCycleDiagnostic(options.cronRun, 'workspace', error);
     await accountSetup().catch(() => undefined);
     // Load CURRENT snapshot: never overwrite a newer receipt or a user pause with an old local copy.
     const failure = requirementCycleFailure(error);

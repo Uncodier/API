@@ -12,7 +12,15 @@ export function extractApiKeyCredential(request: Pick<Request, 'headers'>): stri
 
 /** Verify the credential itself, never caller-supplied internal identity headers. */
 export async function isServiceApiKeyCredential(credential: string | null): Promise<boolean> {
-  const serviceApiKey = process.env.SERVICE_API_KEY?.trim();
+  return matchesCredential(credential, process.env.SERVICE_API_KEY?.trim());
+}
+
+export function isWebMailCredential(credential: string | null): Promise<boolean> {
+  const dedicated = process.env.TRANSACTIONAL_EMAIL_SERVICE_KEY;
+  return dedicated === undefined ? isServiceApiKeyCredential(credential) : matchesCredential(credential, dedicated.trim());
+}
+
+async function matchesCredential(credential: string | null, serviceApiKey?: string): Promise<boolean> {
   if (!serviceApiKey || !credential) return false;
 
   // WebCrypto HMAC verification avoids a secret-dependent string/prefix/length

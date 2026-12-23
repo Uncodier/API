@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {NextRequest} from 'next/server';
 import {start} from 'workflow/api';
 import {POST} from '../route';
+import {requestBoundAsk} from '../request-bound-ask';
+jest.mock('../request-bound-ask',()=>({requestBoundAsk:jest.fn(()=>new Response())}));
 import {insertUserActionLog} from '../user-message-log';
 import {resolveToolRequestPrincipal} from '@/lib/security/tool-request-principal';
 import {supabaseAdmin} from '@/lib/database/supabase-client';
@@ -16,27 +18,27 @@ jest.mock('../execution-routing',()=>({admitAssistantRouting:async(siteId:string
 jest.mock('../skill-selection',()=>({assistantSkillSelectionSchema:{shape:{}},approvedCommunityImport:()=>undefined,resolveAssistantSkillSelection:async()=>({skills:[],skill_mode:'auto'})}));
 const SITE=randomUUID(),USER=randomUUID(),LOG=randomUUID(),INSTANCE=randomUUID();
 const payload={site_id:SITE,message:'Check Canvas',instance_id:INSTANCE,request_id:'first'};
-const request=(body:unknown)=>new NextRequest('https://api.example.invalid/api/robots/instance/assistant',{method:'POST',body:JSON.stringify(body)});
+const request=(body:unknown)=>new NextRequest('https://api.example.invalid/api/robots/instance/assistant',{method:'POST',headers:{authorization:`Bearer ${randomUUID()}`},body:JSON.stringify(body)});
 beforeEach(()=>{
   jest.clearAllMocks();jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:true,siteId:null,userId:null});
   jest.mocked(insertUserActionLog).mockImplementation(async p=>({id:p.actionId!}));
   (start as jest.Mock).mockResolvedValue({runId:'test',status:Promise.resolve('completed'),returnValue:Promise.resolve({assistant_response:'Done'})});
   (supabaseAdmin.from as jest.Mock).mockImplementation(()=>{const q:any={select:()=>q,eq:()=>q};q.single=q.maybeSingle=async()=>({data:{id:INSTANCE,site_id:SITE,user_id:USER,status:'running'}});return q;});
 });
-it('admits native Canvas on an ordinary direct Ask, with no title, pin or credential in its workflow capability', async () => {
+it('admits native Canvas on an ordinary direct Ask, without passing credentials or pins into a workflow', async () => {
   jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
   const canvas_hint={canvas_id:LOG,version:3,read_only:true,selection:[{kind:'layer',id:'clip'}]};
   const receipt=await POST(request({...payload,canvas_hint}));await receipt.text();
-  const options=(start as jest.Mock).mock.lastCall![1][13];
-  expect(options).toMatchObject({canvasSession:true,canvasBound:true});
-  expect(JSON.stringify(options)).not.toMatch(/clip|ownerProof|native_canvas_owner_hash|canvas_hint/);
+  expect(start).not.toHaveBeenCalled();
+  expect(requestBoundAsk).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({context:expect.objectContaining({readOnly:true})}));
   const details=jest.mocked(insertUserActionLog).mock.lastCall![0].details!;
   expect(details.native_canvas_owner_hash).toMatch(/^[0-9a-f]{64}$/);
-  expect(JSON.stringify(jest.mocked(start).mock.lastCall)).not.toContain(details.native_canvas_owner_hash as string);
+  expect(JSON.stringify(details)).not.toContain(jest.mocked(requestBoundAsk).mock.calls[0][1].ownerProof);
   expect(details).not.toHaveProperty('canvas_hint');
-  await (await POST(request({...payload,message:'Edit the named Canvas',request_id:'new-key'}))).text();
-  expect((start as jest.Mock).mock.lastCall![1][13]).toMatchObject({canvasSession:true});
-  expect((start as jest.Mock).mock.lastCall![1][13]).not.toHaveProperty('canvasBound');
+  await (await POST(request({...payload,message:'Move it up',request_id:'new-key'}))).text();
+  expect(requestBoundAsk).toHaveBeenCalledTimes(2);
+  expect(jest.mocked(requestBoundAsk).mock.calls[1][1].context).toBeUndefined();
+  expect(start).not.toHaveBeenCalled();
 });
 it('rejects a malformed Canvas selector or internal hint before recording an action',async()=>{
   const body={...payload,canvas_hint:{canvas_id:LOG,version:1,read_only:false,selection:[]}};

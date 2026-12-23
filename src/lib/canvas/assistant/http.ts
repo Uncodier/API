@@ -9,6 +9,7 @@ import { finishTurn,lookup,observeTurn } from './outcome';
 const json=(data:unknown,status:number)=>Response.json(data,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 export async function screenResponse(request:Request,observe:boolean|'history') {
   let possibleStart=false;
+  let stage='discovery';
   let executing:{s:Submission,store:ScreenStore}|undefined;
   try {
     if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json') return json({success:false,execution_started:false,error:{code:'json_required',message:'JSON is required.'}},415);
@@ -26,9 +27,9 @@ export async function screenResponse(request:Request,observe:boolean|'history') 
     executing={s,store};
     const session=new ScreenSession(store,s,owner.instance_id),state=await session.inspect();
     if(state.current && !s.screen_read_only && state.current.permissions.update && state.current.head_version!==state.current.version) fail('stale_selection');
-    const {prepareInference}=await import('./inference');
-    const execute=await prepareInference(s.site_id);
-    const answer=await execute(session,AbortSignal.any([request.signal,AbortSignal.timeout(160000)]));
+    const {executeScreenSession}=await import('@/app/api/robots/instance/assistant/screen/request-session');
+    const answer=await executeScreenSession(session,AbortSignal.any([request.signal,AbortSignal.timeout(160000)]),value=>{stage=value;});
+    stage='verification';
     await session.inspect();
     // Do not overwrite an ambiguous terminal commit with a failure, nor
     // release private text/attach a receipt before durable completion.
@@ -43,8 +44,10 @@ export async function screenResponse(request:Request,observe:boolean|'history') 
       // Unknown provider/write outcomes and aborted credentials never become
       // confirmed effect-free failures. Loss of the terminal RPC leaves a
       // running tombstone which ages to unknown, never a permission to retry.
-      try {await finishTurn(executing.store,executing.s,err.code==='unknown_outcome'?'unknown':'failed');} catch {/* observe later */}
+      const uncertain=err.code==='unknown_outcome' || err.code==='transcription_unconfirmed';
+      try {await finishTurn(executing.store,executing.s,uncertain?'unknown':'failed');} catch {/* observe later */}
     }
-    return json({success:false,execution_started:!!observe || possibleStart || err.code==='unknown_outcome' || err.code==='operation_mismatch',error:err.publicError()},errorCodes[err.code][0]);
+    return json({success:false,execution_started:!!observe || possibleStart || err.code==='unknown_outcome' || err.code==='operation_mismatch',
+      error:{...err.publicError(),stage:observe?'verification':stage}},errorCodes[err.code][0]);
   }
 }

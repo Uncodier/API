@@ -81,7 +81,10 @@ it.each([
   [{ plan_id: 'p', step_id: 's', instance_node_id: 'node' }, false],
   [{ plan_id: 'p', step_id: 's', ownerConnectorContext: true }, false],
   [{ plan_id: 'p', step_id: 's', executionBoundary: { ...executionBoundary, requirementRun: { session_id: 'a', run_id: 'b' } } }, false],
-] as const)('only enables a request view on actual plan and step execution', async (options, enabled) => {
+  [{ requirement_id: 'r' }, false],
+  [{ requirement_id: 'r', executionBoundary: { ...executionBoundary, requirementRun: { session_id: 'a', run_id: 'b', requirement_id: 'other' } } }, false],
+  [{ requirement_id: 'r', executionBoundary: { ...executionBoundary, requirementRun: { session_id: 'a', run_id: 'b', requirement_id: 'r' } } }, true],
+] as const)('only enables a request view for scoped plan steps or owned requirement execution', async (options, enabled) => {
   const act = jest.fn().mockResolvedValue(completed);
   jest.mocked(AIAgentExecutor).mockImplementation(() => ({ act }) as any);
   jest.mocked(prepareNodeExecutionContext).mockResolvedValue({ messages: [], systemPrompt: 'rules' } as any);

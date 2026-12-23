@@ -53,7 +53,7 @@ for administrators. `sandbox_` / `qa_` prefixes do not grant permission.
 `getAssistantTools` supplies its host-owned site/user scope to `routeTools`.
 The scope is captured separately from model arguments and copied before routing.
 
-For every router action, authorization reads current effective site access through
+Outside request-bound screen catalogs, authorization reads current effective site access through
 `site_user_has_effective_access`, ownership and active membership/blocked screens.
 There is no positive permission cache. Lookup failures, timeouts, malformed
 permission data, missing actors and ineffective/expired membership deny protected
@@ -81,6 +81,23 @@ exempt from the denylist, **only after** effective site/license access succeeds.
   from their own authenticated session, not end-user input. MCP without a user ID
   cannot execute protected tools, even with the service key. Stdio identity is
   operator-provided configuration, not an end-user credential.
+
+## Request-bound screen operations
+
+The [Canvas operations](CANVAS_ASSISTANT.md#direct-operations) are reserved names, not
+ordinary screen grants. Even owner access, a custom always-on list or a model-supplied
+`screen` filter cannot activate them. The server supplies a request-local `screenHost`
+with the verified site, user and a fresh `authorize()` callback. Only the supplied
+host definitions can be routed. Assets can only read its own context; a bound
+Content Creator card cannot list documents or resolve other titles.
+
+`list`, lexical `search`, `describe` and `call` intersect the host catalog with the
+current allowed names. Private queries never use embeddings. The shared
+`read_screen_context` rule binds the actor; the callback additionally checks the
+actual host, resource and revision. Never substitute a service-role access lookup.
+Handlers recheck RLS, actor, turn ownership, permissions, rollout, asset access,
+version and any billing requirements. Neither discovery nor a prior read grants a
+later action. See the Canvas guide for the state-dependent writer schema.
 
 ## Scope and limitations
 
@@ -139,6 +156,7 @@ npm test -- --runInBand --runTestsByPath \
   src/lib/services/workflow-robot/__tests__/workflow-robot.test.ts
 node node_modules/jest/bin/jest.js --config jest.ai.config.js --runInBand \
   --runTestsByPath \
+  src/app/api/agents/tools/router/__tests__/canvas-routing.test.ts \
   src/app/api/agents/tools/router/__tests__/tools-router.test.ts \
   src/app/api/agents/tools/router/__tests__/screen-access.test.ts \
   src/lib/security/__tests__/tool-request-principal.test.ts \

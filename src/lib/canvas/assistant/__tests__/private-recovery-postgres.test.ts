@@ -2,7 +2,7 @@ import { randomBytes,randomUUID } from 'node:crypto';
 import { POST as send } from '@/app/api/robots/instance/assistant/screen/route';
 import { POST as status } from '@/app/api/robots/instance/assistant/screen/status/route';
 import { POST as history } from '@/app/api/robots/instance/assistant/screen/history/route';
-import { prepareInference } from '../inference';
+import { executeScreenSession } from '@/app/api/robots/instance/assistant/screen/request-session';
 import { delegatedStore } from '../store';
 import { ScreenError } from '../contract';
 import { available,isolatedStore } from './postgres-fixture';
@@ -11,7 +11,7 @@ import type { ScreenSession } from '../session';
 // Only the credential transport and provider are substituted. The actual
 // HTTP handlers, scopes, sessions, writes and terminals run on disposable PG.
 jest.mock('../store',()=>({...jest.requireActual('../store'),delegatedStore:jest.fn()}));
-jest.mock('../inference',()=>({prepareInference:jest.fn()}));
+jest.mock('@/app/api/robots/instance/assistant/screen/request-session',()=>({executeScreenSession:jest.fn()}));
 const site=randomUUID(),actor=randomUUID(),db=isolatedStore(site,actor),text='  Saved private card prompt  ';
 const req=(value:unknown)=>new Request('https://api.example.invalid/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});
 const ref=(instance_id:string,instance_node_id:string,request_id:string)=>({site_id:site,instance_id,instance_node_id,request_id});
@@ -42,19 +42,28 @@ const edit=async(s:ScreenSession)=>{
     for(const delta of [{message:text.trim()},{node_run_updated_at:'2000-01-01T00:00:00Z'}]) {
       expect((await send(req({...body,...delta}))).status).toBe(409);
     }
-    expect(prepareInference).not.toHaveBeenCalled();expect(db.db(`SELECT count(*) FROM screen_turn_private.turns WHERE request_id='${address.request_id}'`)).toBe('0');
-    jest.mocked(prepareInference).mockResolvedValue(async()=>({text:'private answer'}));
+    expect(executeScreenSession).not.toHaveBeenCalled();expect(db.db(`SELECT count(*) FROM screen_turn_private.turns WHERE request_id='${address.request_id}'`)).toBe('0');
+    jest.mocked(executeScreenSession).mockImplementation(async()=>({text:'private answer'}));
     const pane={...body,node_run_updated_at:undefined};expect((await send(req(pane))).status).toBe(200);
     const replay=await status(req(address));const envelope=await replay.json();expect(replay.status).toBe(200);
     expect(envelope).toMatchObject({success:true,status:'completed',replayed:true});expect(envelope).not.toHaveProperty('text');expect(envelope).not.toHaveProperty('node_run_updated_at');
-    const collision=await send(req(body));expect(collision.status).toBe(409);expect((await collision.json()).execution_started).toBe(true);expect(prepareInference).toHaveBeenCalledTimes(1);
+    const collision=await send(req(body));expect(collision.status).toBe(409);expect((await collision.json()).execution_started).toBe(true);expect(executeScreenSession).toHaveBeenCalledTimes(1);
     db.db(`UPDATE instance_nodes SET updated_at='${stamp}',prompt=prompt WHERE id='${node}'`);
     expect(clock()).not.toBe(stamp);expect((await send(req({...body,request_id:randomUUID()}))).status).toBe(409);
+  });
+  it('keeps an uncertain speech outcome unknown on status and replay',async()=>{
+    const {address,body}=await fixture();
+    jest.mocked(executeScreenSession).mockRejectedValueOnce(new ScreenError('transcription_unconfirmed'));
+    expect((await send(req(body))).status).toBe(503);
+    for(const response of [await status(req(address)),await send(req(body))]) {
+      expect(await response.json()).toMatchObject({status:'unknown',success:false,replayed:true});
+    }
+    expect(executeScreenSession).toHaveBeenCalledTimes(1);
   });
   it('a saved effect is running until terminal; provider failure reconciles as failed_after_write, no private reply or redispatch',async()=>{
     const {address,body,id,stamp}=await fixture();
     let running:any;
-    jest.mocked(prepareInference).mockResolvedValue(async s=>{await edit(s);const res=await status(req(address));running={http:res.status,...await res.json()};throw new ScreenError('unavailable');});
+    jest.mocked(executeScreenSession).mockImplementation(async s=>{await edit(s);const res=await status(req(address));running={http:res.status,...await res.json()};throw new ScreenError('unavailable');});
     const result=await send(req(body));expect(result.status).toBe(503);expect((await result.json()).execution_started).toBe(true);
     expect(running).toMatchObject({http:202,status:'running',success:false,receipt:{canvas_id:id,version:2}});
     for(const get of [()=>status(req(address)),()=>send(req(body))]){
@@ -62,7 +71,7 @@ const edit=async(s:ScreenSession)=>{
       expect(value).toMatchObject({status:'failed_after_write',success:false,replayed:true,node_run_updated_at:stamp,receipt:{canvas_id:id,version:2}});
       expect(value).not.toHaveProperty('text');
     }
-    expect(prepareInference).toHaveBeenCalledTimes(1);
+    expect(executeScreenSession).toHaveBeenCalledTimes(1);
     expect(()=>db.as(`INSERT INTO screen_turn_private.terminals VALUES ('${site}','${actor}','${randomUUID()}','completed')`)).toThrow(/permission denied/);
     expect(()=>db.as('SELECT * FROM screen_turn_private.turns')).toThrow(/permission denied/);
     expect(db.db("SELECT pg_has_role('authenticated','screen_turn_runtime','MEMBER')")).toBe('f');
@@ -71,11 +80,11 @@ const edit=async(s:ScreenSession)=>{
     const asset=randomUUID();db.db(`INSERT INTO assets VALUES('${asset}','${site}','Private asset','video/mp4')`);
     const {store,node,body,address,host,stamp,id}=await fixture(asset);
     let duplicate:any;
-    jest.mocked(prepareInference).mockResolvedValue(async s=>{
+    jest.mocked(executeScreenSession).mockImplementation(async s=>{
       duplicate=await send(req({...body,request_id:randomUUID()}));await edit(s);return {text:'private finish'};
     });
     const done=await send(req(body));expect(done.status).toBe(200);expect(await done.json()).toMatchObject({status:'completed',text:'private finish',receipt:{version:2}});
-    expect(duplicate.status).toBe(409);expect(prepareInference).toHaveBeenCalledTimes(1);
+    expect(duplicate.status).toBe(409);expect(executeScreenSession).toHaveBeenCalledTimes(1);
     // Real web success may have advanced the saved node binding before poll.
     db.db(`UPDATE instance_nodes SET settings=jsonb_set(settings,'{canvas_target,base_version}','2'),status='completed' WHERE id='${node}'`);
     for(const read of [()=>status(req(address)),()=>send(req(body))]){
@@ -89,6 +98,6 @@ const edit=async(s:ScreenSession)=>{
     jest.mocked(delegatedStore).mockResolvedValue(db.store(randomUUID()));expect((await history(req(host))).status).not.toBe(200);
     jest.mocked(delegatedStore).mockResolvedValue(store);db.db(`DELETE FROM assets WHERE id='${asset}'`);
     expect((await (await history(req(host))).json()).items).toEqual([]);expect((await status(req(address))).status).not.toBe(200);
-    expect(prepareInference).toHaveBeenCalledTimes(1);
+    expect(executeScreenSession).toHaveBeenCalledTimes(1);
   });
 });

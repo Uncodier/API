@@ -1,3 +1,4 @@
+import { SourceRanges } from './source-ranges';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { fail, readInput, savedReceipt, snapshot, sourcePage, uuid, version, writeInput } from './contract';
@@ -22,27 +23,31 @@ export async function exactSnapshot(store:ScreenStore,siteId:string,id:string,v:
 /** Fresh access to previously consumed collection sources is required before
  * re-delivering their contents in a later model step, not just before a write. */
 export class CollectionSources {
-  private seen=new Map<string,{id:string;version:number}>();
+  private pages=new SourceRanges(524288);
   constructor(private store:ScreenStore,private site:string) {}
-  async recheck() {for(const {id,version} of this.seen.values()) {
-    if((await exactSnapshot(this.store,this.site,id,version)).archived_at!==null) fail('archived');
+  async recheck() {for(const {id,version,digest} of this.pages.seen.values()) {
+    const row=await exactSnapshot(this.store,this.site,id,version);
+    if(row.sha256!==digest)fail('stale_selection');
+    if(row.archived_at!==null) fail('archived');
   }}
   async read(input:z.infer<typeof readInput>) {
     if(input.offset && !input.version) fail('invalid_input');
     const row=await exactSnapshot(this.store,this.site,input.canvas_id,input.version??null);
     if(row.archived_at!==null) fail('archived');
     const out=sourcePage(row,input.offset??0,input.max_chars??8000);
-    this.seen.set(`${row.canvas_id}:${row.version}`,{id:row.canvas_id,version:row.version});return {...out,head_version:row.head_version};
+    this.pages.record(row,out);return {...out,head_version:row.head_version};
   }
   async validate(input:any,caps:WriteCaps) {
     const parsed=collectionWriterSchema(caps).safeParse(input);if(!parsed.success) fail('invalid_input');
     const c=parsed.data;
     if(c.action!=='create') {
       const sourceVersion=c.version??c.expected_version;
-      if(!this.seen.has(`${c.canvas_id}:${sourceVersion}`)) fail('stale_selection');
-      if(c.expected_version && !this.seen.has(`${c.canvas_id}:${c.expected_version}`)) fail('stale_selection');
+      if(!this.pages.seen.has(`${c.canvas_id}:${sourceVersion}`)) fail('stale_selection');
+      if(c.expected_version && !this.pages.seen.has(`${c.canvas_id}:${c.expected_version}`)) fail('stale_selection');
       const row=await exactSnapshot(this.store,this.site,c.canvas_id,sourceVersion);
       if(row.archived_at!==null) fail('archived');
+      this.pages.requireRead(row,c.action==='patch'?c.changes:undefined);
+      if(c.expected_version && c.expected_version!==sourceVersion)this.pages.requireRead(await exactSnapshot(this.store,this.site,c.canvas_id,c.expected_version));
       if(c.action!=='clone_version' && (!row.permissions.update || row.head_version!==c.expected_version)) fail('stale_selection');
     }
     return c;

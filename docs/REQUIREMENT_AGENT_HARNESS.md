@@ -145,6 +145,46 @@ deployment prerequisites, not evidence that a migration has run.
   the repository and owner and never resets to origin or silently substitutes a
   clean VM when a snapshot is unavailable. A new clone uses the requirement branch.
 
+### Autonomous working memory
+
+Requirement sessions (cloud and workspace) maintain their own working memory;
+they do not wait for an interactive Ask or move the chat summary cursor. The
+worker checks the active transcript before inference, including on resume. It
+targets 60% of the known input allowance or storage pressure (1.44 MB estimated
+or 7,500 active rows). This is a maintenance trigger, not a turn quota. The
+final request fitter still checks the actual tool schemas and output reserve.
+
+The owner archives contiguous closed batches. A logical segment can span
+several compressed artifacts. Verify every part before committing its manifest,
+call IDs, fallback observations and remaining turns in a versioned save. Read
+parts together before decoding UTF-8. Single-part archives remain readable.
+
+Only the fallback ranks observations. The summarizer walks the eligible,
+redacted observations in chronological blocks, folding the previous brief into
+the next block. Native reasoning, recursive history reads and private payloads
+are not summarization inputs; tool evidence is bounded. The worker saves the
+next message offset before each paid attempt (at most one per slice). While a
+block remains, work waits for the next owned slice instead of acting on a partial brief. Missing
+or malformed answers leave the fallback in place. An uncertain charge never
+authorizes a retry or payer change. This is not a guarantee of lossless prose.
+
+Corrections are ordered by absolute message index, even when they repeat the
+original objective. Superseded briefs may supply historical evidence, not
+current instructions. At request build, progressively smaller advisory views
+are measured against the actual payer budget, leaving room for recent batches.
+Only host-marked memory is eligible; real instructions stay mandatory.
+
+Memory is historical data, never a completion, permission or effect receipt.
+The current requirement overrides old instructions. Call IDs, uncertainty fences,
+usage and absolute message offsets survive compaction. `read_session_history`
+can return a short page at a segment boundary; continue at `nextOffset`.
+Only its normal redacted projection is readable, not the private segment via
+`read_result_artifact`. Archive data shares the 16 MiB session artifact quota;
+neither an oversized batch nor insufficient quota authorizes deleting evidence
+or bypassing the snapshot limit. No backfill or new database schema is required.
+Drain older workers before enabling writes: they cannot interpret archived
+offsets or check archived call IDs. Do not roll back readers on compacted sessions.
+
 ### Tools, not administrative gates
 
 Core: `read_files`, `list_files`, `search`, `apply_patch`, `exec`, background process

@@ -28,13 +28,13 @@ export async function requireFinderActor(request: Request) {
   return { client, userId: data.user.id };
 }
 
-export async function requireFinderPermission(client: SupabaseClient, siteId: string, operation: 'insert' | 'update' | 'delete') {
+export async function requireFinderPermission(client: SupabaseClient, siteId: string, operation: 'select' | 'insert' | 'update' | 'delete') {
   const { data, error } = await client.rpc('user_can', { p_site_id: siteId, p_command: operation });
   if (error) throw new FinderError(503, 'Finder authorization is unavailable.');
   if (data !== true) throw new FinderError(403, 'Finder operation is not permitted.');
 }
 
-export async function authorizeFinderCreate(client: SupabaseClient, siteId: string, userId: string, segmentId?: string) {
+export async function authorizeFinderSite(client: SupabaseClient, siteId: string, userId: string, operation: 'select' | 'insert') {
   const { data: site, error: siteError } = await client.from('sites').select('id').eq('id', siteId).maybeSingle();
   if (siteError) throw new FinderError(503, 'Finder authorization is unavailable.');
   if (!site) throw new FinderError(404, 'Site not found.');
@@ -43,7 +43,11 @@ export async function authorizeFinderCreate(client: SupabaseClient, siteId: stri
   const { data: globallyRestricted, error: globalError } = await client.rpc('current_user_has_location_restrictions');
   if (accessError || locationError || globalError) throw new FinderError(503, 'Finder authorization is unavailable.');
   if (access !== true || restricted !== false || globallyRestricted !== false) throw new FinderError(403, 'Finder operation is not permitted.');
-  await requireFinderPermission(client, siteId, 'insert');
+  await requireFinderPermission(client, siteId, operation);
+}
+
+export async function authorizeFinderCreate(client: SupabaseClient, siteId: string, userId: string, segmentId?: string) {
+  await authorizeFinderSite(client, siteId, userId, 'insert');
   if (segmentId) {
     const { data, error } = await client.from('segments').select('id').eq('id', segmentId).eq('site_id', siteId).maybeSingle();
     if (error) throw new FinderError(503, 'Finder authorization is unavailable.');

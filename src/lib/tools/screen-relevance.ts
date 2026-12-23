@@ -5,7 +5,12 @@ import type permissionMap from '@/app/api/agents/tools/router/tool-screen-map.js
 const screens: Readonly<Partial<Record<keyof typeof permissionMap.tools, readonly string[]>>> = {
   // Editorial and marketing: Categories manages catalog categories, not content types.
   categories: ['catalog'],
-  canvas: ['canvases', 'contentCreator', 'robots'],
+  list_canvases: ['canvases', 'robots'], resolve_canvas_by_title: ['canvases', 'robots'],
+  read_screen_context: ['canvases', 'contentCreator', 'assets', 'robots'],
+  read_canvas: ['canvases', 'contentCreator', 'robots'],
+  read_canvas_media_references: ['canvases', 'contentCreator', 'robots'],
+  transcribe_canvas_video: ['canvases', 'contentCreator', 'robots'],
+  write_on_canvas: ['canvases', 'contentCreator', 'robots'],
   content: ['content', 'contentCreator', 'copywriting', 'teleprompter', 'campaigns', 'segments'],
   copywriting: ['copywriting', 'content', 'campaigns', 'chat'],
   campaigns: ['campaigns', 'content', 'segments', 'reportPerformance', 'reportCosts'],

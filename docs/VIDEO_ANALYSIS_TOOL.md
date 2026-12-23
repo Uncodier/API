@@ -6,6 +6,8 @@ routing; it does not require native video input support from the chat model.
 Optional audio is extracted as WAV and sent to the existing transcription
 adapter. Tenant and instance identifiers come from the authorized tool host.
 
+For a saved [Makinari Canvas](CANVAS_ASSISTANT.md), use the request-bound `read_canvas_media_references` for existing evidence and `transcribe_canvas_video` only for authorized, requested speech. Never forward private clips to `analyze_video` or use it to bypass a denial.
+
 ## General inspection
 
 ```json

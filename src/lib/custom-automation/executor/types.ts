@@ -101,7 +101,7 @@ export interface ActOptions {
     provider: AIProvider; model: string; providerInputTokens?: number;
     providerOutputTokens?: number | null; responseFormat?: unknown }) => Promise<void>;
   enforceContextBudget?: boolean;
-  /** Provider-only view of one scoped plan step. Never use it for host receipts or continuation. */
+  /** Provider-only view of a scoped plan step or requirement. Never use it for receipts or continuation. */
   planContextView?: true;
 }
 

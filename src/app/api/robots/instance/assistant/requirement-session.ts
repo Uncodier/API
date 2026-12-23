@@ -1,13 +1,17 @@
 import { prepareAssistantContext } from './assistant-context';
+import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import { processAssistantTurn } from './assistant-turn-core';
 import { attachRequirementAssistantHost } from './requirement-host';
 import { createRequirementExecutionBoundary } from './requirement-execution-boundary';
 import { readLegacyFinishGeneration, writeRequirementInstanceLog } from './requirement-instance-log';
 import { createRequirementAssistantBilling } from './requirement-billing';
 import { REQUIREMENT_RECOVERY_GUIDANCE } from './requirement-recovery-policy';
+import { memoryBudget, needsMemory } from './requirement-memory';
+import { memorySummarizer } from './requirement-memory-inference';
 import { withAssistantRouting } from './execution-routing';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import type { ArtifactStore, HarnessSession, HarnessTool, SessionStore, Workspace } from '@/lib/harness/types';
+import { serializedBytes } from '@/lib/harness/engine-results';
 
 export interface RequirementAssistantSliceInput {
   session: HarnessSession;
@@ -77,9 +81,29 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
     ].filter(Boolean).join('\n\n')),
   });
   const started = Date.now();
-  while (adapter.getSession().status === 'running' && Date.now() - started < (input.sliceMs ?? 60000)) {
+  const budget = await memoryBudget(run.siteId, context.executionOptions.ai_model);
+  const summarize = memorySummarizer(run, context.executionOptions.ai_model, adapter.boundary, input.assertExecution, input.redact);
+  let maintained = false;
+  while (Date.now() - started < (input.sliceMs ?? 60000)) {
+    const current = adapter.getSession();
+    if (current.status !== 'running') break;
+    if (maintained && serializedBytes(current) > 2_400_000) break;
     await input.assertExecution();
+    if (!maintained && needsMemory(current, budget, context.systemPrompt)) {
+      maintained = true;
+      if (await adapter.compact(objective, summarize)) {
+        await input.assertExecution();
+        // Never make a work decision from the first part of a pending summary.
+        // Resume at the saved offset under a fresh lease and budget check.
+        const saved = adapter.getSession();
+        if (saved.requirementMemory?.segments.some(s => s.nextBlock !== undefined) ||
+            Date.now() - started >= (input.sliceMs ?? 60000) || serializedBytes(saved) > 2_400_000) break;
+      }
+    }
     const result = await processAssistantTurn(context, adapter.getMessages());
+    // The mandatory request did not fit even after fitting the historical batches.
+    // No inference occurred; repeating the identical request cannot make progress.
+    if (result.planContextOverflow) throw new AssistantExecutionBoundaryError('context_overflow');
     if (result.creditExhausted) {
       // This legacy flag can originate outside the reservation path (including tools).
       // Only the typed predispatch billing error, propagated unchanged, proves shortage.

@@ -2,6 +2,7 @@ import { receiveZavuWebhook } from '@/lib/services/zavu/receive-webhook';
 import { reconcilePinnedDeliveryEvent } from '@/lib/services/zavu/pinned-delivery-events';
 import { reconcileAudioDeliveryEvent } from '@/lib/services/zavu/audio-delivery-events';
 import { handleZavuEmailFailure } from '@/lib/services/zavu/email-delivery-events';
+import { reconcileWebMail } from '@/lib/services/email/web-mail-receipts';
 import { reconcileTemplateDeliveryEvent } from '@/lib/services/zavu/template-delivery-events';
 import { wakeApprovedRoutedTemplate } from '@/lib/services/zavu/template-approval-event';
 import { handleWhatsAppAppEcho, isWhatsAppAppEcho } from '@/lib/services/zavu/whatsapp-app-echo';
@@ -12,6 +13,7 @@ export async function POST(request: Request) {
 }
 
 async function handleLifecycleEvent(event: any, eventId: string, verifiedSiteId?: string, verifiedConnectionId?: string) {
+  if (event.data?.channel === 'email' && await reconcileWebMail(event, verifiedSiteId, verifiedConnectionId)) return;
   if (isWhatsAppAppEcho(event)) {
     await handleWhatsAppAppEcho(event);
     return;

@@ -5,7 +5,17 @@ import {ScreenSession} from '../session';
 import {claimTurn,type ScreenStore} from '../store';
 import {executionOwner,finishTurn,observeTurn} from '../outcome';
 import {getScreenAssistantTools} from '../registry';
-import {runScreenTurn} from '../turn';
+import {executeScreenSession} from '@/app/api/robots/instance/assistant/screen/request-session';
+import {createOpenRouterClient} from '@/lib/services/ai/openrouter';
+import {AIAgentExecutor} from '@/lib/custom-automation/ai-agent-executor';
+jest.mock('@/lib/services/ai/openrouter',()=>({...jest.requireActual('@/lib/services/ai/openrouter'),createOpenRouterClient:jest.fn()}));
+jest.mock('@/lib/services/billing/openrouter-usage-billing',()=>({chargeOpenRouterUsage:jest.fn()}));
+jest.mock('@/lib/services/billing/CreditService',()=>({CreditService:{requireAssistantInferenceCredits:jest.fn()}}));
+jest.mock('@/lib/services/robot-instance/assistant-executor-legacy',()=>({}));
+jest.mock('@/lib/services/robot-instance/InstanceContextManager',()=>({}));
+jest.mock('@/lib/status/telemetry',()=>({recordTelemetry:jest.fn()}));
+jest.mock('@/lib/database/supabase-client',()=>({supabaseAdmin:{}}));
+jest.mock('@/app/api/robots/instance/assistant/execution-routing',()=>({admitAssistantRouting:async(siteId:string)=>({siteId,payer:'platform'}),validateAssistantInferenceAdmission:async()=>true,withAssistantRouting:(_s:any,_r:any,run:any)=>run()}));
 import {validateSelection} from '../preflight';
 import {routeTools} from '@/app/api/agents/tools/router/assistantProtocol';
 import {z} from 'zod';
@@ -49,6 +59,8 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     const store=db.store(),id=await create(store),inst=randomUUID(),node=randomUUID();
     db.db(`INSERT INTO remote_instances(id,site_id,user_id) VALUES ('${inst}','${site}','${actor}');INSERT INTO instance_nodes VALUES('${node}','${site}','${inst}','generate-canvas','{"canvas_target":{"canvas_id":"${id}","base_version":1}}')`);
     const s=ask({screen_context:hint(id,1,'contentCreator'),instance_id:inst,instance_node_id:node});const {call}=await open(s);
+    await call('read_canvas',{canvas_id:id,max_chars:3});
+    expect((await call('write_on_canvas',{action:'replace',canvas_id:id,expected_version:1,html:'incomplete'})).success).toBe(false);
     const {call:view,router}=await open(ask({screen_context:hint(id,1,'contentCreator'),instance_id:inst,instance_node_id:node}),db.store(viewer));
     expect((await view('read_canvas',{canvas_id:id})).success).toBe(true);expect((await router.execute({action:'describe',name:'write_on_canvas'})).success).toBe(false);
     db.db(`UPDATE instance_nodes SET settings='{}' WHERE id='${node}'`);
@@ -67,6 +79,8 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     expect((await call('read_canvas',{canvas_id:id,offset:1})).success).toBe(false);
     expect((await call('read_canvas',{canvas_id:id,version:1,offset:2})).success).toBe(false);
     expect((await call('read_canvas',{canvas_id:id,version:1,offset:1,max_chars:2})).result.output.html).toBe('💬');
+    expect((await call('write_on_canvas',clone)).success).toBe(false);
+    await call('read_canvas',{canvas_id:id,version:1,offset:3});
     const copy=(await call('write_on_canvas',clone)).result.output;expect(copy.version).toBe(1);expect(copy.canvas_id).not.toBe(id);
     expect((await call('write_on_canvas',{action:'replace',canvas_id:id,expected_version:1,html:'v2'})).result.output.version).toBe(2);
     await call('read_canvas',{canvas_id:id,version:2});
@@ -82,14 +96,30 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     expect((await v.call('read_screen_context')).success).toBe(false);db.db(`UPDATE canvas_site_features SET assistant_enabled=true`);
     db.db(`DELETE FROM assets WHERE id='${asset}'`);expect((await v.call('read_screen_context')).success).toBe(false);
   });
-  it('runs a model-directed edit without a fake command, supplies frozen context and no auth/instance history',async()=>{
-    const id=await create(db.store()),s=ask({screen_context:hint(id)}),{session}=await open(s);
-    const simulated=jest.fn(async(messages:any,_tool:any,n:number)=>{
-      expect(messages[1].content).toContain('Headline');expect(JSON.stringify(messages)).not.toContain(session.store.actor);
-      const args=n===1?{action:'call',name:'read_canvas',args:JSON.stringify({canvas_id:id})}:{action:'call',name:'write_on_canvas',args:JSON.stringify({action:'patch',canvas_id:id,expected_version:1,changes:[{old_text:'font-size:',new_text:'color:red;font-size:'}]})};
-      return {choices:[n===3?{finish_reason:'stop',message:{content:'Updated the selected title.'}}:{finish_reason:'tool_calls',message:{tool_calls:[{type:'function',id:`call-${n}`,function:{name:'tools',arguments:JSON.stringify(args)}}]}}]} as any;});
-    expect(await runScreenTurn(session,simulated,new AbortController().signal)).toMatchObject({text:'Updated the selected title.',receipt:{saved:true,canvas_id:id,version:2}});
-    expect(simulated).toHaveBeenCalledTimes(3);
+  it.each(['canvases','contentCreator'])('runs a %s edit through one Assistant and verifies the persisted revision',async host=>{
+    const id=await create(db.store()),instance=randomUUID(),node=randomUUID();
+    if(host==='contentCreator') db.db(`INSERT INTO remote_instances(id,site_id,user_id) VALUES ('${instance}','${site}','${actor}');
+      INSERT INTO instance_nodes VALUES ('${node}','${site}','${instance}','generate-canvas','{"canvas_target":{"canvas_id":"${id}","base_version":1}}')`);
+    const s=ask({screen_context:hint(id,1,host),...(host==='contentCreator' && {instance_id:instance,instance_node_id:node})});
+    const {session}=await open(s);
+    const root=jest.spyOn(AIAgentExecutor.prototype,'act');
+    const provider=jest.fn(async({messages})=>{
+      const previous=messages.at(-1);
+      const name=previous.role==='user'?'read_canvas':'write_on_canvas';
+      if (name==='write_on_canvas' && !JSON.parse(previous.content).result.output.html.includes('font-size:')) throw Error('Missing read');
+      const args=name==='read_canvas'?{canvas_id:id}:{action:'patch',canvas_id:id,expected_version:1,changes:[{old_text:'font-size:',new_text:'color:red;font-size:'}]};
+      const call={action:'call',name,args:JSON.stringify(args)};
+      return {choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{id:randomUUID(),type:'function',function:{name:'tools',arguments:JSON.stringify(call)}}]}}]};
+    });
+    jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
+    try {
+      expect(await executeScreenSession(session,AbortSignal.timeout(15000))).toEqual({text:'Canvas revision 2 saved.'});
+      expect(root).toHaveBeenCalledTimes(1);expect(provider).toHaveBeenCalledTimes(2);
+      expect(provider.mock.calls[0][0].messages[2].content).toContain('Headline');
+      expect(JSON.stringify(provider.mock.calls[0][0].messages)).not.toContain(session.store.actor);
+      expect((await session.inspect()).receipt).toMatchObject({saved:true,canvas_id:id,version:2});
+      expect((await session.read({canvas_id:id,version:2})).html).toContain('color:red;font-size:');
+    } finally { root.mockRestore(); }
     const sql=db.db(`SELECT to_jsonb(t)::text FROM screen_turn_private.turns t WHERE request_id='${s.request_id}'`);expect(sql).not.toContain(s.message);expect(sql).not.toContain('Headline');
   });
   it('history at head stays read-only; status cannot admit; a private instance or foreign site cannot be rebound',async()=>{

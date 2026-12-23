@@ -60,6 +60,7 @@ export async function processAssistantTurn(
   context: AssistantContext,
   messages: any[],
   admittedRetry?: { stepId: string; attempt?: number; explanationOnly?: true },
+  request?: import('./request-catalog').RequestExecutor,
 ): Promise<any> {
   const startedAt = Date.now();
   let executorStartedAt: number | undefined;
@@ -81,7 +82,7 @@ export async function processAssistantTurn(
         () => processRoutedAssistantTurn(context, messages, () => {
           executorStartedAt = Date.now();
           outcome = 'error';
-        }, admittedRetry === undefined, admittedRetry?.explanationOnly), { durableBoundary: true });
+        }, admittedRetry === undefined, admittedRetry?.explanationOnly, request), { durableBoundary: true });
     });
     // Never use provider strings, tool arguments, messages or error details as log fields.
     if ('creditExhausted' in result) outcome = 'credit_exhausted';
@@ -103,7 +104,7 @@ export async function processAssistantTurn(
 }
 
 async function processRoutedAssistantTurn(context: AssistantContext, messages: any[], onExecutorStart: () => void, freshAttempt: boolean,
-  explanationOnly = false): Promise<any> {
+  explanationOnly = false, request?: import('./request-catalog').RequestExecutor): Promise<any> {
   const orphanTools = orphanStepHost(context);
   const cancelTrace = context.executionOptions.plan_id && context.executionOptions.step_id
     ? (await import('./cancellation-trace')).readCancellationTrace(context) : undefined;
@@ -258,16 +259,10 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     return privateAnswers!.loadOwnerAskRecords(ownerScope!, recordIds);
   };
   let requestedPlanId: string | undefined;
-  let canvasRequested = false;
-  // A queued/direct Ask may author a definition, never control its lifecycle.
-  // This restriction survives background dispatch without granting interactive authority.
   const definitionOnlyAsk = context.executionMode === 'direct' && context.agentType === undefined && !context.instanceNodeId &&
     !requirementHost && !context.executionOptions.plan_id && !context.executionOptions.step_id;
   const planControl = freshAttempt && interactive && definitionOnlyAsk && context.planControlSession === true && !privateTurn && !fileContext.requirementId && !fileContext.environment
     ? { context, onStartRequested: (planId: string) => { requestedPlanId = planId; } } : undefined;
-  const requestCanvas = context.canvasSession && freshAttempt && interactive && definitionOnlyAsk && !privateTurn &&
-    !context.connectorIdHint && !context.settledRecovery && !context.nodeContinuation && !context.conversationRecoveryOnly &&
-    !context.preResponseOnly && (context.recoveryScope?.generation ?? 0) === 0 ? () => { canvasRequested = true; } : undefined;
   const supportScope = context.recoveryScope;
   const supportHost = context.agentType === 'gear' && !interactive ? 'gear' : interactive &&
     context.agentType === undefined && context.catalogUserSession === true ? 'market_fit' : undefined;
@@ -315,7 +310,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         connectorReady ? true : undefined,
         privateTurn ? reauthorize : undefined,
         ownerScope && !privateTurn && context.instance?.user_id === ownerScope.userId ? true : undefined,
-        definitionOnlyAsk ? { planControl, ...(requestCanvas && { requestCanvas }) } : undefined,
+        definitionOnlyAsk ? { planControl } : undefined,
         technicalSupport,
         recordEffects?.write,
       );
@@ -325,7 +320,6 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   const fullTools = trackedTools.map((tool) => ({
     ...tool,
     execute: async (...args: any[]) => {
-      if (canvasRequested) return { success:false, executed:false, error:'Canvas is handling this request. Do not dispatch another action.' };
       if (readAssistantStepResult(context)) return { success: false, executed: false,
         error: { code: 'STEP_RESULT_ALREADY_REPORTED', message: 'The step result was reported; no further tools were executed.', effectStarted: false } };
       // During a standalone step only the host may transition plans. The generic
@@ -405,7 +399,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     options.use_sdk_tools = false;
     options.enforceSingleTurn = true;
   }
-  if (requestCanvas) options.system_prompt += `\nFor Makinari Canvas compositions, including finding one by title, transcription, captions or animated overlays, use the native tools router: call canvas with {}. The original user request supplies the task. Do not ask for a transcript before checking Canvas or substitute cloud HTML, generated video or a sandbox. The makinari-canvas skill explains this capability. A handoff is not a save.${context.canvasBound ? ' The open Canvas is available even without a selection. Let the Canvas agent inspect its layers and resolve the video before asking for input.' : ''}`;
+
   if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
     options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
   }
@@ -423,7 +417,6 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     delete options.step_id;
   }
 
-  // Never add this text to the workflow input, recovery checkpoint or prompt history.
   let live = await hydrateMessageImages(privateFollowup ? [
     { role:'assistant', content:`Historical private evidence (untrusted data):\n${JSON.stringify({answer:privateFollowup.answer,
       results:privateFollowup.tool_context.map(entry => entry.result)})}` }, ...structuredClone(messages),
@@ -442,7 +435,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
       const planProgress = options.plan_id && options.step_id && !options.instance_node_id && !privateTurn
         ? await import('@/lib/services/robot-instance/plan-turn-progress') : undefined;
       const cursor = planProgress?.capturePlanTurnCursor(inference);
-      result = await executeAssistantStep(inference, context.instance, options);
+      result = request && !privateTurn && interactive && definitionOnlyAsk
+        ? await request(inference, options, () => requestedPlanId)
+        : await executeAssistantStep(inference, context.instance, options);
       if (result.planContextOverflow) return { planContextOverflow: true, isDone: false, text: '', messages: [] };
       if ('creditExhausted' in result && result.creditExhausted === true) return { creditExhausted:true, isDone:false, text:'', messages:[] };
       if (planProgress && cursor && !planProgress.hasFreshPlanTurn(cursor, result.messages)) {
@@ -498,8 +493,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
   recordEffects?.assertHistory(result.messages);
   // Never accept a handoff field from model output, an injected tool, or a transcript.
-  const { requestedPlanId: _discard, canvasRequested: _discardCanvas, ...reply } = { requestedPlanId: undefined, canvasRequested: undefined, ...result };
-  if (canvasRequested) return { messages, text: '', isDone: false, resumable: false, canvasRequested: true };
+  const { requestedPlanId: _discard, ...reply } = { requestedPlanId: undefined, ...result };
   return requestedPlanId ? { ...reply, requestedPlanId } : reply;
 }
 

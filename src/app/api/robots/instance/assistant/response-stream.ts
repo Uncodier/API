@@ -1,6 +1,5 @@
 import { interruptedPauseMessage, isInterruptedPauseReason } from './interrupted-pause-policy';
 import { readResponseActionStatus, type ResponseActor } from './response-action-status';
-import type { finishCanvasAsk } from './finish-canvas-ask';
 
 function pauseNotice(result: { code?: unknown; reason?: unknown }) {
   switch (result.code) {
@@ -37,7 +36,6 @@ type AssistantRun = {
 type StreamOptions = {
   actor?: ResponseActor;
   signal?: AbortSignal;
-  fulfillCanvas?: (signal: AbortSignal) => ReturnType<typeof finishCanvasAsk>;
   pollMs?: number;
   timeoutMs?: number;
 };
@@ -130,21 +128,6 @@ export function assistantResponseStream(
                 execution_status?: string; success?: boolean; code?: unknown; reason?: unknown;
               } : undefined;
               const executionStatus = outcome?.execution_status;
-              if (executionStatus === 'canvas_requested') {
-                const locator = result as {instance_id?:unknown;user_log_id?:unknown};
-                if (!options.fulfillCanvas || locator.instance_id !== instanceId || locator.user_log_id !== userLogId) { unconfirmed(); return; }
-                const heartbeat=setInterval(()=>{if(!closed)controller.enqueue(encoder.encode(': keep-alive\n\n'));},15000);
-                try {
-                  const delivery=await options.fulfillCanvas(observation.signal);
-                  if (delivery.canvas_outcome==='completed') {
-                    event('completed',{success:true,data:{instance_id:instanceId,user_log_id:userLogId,execution_status:'conversation_completed',...delivery}});
-                  } else {
-                    event(delivery.canvas_outcome==='paused'?'paused':'error',{success:false,execution_status:delivery.canvas_outcome,...delivery});
-                  }
-                  finish();
-                } finally {clearInterval(heartbeat);}
-                return;
-              }
               // A completed workflow run is not necessarily completed work. Keep
               // v1's non-success envelope for older consumers; newer ones observe
               // the semantic event directly. Never forward a partial/private result.

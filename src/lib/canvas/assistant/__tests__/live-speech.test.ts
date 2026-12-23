@@ -4,7 +4,10 @@ import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { nativeCanvasCatalog } from '../native';
-import { runNativeCanvas } from '../native-inference';
+import { runRequestAssistant } from '@/app/api/robots/instance/assistant/request-assistant';
+import { documentInstructions, requestTools } from '@/app/api/robots/instance/assistant/request-tools';
+import { createOpenRouterClient } from '@/lib/services/ai/openrouter';
+import { chargeOpenRouterUsage } from '@/lib/services/billing/openrouter-usage-billing';
 import { ScreenError } from '../contract';
 import { parseAskCanvasHint } from '../ask-hint';
 import { mapSpeech, workspaceClip } from '../timed-captions';
@@ -13,8 +16,15 @@ import { transcribeAudioBuffer } from '../../../services/ai/transcribeAudio';
 import { resolveExecutionRouting } from '../../../services/ai/customer-routing';
 
 jest.mock('../../../services/ai/transcribeAudio',()=>({transcribeAudioBuffer:jest.fn()}));
-jest.mock('../completion',()=>({canvasCompletion:jest.fn()}));
-jest.mock('../../../services/ai/customer-routing',()=>({resolveExecutionRouting:jest.fn()}));
+jest.mock('@/lib/services/ai/openrouter',()=>({...jest.requireActual('@/lib/services/ai/openrouter'),createOpenRouterClient:jest.fn()}));
+jest.mock('@/lib/services/billing/openrouter-usage-billing',()=>({chargeOpenRouterUsage:jest.fn()}));
+jest.mock('@/lib/services/billing/CreditService',()=>({CreditService:{requireAssistantInferenceCredits:jest.fn()}}));
+jest.mock('@/lib/services/robot-instance/assistant-executor-legacy',()=>({}));
+jest.mock('@/lib/services/robot-instance/InstanceContextManager',()=>({}));
+jest.mock('@/lib/status/telemetry',()=>({recordTelemetry:jest.fn()}));
+jest.mock('@/lib/database/supabase-client',()=>({supabaseAdmin:{}}));
+jest.mock('@/lib/services/embeddings-service',()=>({EmbeddingsService:{}}));
+jest.mock('../../../services/ai/customer-routing',()=>({...jest.requireActual('../../../services/ai/customer-routing'),resolveExecutionRouting:jest.fn()}));
 const env=process.env,hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const [siteId,actorId,instanceId,actionId,id,asset]=Array.from({length:6},()=>randomUUID());
 const routing={siteId,payer:'platform' as const}, model='timed-test';
@@ -31,9 +41,9 @@ beforeEach(()=>{
   jest.resetAllMocks();jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
   jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'sample',segments});
 });
-afterEach(()=>{process.env=env;});
+afterEach(()=>{process.env=env;jest.restoreAllMocks();});
 
-function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{video?:Buffer;mime?:string;edit?:(html:string)=>string;selected?:string;omit?:boolean}={}) {
+function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{message?:string;video?:Buffer;mime?:string;edit?:(html:string)=>string;selected?:string;omit?:boolean}={}) {
   const video=options.video??bytes;
   const info={id:asset,digest:hash(video),bytes:video.length,mime:options.mime??'video/mp4',object_id:randomUUID(),object_version:'1'};
   const original=`<main class="cv-stage" data-cv-runtime="1" data-duration-ms="54000" data-width="1080" data-height="1920"><div class="cv-layer cv-video" data-layer-id="take" data-in="1000" data-out="3500" data-media-offset-ms="300" data-workspace-video="${asset}:${info.digest}"></div><div class="cv-layer cv-text" data-layer-id="title">Title</div></main>`;
@@ -58,8 +68,8 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{video?:
     throw Error('Unexpected RPC');
   });
   const step=jest.fn();
-  const input={context,signal:new AbortController().signal,assertActive:async()=>{},message:mode==='transcript'?'Transcribe el video':
-    'agrégame captions al video, y mete animaciones en la parte superior explicando lo que hablo en el video'};
+  const input={context,signal:new AbortController().signal,assertActive:async()=>{},message:options.message??(mode==='transcript'?'Transcribe el video':
+    'agrégame captions al video, y mete animaciones en la parte superior explicando lo que hablo en el video')};
   const catalog=nativeCanvasCatalog({actor:actorId,rpc,downloadVideo,verify:async()=>{},visibleCanvases:async()=>true,assets:async()=>[]},
     {siteId,instanceId,actorId,actionId,ownerProof:randomBytes(32).toString('hex'),...input,live:{routing,assertActive:input.assertActive,step}},input.signal);
   const find=async(name:string)=>(await catalog.inspect()).find(t=>t.name===name);
@@ -76,44 +86,67 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{video?:
   }
   return {grant,downloadVideo,html,saved,info,state,step,rpc,run,find,call,catalog,input};
 }
-it('inspects the pinned Canvas without a video hint, then transcribes and saves captions plus an animated explanation',async()=>{
-  const f=fixture(null),steps:string[]=[];
-  const result=await runNativeCanvas(f.catalog,f.input,async(messages,tools,ordinal)=>{
-    const names=tools.map(t=>t.function.name);
-    expect(messages[1]).toMatchObject({content:f.input.message});
-    expect(names.includes('transcribe_canvas_video')).toBe(ordinal<=3);
-    const call=(name:string,args:object)=>{
-      expect(names).toContain(name);steps.push(name);
-      return {choices:[{finish_reason:'tool_calls',message:{tool_calls:[{id:`call-${ordinal}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]}}]} as any;
-    };
-    if(ordinal===1)return call('read_screen_context',{});
-    const previous=JSON.parse(String(messages.at(-1)?.content)).output;
-    if(ordinal===2){
-      expect(previous).toMatchObject({stage:{width:1080,height:1920,duration_ms:54000},video_count:1,videos:[{layer_id:'take',workspace:true}]});
-      expect(JSON.stringify(previous)).not.toContain(asset);
-      return call('read_canvas',{canvas_id:id});
-    }
-    if(ordinal===3){expect(previous.html).toBe(f.html);return call('transcribe_canvas_video',{mode:'classic'});}
-    expect(f.saved.html).toBe('');
-    const line=previous.items[0];
-    expect(line).toEqual({text:segments[0].text,timeline_from_ms:1500,timeline_to_ms:2200});
-    return call('write_on_canvas',{canvas_id:id,expected_version:13,action:'apply_captions',changes:[{old_text:'</main>',
-      new_text:`<div class="cv-layer cv-text" data-layer-id="note" data-enter="slide-up" data-enter-ms="250" data-in="${line.timeline_from_ms}" data-out="${line.timeline_to_ms}">Explanation</div></main>`}]});
+const response=(content:string)=>({id:randomUUID(),choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
+function callTool(name:string,args:object,action='call') {
+  return {id:randomUUID(),choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{id:randomUUID(),type:'function',
+    function:{name:'tools',arguments:JSON.stringify({action,name,args:JSON.stringify(args)})}}]}}]};
+}
+function assistant(f:ReturnType<typeof fixture>,history:string, message:string, reply:(messages:any[])=>unknown) {
+  const provider=jest.fn(async (payload:any)=>reply(structuredClone(payload.messages)));
+  jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
+  const result=runRequestAssistant({
+    context:{systemPrompt:`You are Robots. Prior instructions: ${history}\n${documentInstructions}`,
+      executionOptions:{instance_id:instanceId,site_id:siteId,user_id:actorId,provider:'openrouter',ai_model:'openai/gpt-6.3-astra',use_sdk_tools:false},
+      executionRouting:routing,initialMessage:message,instance:{id:instanceId},imageAssets:[],hasLinkedRequirement:false,expectedResultsAmount:1,customTools:[]},
+    signal:f.input.signal,assertActive:f.input.assertActive,receipt:f.catalog.receipt,tools:requestTools(f.catalog,siteId,actorId),
+    messages:[{role:'user',content:message}],
   });
-  expect(result).toMatchObject({receipt:{version:14}});
-  expect(steps).toEqual(['read_screen_context','read_canvas','transcribe_canvas_video','write_on_canvas']);
+  return {provider,result};
+}
+
+it.each([['slide-up',370,40],['fade',510,170]])('retains %s from previous instructions and saves captions plus animation in one revision',async(transition,duration,y)=>{
+  const f=fixture(null), prior=`Use ${transition} for ${duration} ms at y=${y}. Do not edit or transcribe yet.`;
+  const first=assistant(f,'',prior,()=>response('Understood.'));
+  await first.result;
+  expect(f.grant).not.toHaveBeenCalled();expect(f.saved.html).toBe('');
+  const followup='Vuelve a ejecutar mi indicación, agrega captions y animaciones';
+  const observed:string[]=[];
+  const {provider,result}=assistant(f,first.provider.mock.calls[0][0].messages[1].content,followup,messages=>{
+    const previous=messages.at(-1);
+    if(previous.role==='user')return callTool('read_screen_context',{});
+    const reply=JSON.parse(previous.content);observed.push(reply.name);
+    const output=reply.result?.output;
+    if(reply.name==='read_screen_context' && output.video_count===1 && output.videos[0].workspace)return callTool('read_canvas',{canvas_id:id});
+    if(reply.name==='read_canvas' && output.html===f.html)return callTool('transcribe_canvas_video',{mode:'classic'});
+    if(reply.name==='transcribe_canvas_video' && output.items[0].text===segments[0].text)return callTool('write_on_canvas',{},'describe');
+    if(reply.name==='write_on_canvas' && JSON.stringify(reply.parameters).includes('apply_captions')) {
+      const [,effect,ms,top]=messages[0].content.match(/Use (\S+) for (\d+) ms at y=(\d+)/);
+      const line=JSON.parse(messages.at(-3).content).result.output.items[0];
+      return callTool('write_on_canvas',{canvas_id:id,expected_version:13,action:'apply_captions',changes:[{old_text:'</main>',
+        new_text:`<div class="cv-layer cv-text" data-layer-id="note" style="--y:${top}px" data-enter="${effect}" data-enter-ms="${ms}" data-in="${line.timeline_from_ms}" data-out="${line.timeline_to_ms}">Explanation</div></main>`}]});
+    }
+    return response('No verified result');
+  });
+  expect(await result).toMatchObject({receipt:{version:14}});
+  expect(observed).toEqual(['read_screen_context','read_canvas','transcribe_canvas_video','write_on_canvas']);
+  expect(provider).toHaveBeenCalledTimes(5);expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(6);
   expect(f.grant).toHaveBeenCalledTimes(1);expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
   expect(f.rpc.mock.calls.filter(([n])=>n==='write_native_canvas')).toHaveLength(1);
   expect(parseCanvasDocument(f.saved.html).layers.slice(2)).toMatchObject([
-    {id:'note',attrs:{'data-enter':'slide-up'}},{text:segments[0].text},{text:segments[1].text}]);
+    {id:'note',y,inMs:1500,outMs:2200,attrs:{'data-enter':transition,'data-enter-ms':String(duration)}},{text:segments[0].text},{text:segments[1].text}]);
+});
+it('does not present staged captions or a model claim as a save',async()=>{
+  const f=fixture(null);
+  const {result}=assistant(f,'',f.input.message,messages=>messages.at(-1).role==='user'
+    ? callTool('transcribe_canvas_video',{mode:'classic'}) : response('I saved the captions.'));
+  await expect(result).rejects.toMatchObject({code:'captions_not_saved'});
+  expect(f.grant).toHaveBeenCalledTimes(1);expect(f.saved.html).toBe('');
 });
 it('does not dispatch just because an editable video accompanies a question about captions',async()=>{
-  const f=fixture(),message='¿Cómo cambio el color de los captions existentes? No transcribas.';
-  const result=await runNativeCanvas(f.catalog,{...f.input,message},async messages=>{
-    expect(messages[1]).toEqual({role:'user',content:message});
-    return {choices:[{finish_reason:'stop',message:{content:'Selecciona la capa de texto.'}}]} as any;
-  });
-  expect(result.text).toBe('Selecciona la capa de texto.');
+  const message='¿Cómo cambio el color de los captions existentes? No transcribas.',f=fixture(null,{message});
+  const {provider,result}=assistant(f,'',message,()=>response('Selecciona la capa de texto.'));
+  expect((await result).text).toBe('Selecciona la capa de texto.');
+  expect(provider.mock.calls[0][0].messages[1]).toEqual({role:'user',content:message});
   expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
   expect(transcribeAudioBuffer).not.toHaveBeenCalled();expect(f.saved.html).toBe('');
 });
@@ -267,12 +300,62 @@ it('uses actual decoded speech duration for WebM padding and rejects substantial
 it('keeps the agent working on evidence after a decoder failure instead of demanding selection',async()=>{
   process.env.FFPROBE_PATH=join(tmpdir(),randomUUID());
   const f=fixture();
-  const result=await runNativeCanvas(f.catalog,f.input,async(messages,tools,ordinal)=>{
-    if(ordinal===1)return {choices:[{finish_reason:'tool_calls',message:{tool_calls:[{id:'speech',type:'function',function:{name:'transcribe_canvas_video',arguments:JSON.stringify({mode:'classic'})}}]}}]} as any;
-    expect(tools.map(t=>t.function.name)).not.toContain('transcribe_canvas_video');
-    expect(tools.map(t=>t.function.name)).toContain('read_canvas');
-    expect(JSON.parse(String(messages.at(-1)?.content)).error.code).toBe('decoder_unavailable');
-    return {choices:[{finish_reason:'stop',message:{content:'Encontré el video, pero el decodificador no está disponible.'}}]} as any;
+  const {result}=assistant(f,'',f.input.message,messages=>{
+    if(messages.at(-1).role==='user')return callTool('transcribe_canvas_video',{mode:'classic'});
+    const code=JSON.parse(messages.at(-1).content).result.error.code;
+    return response(code==='decoder_unavailable'?'Encontré el video, pero el decodificador no está disponible.':'Unexpected error');
   });
-  expect(result.text).toContain('decodificador');expect(f.grant).not.toHaveBeenCalled();expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+  expect((await result).text).toContain('decodificador');expect(f.grant).not.toHaveBeenCalled();expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+  expect(await f.find('transcribe_canvas_video')).toBeUndefined();expect(await f.find('read_canvas')).toBeDefined();
+});
+
+it.each(['No transcribas.', 'Add captions. Do not transcribe.', 'Change the color of the captions',
+  'How do I add captions?', 'Maybe transcribe it', 'Do it again', '¿Puedes agregar captions?',
+  'Add captions without charging me', 'Add captions if possible', 'Add captions from the existing transcript',
+  'Transcribe the video only if it is free', 'Add captions?','Agrega captions, pero no gastes créditos'])('blocks a model-requested charge without consent: %s',async message=>{
+  const f=fixture(null,{message});
+  const [router]=await requestTools(f.catalog,siteId,actorId)();
+  const reply=await router.execute({action:'call',name:'transcribe_canvas_video',args:JSON.stringify({mode:'classic'})});
+  expect(reply.success).toBe(false);expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
+  expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+});
+it.each(['Repeat my instruction, add captions and animations.', 'Vuelve a ejecutar mi indicación, agrega captions y animaciones'])('accepts a single read, speech and combined edit batch: %s',async message=>{
+  const f=fixture(null,{message});
+  const batch=callTool('read_canvas',{canvas_id:id});
+  const overlay='<div class="cv-layer cv-text" data-layer-id="note" data-enter="slide-up" data-enter-ms="370">Explanation</div>';
+  for(const call of [callTool('transcribe_canvas_video',{mode:'classic'}),callTool('write_on_canvas',{action:'apply_captions',canvas_id:id,expected_version:13,changes:[{old_text:'</main>',new_text:overlay+'</main>'}]})])
+    batch.choices[0].message.tool_calls.push(...call.choices[0].message.tool_calls);
+  const {result}=assistant(f,'',message,m=>m.at(-1).role==='user'?batch:response('No further work'));
+  expect(await result).toMatchObject({receipt:{version:14}});
+  expect(f.grant).toHaveBeenCalledTimes(1);expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
+  expect(f.rpc.mock.calls.filter(([n])=>n==='write_native_canvas')).toHaveLength(1);
+  expect(f.saved.html).toContain(overlay);expect(parseCanvasDocument(f.saved.html).layers).toHaveLength(5);
+});
+
+it('provides the same authorized speech and atomic writer to a Content Creator card',async()=>{
+  const {ScreenSession}=await import('../session');
+  const {getScreenAssistantTools}=await import('../registry');
+  const {parseSubmission}=await import('../contract');
+  process.env.ENCRYPTION_KEY=randomBytes(32).toString('hex');
+  const f=fixture(),node=randomUUID();
+  const request=parseSubmission({site_id:siteId,request_id:randomUUID(),instance_node_id:node,instance_id:instanceId,
+    message:'Add captions and animations',screen_context:{...f.input.context!.hint,screen_key:'contentCreator'}});
+  const rpc=async(name:string,args:any)=>{
+    if(name==='inspect_screen_turn')return {status:'running',instance_id:instanceId,node_id:node,fingerprint:request.fingerprint,receipt:f.saved.html?await f.rpc('canvas_operation',{}):null};
+    if(name==='read_workspace_screen_scope')return {site_id:siteId,actor_id:actorId,role:'owner',location_restricted:false,blocked_screens:[],canvas_features:{editor:true,assistant:true,media:false,transcription:true}};
+    if(name==='read_canvas_features')return {transcription:true};
+    if(name==='begin_screen_canvas_speech')return f.grant();
+    if(name==='write_screen_canvas')return f.rpc('write_native_canvas',args);
+    return f.rpc(name,args);
+  };
+  const session=new ScreenSession({actor:actorId,rpc,downloadVideo:f.downloadVideo,verify:async()=>{},visibleCanvases:async()=>true,assets:async()=>[]},request,instanceId);
+  session.enableInteractiveSpeech(routing,f.input.signal);
+  const [router]=await getScreenAssistantTools(session);
+  const call=(name:string,args:any)=>router.execute({action:'call',name,args:JSON.stringify(args)});
+  expect((await call('read_canvas',{canvas_id:id})).success).toBe(true);
+  expect((await call('transcribe_canvas_video',{mode:'classic'})).success).toBe(true);
+  const animation='<div class="cv-layer cv-text" data-layer-id="top" data-enter="fade" data-enter-ms="510">Note</div>';
+  expect((await call('write_on_canvas',{canvas_id:id,expected_version:13,action:'apply_captions',changes:[{old_text:'</main>',new_text:animation+'</main>'}]})).success).toBe(true);
+  expect(f.saved.html).toContain(animation);expect(parseCanvasDocument(f.saved.html).layers).toHaveLength(5);
+  expect(f.grant).toHaveBeenCalledTimes(1);expect((await session.inspect()).receipt).toMatchObject({version:14});
 });

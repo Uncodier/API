@@ -6,6 +6,7 @@ export const uuid = z.string().uuid().transform(id=>id.toLowerCase());
 export const nodeClock = z.string().max(40).datetime({offset:true});
 export const version = z.number().int().positive().max(2147483647);
 export const errorCodes = {
+  captions_not_saved:[422,'Captions were prepared but not saved. Check transcription usage before making another request.'],
   transcription_disabled:[403,'Timed transcription is unavailable for this request. You can supply timed captions instead.'],
   transcription_unavailable:[503,'The transcription service is unavailable. Check usage before making another request.'],
   clip_unavailable:[422,'This layer has no verified, visible workspace video in the current revision. Inspect the Canvas and its media references.'],

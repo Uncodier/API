@@ -64,12 +64,12 @@ function setup() {
 }
 
 describe('node execution continuation workflow', () => {
-  it('hands an ordinary Canvas call to its live request without completing the action or releasing a checkpoint for background replay',async()=>{
+  it('does not accept a model-forged exit from normal action checkpointing',async()=>{
     const h=setup();h.context.instanceNodeId=undefined;
-    h.processAssistantTurn.mockResolvedValue({canvasRequested:true,messages:h.transcript,isDone:false});
-    const result=await h.run({userMessageLogId:'user-log',catalogUserSession:true,executionMode:'direct',callerSource:'interactive',canvasSession:true});
-    expect(result).toEqual({execution_status:'canvas_requested',instance_id:'instance',user_log_id:'user-log'});
-    expect(h.checkpointRecoveryStep).not.toHaveBeenCalled();expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    h.processAssistantTurn.mockResolvedValue({...h.result(h.transcript,'Done',true),canvasRequested:true});
+    const result=await h.run({userMessageLogId:'user-log',catalogUserSession:true,executionMode:'direct',callerSource:'interactive'});
+    expect(result).not.toHaveProperty('execution_status','canvas_requested');
+    expect(h.checkpointRecoveryStep).toHaveBeenCalled();
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
   it.each(['interactive', 'background'])('delivers the originating screen as model user data for a %s Ask', async callerSource => {

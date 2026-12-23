@@ -127,3 +127,14 @@ it.each([0, 1])('a resumed workflow cannot inherit fresh Ask plan authority, eve
   expect(h.processAssistantTurn.mock.calls[0][0].planControlSession).toBeUndefined();
   expect(h.confirmedPlanControlStart).not.toHaveBeenCalled(); expect(h.redis.set).not.toHaveBeenCalled();
 });
+
+it.each([true,false])('checks a request-local plan receipt without replaying the conversation: %s',async authorized=>{
+  const {h,id}=fixture();
+  h.confirmedPlanControlStart.mockResolvedValue(authorized);
+  const outcome=await h.run({executionMode:'direct',callerSource:'background',userMessageLogId:'this-action',confirmedStartId:id});
+  expect(h.prepareRecoveryStep).not.toHaveBeenCalled();
+  expect(h.confirmedPlanControlStart).toHaveBeenCalledWith({siteId:'site',instanceId:'instance',userId:'user',actionId:'this-action'},id);
+  expect(h.processAssistantTurn.mock.calls.every(([ctx])=>!!ctx.executionOptions.step_id)).toBe(true);
+  if(authorized)expect(outcome).toMatchObject({plan_id:id});
+  else expect(outcome).toMatchObject({success:false,code:'PLAN_CONTINUATION_UNAVAILABLE'});
+});

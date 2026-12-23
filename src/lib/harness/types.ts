@@ -125,6 +125,21 @@ export interface HarnessSession {
   status: SessionStatus;
   request: SessionRequest;
   messages: Message[];
+  /** Only complete, acknowledged batches may move out of the active transcript. */
+  requirementMemory?: {
+    through: number;
+    generation: number;
+    /** id is the first part (or a complete legacy v1 segment). */
+    segments: { id: string; start: number; end: number; more?: string[]; nextBlock?: number }[];
+    callIds: string[];
+    brief?: { goal: string; constraints: string; decisions: string; progress: string;
+      evidence: string; unresolved: string; next: string };
+    observations: string[];
+    lastInstruction?: string;
+    instructionIndex?: number;
+    briefGeneration?: number;
+    briefInstructionIndex?: number;
+  };
   workspace?: WorkspaceRef;
   turns: number;
   /** Reserved before model dispatch; unknown provider usage is never refunded. */
@@ -135,6 +150,8 @@ export interface HarnessSession {
   reconciledOperations?: Record<string, { operationId: string; proof: string;
     state: 'applied' | 'not_applied' | 'retry_safe'; result?: ToolResult }>;
   reason?: string;
+  /** Consecutive cloud runtime failures at the same durable transcript position. */
+  cloudFailure?: { generation: number; messages: number; attempts: number };
   /** Host-recorded rejected model hold; positive balance alone cannot resume it. */
   creditRecoveryMinimum?: number;
   createdAt: string;
@@ -165,6 +182,8 @@ export interface ResultArtifact {
 }
 
 export interface ArtifactStore {
+  /** Host only: verify the original operation and content before returning a private segment. */
+  readTranscript?(sessionId: string, siteId: string, owner: string, operationId: string, id: string): Promise<string>;
   reserve(sessionId: string, siteId: string, owner: string, operationId: string, bytes: number): Promise<void>;
   /** Complete redacted content; bounded per artifact. Must be durable before recording its reference. */
   put(sessionId: string, siteId: string, owner: string, operationId: string, text: string): Promise<ResultArtifact>;

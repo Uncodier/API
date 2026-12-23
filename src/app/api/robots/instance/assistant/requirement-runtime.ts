@@ -11,15 +11,22 @@ import { createRequirementTools } from '@/lib/harness/requirement-tools';
 import { buildRequirementProfile } from '@/lib/harness/requirement-profile';
 import { createRequirementProvisioningTools } from '@/lib/harness/requirement-provisioning';
 import { requirementCheckpointHook } from '@/lib/harness/requirement-checkpoint-hook';
-import { createRedactor } from '@/lib/harness/security';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import type { HarnessSession } from '@/lib/harness/types';
 import { assertToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import { writeRequirementInstanceLog } from './requirement-instance-log';
 import { evaluateRequirementCycleBudget } from './requirement-budget';
-import { requirementCycleFailure } from './requirement-cycle-failure';
+import { recordCycleDiagnostic, requirementCycleFailure } from './requirement-cycle-failure';
 import { admitAssistantRouting, withAssistantRouting } from './execution-routing';
 import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
+
+function cycleNotice(status: string, reason: string): string {
+  if (status === 'waiting') return 'Work was interrupted. The assistant will try again automatically.';
+  if (reason === 'cloud_runtime_stalled') return 'Work paused after several attempts without progress. Please review the latest results before resuming.';
+  if (reason === 'assistant_execution_context_overflow') return 'Work paused. Please shorten the task instructions or split the task into smaller parts.';
+  if (reason === 'account_credits_exhausted' || reason === 'sandbox_credits_required') return 'Work paused. Check the available credits before continuing.';
+  return 'Work paused. Please review the task before continuing.';
+}
 
 function summary(session: HarnessSession | null): string {
   const finish = session?.status === 'completed' && session.messages.findLast(message => message.role === 'tool' && message.toolCallId &&
@@ -30,6 +37,7 @@ function summary(session: HarnessSession | null): string {
       if (typeof value === 'string') return value.slice(0, 12000);
     } catch { /* receipt may be an artifact reference */ }
   }
+  if (session?.status === 'waiting' || session?.status === 'paused') return cycleNotice(session.status, session.reason || '');
   return session?.status !== 'running' && session?.reason || 'Agent cycle saved. Remaining work continues on the next cron tick.';
 }
 
@@ -43,6 +51,18 @@ export async function runRequirementCycle(run: RequirementRun) {
   let outcome = 'waiting';
   let reason = 'runtime_unavailable';
   let repoUrl: string | undefined;
+  // A lost acknowledgement is not permission to project another outcome.
+  let finishing = false;
+  const finish = async (status: string, reason: string, message: string) => {
+    finishing = true;
+    await finishRequirementCycle(run, status, reason, message, repoUrl);
+    if (status === 'paused' && ['assistant_execution_context_overflow', 'cloud_runtime_stalled'].includes(reason)) {
+      await writeRequirementInstanceLog(run, {
+        key: `requirement-paused:${run.executionGeneration}`, log_type: 'system', message,
+        details: { response_type: 'operational_notice' },
+      }).catch(() => undefined);
+    }
+  };
   try {
     await assertActive();
     if (await evaluateRequirementCycleBudget(run)) {
@@ -65,7 +85,7 @@ export async function runRequirementCycle(run: RequirementRun) {
     if (resolveRequirementEnvironment(privateRequirement.metadata) === 'cloud') {
       const result = await runCloudRequirementCycle(run, objective, assertActive,
         async () => formatRequirementSnapshot(await loadRequirementSnapshot(run)), formatRequirementContext(context));
-      await finishRequirementCycle(run, result.status, result.session?.reason || '', summary(result.session));
+      await finish(result.status, result.session?.reason || '', summary(result.session));
       return { reqId: run.requirementId, sessionId: run.sessionId, status: result.status };
     }
     const configured = await buildRequirementProfile(run, hostContext);
@@ -142,14 +162,12 @@ export async function runRequirementCycle(run: RequirementRun) {
       outcome = 'paused'; reason = reason.includes('billing_unavailable_or_exhausted') ? 'billing_unavailable_or_exhausted' : 'provider_admission_requires_operator';
       await store.control(run.sessionId, run.siteId, 'pause');
     }
-    await finishRequirementCycle(run, outcome, reason, summary(session), repoUrl);
+    await finish(outcome, reason, outcome === 'paused' ? cycleNotice(outcome, reason) : summary(session));
     return { reqId: run.requirementId, sessionId: run.sessionId, status: outcome };
     });
   } catch (error) {
-    const detail = createRedactor()(error instanceof Error ? error.message : 'Execution unavailable').slice(0, 1000);
-    await writeRequirementInstanceLog(run, { key: `admission-error:${run.runId}`, log_type: 'error',
-      message: 'Requirement assistant could not complete this cycle.', is_error: true,
-      details: { error: detail } }).catch(() => undefined);
+    if (finishing) throw error;
+    recordCycleDiagnostic(run, 'admission', error);
     const failure = requirementCycleFailure(error);
     if (failure) {
       outcome = failure.status;
@@ -157,7 +175,7 @@ export async function runRequirementCycle(run: RequirementRun) {
     }
     // Never report an applied pause/outcome when its durable projection failed.
     // The workflow step has maxRetries=0; surface failure without replaying work.
-    await finishRequirementCycle(run, outcome, reason, detail, repoUrl);
+    await finish(outcome, reason, cycleNotice(outcome, reason));
     return { reqId: run.requirementId, sessionId: run.sessionId, status: outcome };
   }
 }

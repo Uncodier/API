@@ -52,6 +52,27 @@ function serviceRequest(headers: Record<string, string> = {}, path = finderPath,
   return request({ 'x-api-key': serviceCredential, ...headers }, path, method);
 }
 
+it('accepts the private email key only on the exact mail endpoint without granting global service identity', async () => {
+  const path = '/api/internal/transactional-email';
+  const previous = process.env.TRANSACTIONAL_EMAIL_SERVICE_KEY;
+  const mailKey = randomBytes(32).toString('hex');
+  try {
+    process.env.TRANSACTIONAL_EMAIL_SERVICE_KEY = mailKey;
+    const headers = { 'x-api-key': mailKey };
+    for (const method of ['POST', 'GET']) {
+      const response = await middleware(request({ ...headers, 'content-length': '3200000' }, path, method));
+      expect(response.headers.get('x-middleware-next')).toBe('1');
+      expect(response.headers.get('x-middleware-request-x-api-key-data')).toBeNull();
+    }
+    expect((await middleware(serviceRequest({}, path))).status).toBe(401);
+    expect((await middleware(request(headers, '/api/internal/other'))).status).toBe(401);
+    expect((await middleware(request({ ...headers, 'content-length': '4300001' }, path))).status).toBe(413);
+  } finally {
+    if (previous === undefined) delete process.env.TRANSACTIONAL_EMAIL_SERVICE_KEY;
+    else process.env.TRANSACTIONAL_EMAIL_SERVICE_KEY = previous;
+  }
+});
+
 async function counterKey(namespace: string, identity: string) {
   return `rate_limit:${namespace}:${await sha256(identity)}`;
 }

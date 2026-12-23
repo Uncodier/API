@@ -40,7 +40,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { modelProfile?: 'instance-assistant'; canvasSession?: true; canvasBound?:true; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+    options?: { confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -87,7 +87,10 @@ export async function runAssistantWorkflow(
     }
     if (!userMessageLogId) return blockedResult;
     recoveryScope = { instanceId, siteId, userId, userMessageLogId };
-    const recovery = await prepareRecoveryStep(recoveryScope, {
+    const startId=options?.confirmedStartId;
+    if(startId && (isSilentContinue || options?.resumeToken || instanceNodeId || options?.executionMode!=='direct' ||
+        options.callerSource!=='background' || !options.userMessageLogId || !await guardRecoveryStep(recoveryScope)))return blockedResult;
+    const recovery = startId ? {ok:true,snapshot:undefined} : await prepareRecoveryStep(recoveryScope, {
       customTools, useSdkTools, systemPrompt, agentType, userPhone, instanceNodeId,
       expectedResultsAmount, contextString, toolOverrides, selectedSkills: options?.selectedSkills,
       approvedImport: options?.approvedImport,
@@ -150,9 +153,6 @@ export async function runAssistantWorkflow(
   context.catalogUserSession = !recovery.snapshot && !instanceNodeId && options?.executionMode === 'direct' &&
     options.callerSource === 'interactive' && options.catalogUserSession === true &&
     await bindDirectPromptAgentStep(recoveryScope, context.connectorAgentId) ? true : undefined;
-  context.canvasSession = options?.canvasSession && !isSilentContinue && !recovery.snapshot && !options.resumeToken &&
-    options.callerSource==='interactive' && options.executionMode==='direct' && options.catalogUserSession && !instanceNodeId && !agentType ? true : undefined;
-  context.canvasBound = context.canvasSession && options?.canvasBound;
   context.leadBulkUserSession = options?.leadBulkUserSession;
   context.connectorIdHint = options?.connectorIdHint;
   context.systemPrompt += privateAskInstruction(context.catalogUserSession === true, context.connectorIdHint);
@@ -190,24 +190,15 @@ export async function runAssistantWorkflow(
   // A pinned continuation goes directly to the existing fenced plan executor.
   // Never reinterpret a generic recovery/status conversation as a fresh resume.
   if (resumePlanId && (recovery.snapshot || instanceNodeId || context.conversationRecoveryOnly || options?.executionMode !== 'harness')) return interruptedPause('execution_interrupted');
+  if(startId){resumePlanId=startId;controlActionId=userMessageLogId;}
   let isDone = Boolean(resumePlanId);
-  let finalResult: any = {
-    text: '',
-    output: null,
-    usage: {},
-    steps: []
-  };
+  let finalResult: any = { text: '', output: null, usage: {}, steps: [] };
 
   // Hydrate short image references only inside the model step.
   const userContent = context.instanceNodeId ? context.initialMessage
     : buildAssistantUserContent(userMessageWithHostScreen(context.initialMessage, !options?.connectorIdHint ? context.hostScreen : undefined), context.imageAssets || []);
 
-  let messages = [
-    {
-      role: 'user',
-      content: userContent
-    }
-  ];
+  let messages = [{role:'user',content:userContent}];
   if (recovery.snapshot) messages = recovery.snapshot.messages as typeof messages;
 
   const MAX_TURNS = 20;
@@ -276,12 +267,6 @@ export async function runAssistantWorkflow(
         message: notice.message, instance_node_id: instanceNodeId };
     }
     
-    // The original HTTP request alone can finish this tool. Keep the private turn
-    // in flight: disconnect/crash cannot spawn an ordinary workflow to replay an edit.
-    if (context.canvasSession && !context.settledRecovery && stepResult.canvasRequested === true) {
-      if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-      return { execution_status:'canvas_requested', instance_id:instanceId, user_log_id:userMessageLogId };
-    }
     // Update state
     messages = stepResult.messages;
     isDone = stepResult.isDone && Boolean(stepResult.text?.trim());

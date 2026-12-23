@@ -1,5 +1,5 @@
 /** No HTTP by default. Never print keys, URLs, tenant identifiers, rows, cursors or exceptions. */
-import { appsRegistry, activeSchemaInventory, firstProductProjection } from './apps-http-registry';
+import { appsRegistry, activeSchemaInventory, firstProductProjection, stableProducts } from './apps-http-registry';
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, writeFileSync } from 'node:fs';
 
@@ -9,14 +9,16 @@ async function main() {
     console.log('Offline. Use --head for a zero-row access check or --page for one approved metadata page.');
     return;
   }
-  if (args.length === 1 && ['--service-inventory', '--service-products'].includes(args[0])) {
+  if (args.length === 1 && ['--service-inventory', '--service-products', '--service-products-reconcile'].includes(args[0])) {
     // A private pipe to the operator only. Never send identifiers to terminal stdout or logs.
     const fd = Number(process.env.APPS_INVENTORY_PIPE_FD);
     if (!Number.isSafeInteger(fd) || fd < 3) throw new Error('Private inventory pipe required');
     const stat = fstatSync(fd);
     if (!stat.isFIFO() && !stat.isSocket()) throw new Error('Private inventory pipe required');
     let bytes: Buffer;
-    if (args[0] === '--service-products') {
+    if (args[0] === '--service-products-reconcile') {
+      bytes = await stableProducts();
+    } else if (args[0] === '--service-products') {
       bytes = await firstProductProjection();
     } else {
       const result = await activeSchemaInventory();

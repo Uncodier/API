@@ -83,8 +83,80 @@ export function isAlwaysOnToolName(name: string): boolean {
   return false;
 }
 
-
-/** Reserved even on hosts without screen support (including custom tool injection). */
-export const screenToolNames:ReadonlySet<string> = new Set([
-  'read_screen_context','list_canvases','read_canvas','write_on_canvas','read_canvas_media_references',
+/** Request-bound operations only. Never promote these through a custom always-on list. */
+export const screenToolNames: ReadonlySet<string> = new Set([
+  'list_canvases', 'resolve_canvas_by_title', 'read_screen_context', 'read_canvas',
+  'read_canvas_media_references', 'transcribe_canvas_video', 'write_on_canvas',
 ]);
+
+/** Static upper bound only. The host must also authorize the operation on every action. */
+export function matchesScreenHost(name: string, screen: string): boolean {
+  if (!screenToolNames.has(name)) return false;
+  if (screen === 'assets') return name === 'read_screen_context';
+  if (screen === 'contentCreator') return name !== 'list_canvases' && name !== 'resolve_canvas_by_title';
+  return screen === 'canvases';
+}
+
+/** A private catalog must not advertise unrelated tools or a model-selectable host. */
+export function routerContract(schemaGuidance: string, host?: string) {
+  const description = host ? [
+    'Discover and call the authorized operations for this request. Use list for all names or search for a literal keyword. Both return summaries only.',
+    schemaGuidance,
+    'Choose each operation yourself and use its result in this conversation. Recheck the current schema after a state change. Never replay an uncertain effect.',
+  ].join('\n') : [
+    'Discover and invoke specialized tools (media, messaging, CRM, commerce, social, content, infra, research, ui) without every schema being loaded upfront.',
+    '',
+    schemaGuidance,
+    'Unknown tool: use action="search" with an intent query or action="list" to browse permitted names by category. Discovery does not execute a tool.',
+    'On fix_arguments with executed=false and effectStarted=false, correct the call in the same scope and continue. automatic_retry=false means do not replay unchanged, not that access was denied. If the outcome is uncertain, verify it before any new call.',
+    '',
+    'Core planning/sandbox/requirement tools (instance_plan, requirement_status, requirements, sandbox_*, skill_lookup) are NOT routed here — they are always directly available.',
+  ].join('\n');
+
+  const actions = ['list', 'search', 'describe', 'call'];
+  return {
+    name: 'tools',
+    description,
+    argumentPolicy: { publicEnums: { 'arguments.action': actions } },
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [...actions],
+          description: 'Native tools: search/list for an unknown name; describe a known name with a missing or partial schema; call with a complete schema.',
+        },
+        name: {
+          type: 'string',
+          description: 'Tool name (required for "describe" and "call").',
+        },
+        query: {
+          type: 'string',
+          description: 'Natural language query (required for "search"). Describe what you want to achieve.',
+        },
+        // NOTE: Typed as a JSON-encoded string instead of `type: "object"`.
+        // Reason: Gemini's OpenAI-compat function declarations reject objects
+        // without explicit `properties` and reject `additionalProperties: true`,
+        // which is incompatible with a generic "pass anything" router argument.
+        // Other MCP-style routers solve this the same way. We JSON.parse it in
+        // `execute()` (with a fallback to a raw object for OpenAI/Azure callers
+        // that may still pass an inline object).
+        args: {
+          type: 'string',
+          description: host ? 'JSON-encoded arguments matching the currently described operation. Do not pass credentials, site or user IDs.' :
+            'JSON-encoded object with the arguments to pass to the underlying tool (required for "call"). Example: "{\\"prompt\\":\\"hello\\"}". Use "describe" first if unsure of the schema.',
+        },
+        ...(!host && { screen: {
+          type: 'string',
+          description: 'Optional exact workspace screen key for native list/search results. A relevance filter only; it does not select a host, filter connector results, or authorize a call.',
+        } }),
+        category: {
+          type: 'string',
+          description: host ? 'Optional list/search category: content or ui. Omit to see all permitted operations.' :
+            'Optional. Filter the "list" action by category (e.g. "media", "messaging", "crm", "commerce", "social", "content", "infra", "research", "ui").',
+        },
+      },
+      required: ['action'],
+    },
+  };
+}

@@ -86,11 +86,51 @@ Auth failure logs include safe `provider`, `action`, `stage`, `code` and optiona
 can be `missing_configuration` / `invalid_request`; use the diagnostic rather
 than assuming a timeout. Never log or paste recovery payloads, OTPs or URLs.
 
-This transport migration introduces no SQL migrations or new outbound queue.
-The existing Zavu webhook admission records are durable, but email lifecycle
-events are still logged, not materialized as per-email delivery receipts.
-Reconcile delivery in Zavu using returned message IDs. General notification
+The general facade is synchronous. Only web documents and bookings with a
+server-verified document context use the queue below. General notification
 caller retries without a stable key are not deduplicated automatically.
+
+## Web document and booking outbox
+
+1. Apply [the forward migration](../supabase/migrations/20261222210000_web_email_delivery.sql)
+   to the shared database via the approved process. No automatic backfill.
+2. Configure the Zavu settings above including the sender ID (required here),
+   `ENCRYPTION_KEY` (at least 32 bytes), `CRON_SECRET`, and webhook signing.
+   Do not rotate encryption keys or sender pins while jobs are waiting. For
+   dedicated auth, provision the same `TRANSACTIONAL_EMAIL_SERVICE_KEY` in the
+   web and API private environment stores. When absent, both default to the
+   canonical service credential. A configured key replaces it on this route only.
+   Deploy API before web; coordinate credential cutover to avoid a mixed-key window.
+3. Verify authenticated `GET /api/internal/transactional-email` from the web
+   environment before enabling traffic. 200 verifies auth/configuration and a
+   queue read, not a provider send. Check the web-mail cron and signed Zavu events.
+4. POST with context returns 202 and the operation ID only after durable admission.
+   The credential authorizes a trusted renderer, not browser traffic. The web
+   verifies actor, RLS and location update access or uses the newly booked task.
+   Context-free requests retain synchronous behavior for old clients.
+
+The sealed envelope is cleared on the single atomic dispatch claim. Next `after`
+dispatches normally; the authenticated minute worker recovers only unclaimed jobs
+(two per tick, no dispatch after 15 minutes). A process lost after claim may leave
+an unsent operation requiring review. Never reset a claim. Technical records retain
+recipient hashes, provider IDs and state history until site deletion. The browser
+can only read document status under RLS; no public booking receipt reads.
+
+Each recipient has a separate receipt. Provider acceptance stamps document audit
+fields; `sent` and `delivered` are distinct. Verified callbacks or read-only
+lookups can recover from a lost acknowledgement. The worker checks up to 12
+receipts per minute at roughly 30s, 2m, 5m, 15m, then 1h and 24h (plus scheduler
+latency). With no provider ID it matches only the latest 100 email messages by
+operation metadata, sender and recipient. No match is not proof of failure.
+Unresolved jobs require review; only evidence can release the pending duplicate
+guard. Transient recipient failures permit a deliberate new send, not blind replay.
+Tune alert routing on `Web email incident` and `notifications_email` telemetry;
+Redis groups each category for 15 minutes when available. Do not route outages
+exclusively through the failing email service. Document failures create one
+in-app notification for the initiating user. Booking failures never cancel a meeting.
+
+Offline validation: `npm run test:transactional-email` and
+`node --test supabase/tests/web-email-delivery.test.mjs`.
 
 Keep transactional traffic isolated from cold outreach. Zavu can hold messages
 for risk review or suspend sending; a separate sender alone does not prove

@@ -29,6 +29,8 @@ Documents are ordered below by relevance and freshness. A dated checkpoint recor
 - [Connectors runtime and API](CONNECTORS.md) — per-account grants, category/skill discovery, pinned REST execution, local migrations and explicit live/deployment gates.
 - [Finder selected-list persistence](FINDER_SELECTED_LISTS.md) — authenticated selected-only creation, atomic append, durable request receipts and worker rollout boundaries.
 
+- [Canvas in Robots](CANVAS_ASSISTANT.md) — direct Assistant operations, request-bound discovery, interactive speech and verified revisions.
+
 - [Assistant video analysis](VIDEO_ANALYSIS_TOOL.md) — configurable frame/audio intervals, transcription, resolution, iterative crop/temporal zoom, safe local extraction and runtime prerequisites.
 
 - [Customer OpenRouter connections](OPENROUTER_CUSTOMER_CONNECTIONS.md) — private encrypted key connection, free catalog discovery, manual policies and forward migration; customer execution activation remains blocked pending full runtime coverage.
