@@ -1,5 +1,7 @@
 # Requirement execution through the canonical assistant
 
+> **Change specification (not deployed):** [RA-1.0 — Requirement autonomy, quality and cost](REQUIREMENT_AUTONOMY_CONTRACT.md) defines the target behavior, release gates and compatibility rules. This page describes the existing path, not evidence that RA-1.0 has shipped.
+
 ## Active code path
 
 `GET /api/cron/requirements-apps` → `runCronAppsWorkflow` → `executeRequirementCycle`

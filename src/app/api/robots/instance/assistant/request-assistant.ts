@@ -84,7 +84,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       if (result?.success === false || result?.result?.ok === false) {
         const failure = JSON.stringify([call.args?.action,name,call.args?.args,code]);
         const typed = typeof code === 'string' && Object.hasOwn(errorCodes,code) ? code as Code : 'invalid_input';
-        if (failure === lastFailure || ['unknown_outcome','version_conflict','stale_selection','transcription_unconfirmed','unavailable',
+        if (failure === lastFailure || ['unknown_outcome','version_conflict','stale_selection','transcription_unconfirmed','speech_retry_unverified','unavailable',
           'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable'].includes(typed) ||
           code === 'TOOL_SCREEN_ACCESS_DENIED' || (write && typed !== 'invalid_input')) {
           fatal = new ScreenError(code === 'TOOL_SCREEN_ACCESS_DENIED' ? 'forbidden' : typed,

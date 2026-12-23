@@ -17,3 +17,16 @@ it('keeps model dispatch outside every Canvas operation and screen adapter', () 
     /chat\.completions|createOpenRouterClient|runScreenTurn|runNativeCanvas|AIAgentExecutor|executeAssistantStep/.test(read(join(operations, name))));
   expect(calls).toEqual([]);
 });
+
+it('keeps user prose out of the speech execution and retry boundaries', () => {
+  const native = read(join(operations,'native.ts'));
+  const card = read(join(operations,'session.ts'));
+  // Literal title and URL selection is separate from interpreting speech intent.
+  const handlers = [native.slice(native.indexOf('function canTranscribe(')),
+    card.slice(card.indexOf('async transcribe('),card.indexOf('hasMediaSample()')),
+    read(join(operations,'speech-retry.ts'))];
+  for (const handler of handlers) {
+    expect(handler.length).toBeGreaterThan(100);
+    expect(handler).not.toMatch(/\b(?:message|initialMessage|speechConsent|requestedSpeech|checkSpeechRequest)\b/);
+  }
+});

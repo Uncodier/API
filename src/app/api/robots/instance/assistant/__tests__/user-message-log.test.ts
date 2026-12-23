@@ -258,6 +258,16 @@ describe('setUserMessageStatus', () => {
     expect(lookup.update).not.toHaveBeenCalled();
   });
 
+  it('binds the retry fingerprint to a protected failed turn in the same fenced update', async () => {
+    const revision=randomUUID(), fingerprint=randomBytes(32).toString('hex');
+    const details={status:'running',lead_bulk_user_session:true,assistant_recovery:{respawnCount:0,revision}};
+    const update=createChain({data:{id:'log'}});
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(update);
+    expect(await setUserMessageStatus('log','failed',0,undefined,fingerprint)).toBe(true);
+    expect(update.update.mock.calls[0][0].details).toEqual({...details,status:'failed',canvas_retry_fingerprint:fingerprint});
+    expect(update.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
+  });
+
   it('saves the waiting plan inside the protected checkpoint in the same fenced completion', async () => {
     const plan = randomUUID(), revision = randomUUID();
     const recovery = { respawnCount: 0, revision, inFlightKind: 'plan', execution: { executionMode: 'harness' } };

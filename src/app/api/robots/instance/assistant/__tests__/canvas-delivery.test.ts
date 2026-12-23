@@ -10,7 +10,8 @@ jest.mock('../request-assistant',()=>({runRequestAssistant:jest.fn()}));
 jest.mock('../assistant-context',()=>({prepareAssistantContext:async()=>({systemPrompt:'Original'})}));
 jest.mock('../request-tools',()=>({requestTools:jest.fn()}));
 jest.mock('../execution-routing',()=>({withAssistantRouting:(_s:any,_r:any,run:any)=>run()}));
-jest.mock('@/lib/canvas/assistant/native',()=>({createNativeCanvasTools:async()=>({inspect:async()=>[],receipt:()=>mockReceipt()})}));
+jest.mock('@/lib/canvas/assistant/native',()=>({createNativeCanvasTools:async()=>({inspect:async()=>[],receipt:()=>mockReceipt(),retryFingerprint:()=>mockRetry()})}));
+const mockRetry=jest.fn();
 const mockReceipt=jest.fn();
 jest.mock('@/lib/database/supabase-client',()=>({supabaseAdmin:{from:jest.fn()}}));
 jest.mock('@/lib/services/robot-instance/assistant-recovery',()=>({assertAssistantRecoveryActive:jest.fn(),initializeAssistantRecovery:async()=>{},markAssistantRecoveryInFlight:async()=>'saved'}));
@@ -26,14 +27,14 @@ beforeEach(()=>{jest.resetAllMocks();(supabaseAdmin.from as jest.Mock).mockRetur
 it('returns private text only in the live response; no model text, document or admission proof in shared logs',async()=>{
   const speech=`Speech excerpt ${randomUUID()}`;jest.mocked(runRequestAssistant).mockResolvedValue({text:speech});
   expect(await executeLiveAsk(request,scope,scope.signal)).toEqual({assistant_response:speech,canvas_private:true,canvas_outcome:'completed'});
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining(noticeLog));
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,details:{...noticeLog.details,event:'canvas_private_reply'}}));
   const log=JSON.stringify(insert.mock.calls);expect(log).not.toContain(speech);expect(log).not.toContain(scope.ownerProof);expect(log).not.toContain(scope.message);
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'completed',0);
 });
 it.each([true,false])('reports only the receipt, without invented prose (changed: %s)',async changed=>{
   const saved={...receipt,changed};mockReceipt.mockResolvedValue(saved);jest.mocked(runRequestAssistant).mockResolvedValue({text:'',receipt:saved});
   expect(await executeLiveAsk(request,scope,scope.signal)).toEqual({canvas_private:true,canvas_receipt:saved,canvas_outcome:'completed'});
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,message:changed?'Robots saved Canvas revision 2.':'Canvas revision 2 was unchanged.'}));
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,details:{...noticeLog.details,event:'canvas_receipt'},message:changed?'Robots saved Canvas revision 2.':'Canvas revision 2 was unchanged.'}));
   expect(JSON.stringify(insert.mock.calls)).not.toContain(id);
 });
 it('delivers a public Canvas diagnostic as an error, not as model text or a shared detail',async()=>{
@@ -43,6 +44,15 @@ it('delivers a public Canvas diagnostic as an error, not as model text or a shar
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'failed',0);
   expect(runRequestAssistant).toHaveBeenCalledTimes(1);
 });
+it('only attaches a no-effect fingerprint to a confirmed failure, never an uncertain or completed turn',async()=>{
+  const fingerprint=randomBytes(32).toString('hex');mockRetry.mockReturnValue(fingerprint);
+  jest.mocked(runRequestAssistant).mockRejectedValueOnce(new ScreenError('decoder_unavailable'))
+    .mockRejectedValueOnce(new ScreenError('unknown_outcome')).mockResolvedValueOnce({text:'Done'});
+  for(let i=0;i<3;i++)await executeLiveAsk(request,scope,scope.signal);
+  expect(jest.mocked(setUserMessageStatus).mock.calls).toEqual([[actionId,'failed',0,undefined,fingerprint],[actionId,'paused',0],[actionId,'completed',0]]);
+  expect(JSON.stringify(insert.mock.calls)).not.toContain(fingerprint);
+});
+
 it('returns a safe actionable denial and the failed stage without private data',async()=>{
   const reason=new ScreenError('forbidden');reason.message=randomUUID();
   jest.mocked(runRequestAssistant).mockImplementationOnce(async input=>{input.stage?.('audio');throw reason;});

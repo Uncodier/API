@@ -139,6 +139,7 @@ export async function markRemoteInstanceError(params: {
 
 export async function setUserMessageStatus(
   logId: string, status: 'completed' | 'failed' | 'paused', expectedGeneration?: number, waitingPlanId?: string,
+  canvasRetryFingerprint?: string,
 ): Promise<boolean> {
   const { data, error } = await supabaseAdmin.from('instance_logs').select('details')
     .eq('id', logId).eq('log_type', 'user_action').single();
@@ -157,7 +158,10 @@ export async function setUserMessageStatus(
     if (typeof revision !== 'string') throw new Error('Failed to save the user message status');
     // Do not overwrite a cancellation or a newer recovery checkpoint after the read.
     const { data: saved, error: saveError } = await supabaseAdmin.from('instance_logs').update({
-      details: { ...data.details, status, ...(waitingPlanId && status === 'completed' && data.details.assistant_recovery.inFlightKind === 'plan' && data.details.assistant_recovery.execution?.executionMode === 'harness' && {
+      details: { ...data.details, status,
+        ...(status==='failed' && expectedGeneration===0 && data.details.lead_bulk_user_session===true &&
+          canvasRetryFingerprint && /^[a-f0-9]{64}$/.test(canvasRetryFingerprint) && {canvas_retry_fingerprint:canvasRetryFingerprint}),
+        ...(waitingPlanId && status === 'completed' && data.details.assistant_recovery.inFlightKind === 'plan' && data.details.assistant_recovery.execution?.executionMode === 'harness' && {
         assistant_recovery: { ...data.details.assistant_recovery, revision: crypto.randomUUID(), waitingPlanId },
       }) },
     }).eq('id', logId).eq('log_type', 'user_action')

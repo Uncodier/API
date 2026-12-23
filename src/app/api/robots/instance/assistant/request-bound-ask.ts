@@ -46,6 +46,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   let stage='discovery';
   let notice='Robots returned a private Canvas response.';
   let delivery:Delivery;
+  let retryFingerprint:(()=>string|undefined)|undefined;
   let document=!input.ordinary;
   try {
     await assertActive();
@@ -69,6 +70,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         if(!input.ordinary || signal.aborted || !(error instanceof ScreenError) || error.code!=='unavailable')throw error;
         return undefined;
       });
+    retryFingerprint=catalog?.retryFingerprint;
     const turn={context,assertActive,signal,vision:catalog,
       tools:catalog?requestTools(catalog,siteId,actorId):async()=>{throw new ScreenError('unavailable');},
       receipt:catalog?.receipt??(async()=>undefined),stage:(value:string)=>{stage=value;}};
@@ -128,8 +130,12 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   // Only a fixed operational notice is shared, never the answer or source.
   const {error} = await supabaseAdmin.from('instance_logs').insert({site_id:siteId,instance_id:instanceId,user_id:actorId,
     parent_log_id:actionId,log_type:'system',level:'info',message:notice,
-    details:{source:'canvas_tool',response_type:'operational_notice',user_log_id:actionId}});
-  if (!await setUserMessageStatus(actionId,delivery.canvas_outcome,0) || error) throw Error('Ask completion not confirmed');
+    details:{source:'canvas_tool',response_type:'operational_notice',user_log_id:actionId,
+      ...(delivery.canvas_outcome==='completed' && {event:delivery.canvas_receipt?'canvas_receipt':'canvas_private_reply'})}});
+  const retry=!error && delivery.canvas_outcome==='failed' && retryFingerprint?.();
+  const settled=retry ? await setUserMessageStatus(actionId,'failed',0,undefined,retry)
+    : await setUserMessageStatus(actionId,delivery.canvas_outcome,0);
+  if (!settled || error) throw Error('Ask completion not confirmed');
   return delivery;
 }
 

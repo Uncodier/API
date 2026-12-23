@@ -3,7 +3,12 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import { fail, writeInput } from './contract';
 import { captionSource, workspaceClip, type mapSpeech } from './timed-captions';
 
-export const speechInput=z.object({mode:z.enum(['transcript','classic','bold']),layer_id:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional()}).strict();
+export const speechInput=z.object({
+  operation:z.enum(['new','retry']).describe('Use retry when repeating a failed attempt, never new as a fallback.'),
+  mode:z.enum(['transcript','classic','bold']),
+  layer_id:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+}).strict();
+export const speechDescription='Transcribe a requested clip once if existing evidence is insufficient. Use operation new for new work or retry for a failed attempt. Mode transcript returns text; classic or bold stages timed captions without saving. Omit layer_id for a single video.';
 export const captionWrite=writeInput.options[1].extend({action:z.literal('apply_captions'),changes:writeInput.options[1].shape.changes.optional()});
 export const captionWriter=z.discriminatedUnion('action',[...writeInput.options,captionWrite]);
 export type StagedCaptions={lines:ReturnType<typeof mapSpeech>;style:'classic'|'bold';layer:string};
@@ -32,20 +37,4 @@ export function combinedSource(row:{html:string},input:z.infer<typeof captionWri
     const original=workspaceClip(row.html,captions.layer,layers),edited=workspaceClip(source,captions.layer,layers);
     if(row.html.slice(original.clip.range.start,original.clip.range.end)!==source.slice(edited.clip.range.start,edited.clip.range.end))fail('invalid_binding');
     return captionSource(edited.doc,captions.lines,captions.style,operation);
- }
-
-/** A narrow affirmative command in the current user message, not tool arguments,
- * selection, source text, history or a model's interpretation of permission.
- * Unknown qualifications and questions require a new explicit request. */
-export function speechConsent(message:string):'transcript'|'captions'|undefined {
-  const text=message.normalize('NFKD').replace(/\p{M}/gu,'').trim().toLowerCase()
-    .replace(/\s+/g,' ').replace(/[.!]+$/,'').replace(/^(?:please|por favor),? /,'')
-    .replace(/^(?:repeat my (?:previous )?instruction|vuelve a ejecutar mi indicacion|repite mi indicacion), /,'');
-  if(/^(?:transcribe (?:the |this |my )?(?:video|clip|audio)|transcribe (?:el |este |mi )?(?:video|audio|clip)|transcribe)(?: please| por favor)?$/.test(text))return 'transcript';
-  const command=/^(?:add|generate|create|agrega(?:me)?|anade(?:me)?|genera(?:me)?|crea(?:me)?) (?:new |timed |nuevos )?(?:captions|subtitles|subtitulos)(?: (?:to (?:the|my|this)|al|a mi|a este) (?:video|clip))?/;
-  const match=text.match(command);
-  if(!match)return;
-  const rest=text.slice(match[0].length);
-  if(!rest || /^(?: please| por favor)$/.test(rest))return 'captions';
-  if(/^,? (?:and|y) (?:add |mete |agrega )?(?:small |pequenas )?(?:explanatory )?(?:animations|animaciones)(?: explicativas)?(?: on top| at the top| encima de la cabeza| en la parte superior(?: explicando lo que hablo en el video)?)?$/.test(rest))return 'captions';
 }

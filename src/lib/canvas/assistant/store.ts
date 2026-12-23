@@ -4,10 +4,12 @@ import { createClient } from '@supabase/supabase-js';
 import { assertAppsPublicKey } from '@/lib/database/apps-public-key';
 import { dbResult, fail, ScreenError, uuid, type Submission } from './contract';
 import type { BindingAttestation } from '../media/binding-challenge';
+import type { PriorAttempt } from './speech-retry';
 
 export interface ScreenStore {
   actor: string;
   verify(): Promise<void>;
+  previousAttempt?(site:string,instance:string,action:string):Promise<PriorAttempt|undefined>;
   downloadVideo?(key:string,size:number,signal:AbortSignal):Promise<Uint8Array>;
   attestBindings?(args: BindingAttestation): Promise<boolean>;
   rpc(name:string, args:Record<string,unknown>): Promise<any>;
@@ -37,6 +39,17 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
   }
   const actor=await actorId();
   return {actor,verify:async()=>{if(await actorId()!==actor) fail('unauthorized');},
+    previousAttempt:async(site,instance,action)=>{
+      // Do not filter out intervening turns, other actors or uncertain results.
+      const {data,error}=await db.from('instance_logs')
+        .select('id,user_id,protected:details->>lead_bulk_user_session,status:details->>status,fingerprint:details->>canvas_retry_fingerprint')
+        .eq('site_id',site).eq('instance_id',instance).eq('log_type','user_action').eq('trusted_user_action',true)
+        .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(2);
+      if(error || data?.length!==2 || data[0].id!==action || data[0].user_id!==actor)return;
+      const prior=data[1];
+      if(prior.user_id!==actor || prior.protected!=='true' || prior.status!=='failed' || typeof prior.fingerprint!=='string')return;
+      return {id:prior.id,fingerprint:prior.fingerprint};
+    },
     downloadVideo:async(key,size,signal)=>{
       if(!Number.isInteger(size)||size<1||size>16777216||!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9]{64}\.(mp4|webm)$/.test(key))fail('asset_unavailable');
       const opts={cache:'no-store',redirect:'error',signal} satisfies RequestInit;

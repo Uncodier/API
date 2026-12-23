@@ -1,4 +1,4 @@
-import { captionWrite, combinedSource, speechConsent, speechInput, type StagedCaptions } from './caption-edit';
+import { captionWrite, combinedSource, speechInput, type StagedCaptions } from './caption-edit';
 import { workspaceClip, workspaceVideos } from './timed-captions';
 import type { LiveOptions } from './live-speech';
 import { SourceRanges } from './source-ranges';
@@ -95,7 +95,7 @@ export class ScreenSession {
         video_count:items.length,videos:items.slice(0,32),videos_truncated:items.length>32});
     }
     const eligible=this.speech && !refs.length && !blocked.has('assets') && !s.screen_read_only &&
-      current.permissions.update && speechConsent(s.message) && original.html.includes('data-workspace-video') &&
+      current.permissions.update && original.html.includes('data-workspace-video') &&
       (await this.store.rpc('read_canvas_features',{p_site_id:s.site_id}))?.transcription===true;
     if(this.recheckSpeech){
       if(!eligible || (!receipt && current.head_version!==resource.version))fail('forbidden');
@@ -111,8 +111,12 @@ export class ScreenSession {
     const {mode,layer_id}=input.data;
     const {current,allowed}=await this.inspect();
     const live=this.speech;
-    if(!live || !current || this.attempted || !allowed.has('transcribe_canvas_video') ||
-       (mode==='transcript')!==(speechConsent(this.request.message)==='transcript'))fail('forbidden');
+    if(!live || !current || this.attempted || !allowed.has('transcribe_canvas_video'))fail('forbidden');
+    // A card has no authenticated preceding Ask action to reconcile.
+    if(input.data.operation==='retry') {
+      this.attempted=true;
+      fail('speech_retry_unverified');
+    }
     const clip=workspaceClip(current.html,layer_id,this.layers());
     if(mode!=='transcript' && (current.bytes>96000 || clip.doc.layers.length>=512))fail('payload_too_large');
     this.attempted=true;this.processing=true;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { listInput, readInput, writeInput } from '@/lib/canvas/assistant/contract';
 import { collectionWriterSchema } from '@/lib/canvas/assistant/collection';
+import { speechInput } from '@/lib/canvas/assistant/caption-edit';
 import { titleInput } from '@/lib/canvas/assistant/native-sources';
 import { mediaInput } from '@/lib/canvas/assistant/media-reader';
 import { EmbeddingsService } from '@/lib/services/embeddings-service';
@@ -27,7 +28,7 @@ const schemas = {
   read_screen_context: z.object({}).strict(),
   read_canvas: readInput,
   read_canvas_media_references: mediaInput,
-  transcribe_canvas_video: z.object({ mode: z.enum(['transcript', 'classic', 'bold']), layer_id: z.string().optional() }).strict(),
+  transcribe_canvas_video: speechInput,
   write_on_canvas: captions,
 };
 const names = Object.keys(schemas);
@@ -54,7 +55,7 @@ beforeEach(() => {
 it('discovers and calls each concrete operation with its exact arguments and private result, never a proxy', async () => {
   const { router, authorize, operations, definitions } = setup();
   const inputs = [{ query: 'Launch' }, { title: 'Launch v 13' }, {}, { canvas_id, version, offset: 8000 },
-    { canvas_id, version, layer_id }, { mode: 'classic', layer_id }, edit];
+    { canvas_id, version, layer_id }, { operation: 'new', mode: 'classic', layer_id }, edit];
   expect(router.name).toBe('tools');
   expect(router.parameters.properties).not.toHaveProperty('screen');
   expect((await router.execute({ action: 'list' })).tools.map((t: any) => t.name)).toEqual(names);
@@ -138,7 +139,8 @@ it('rejects principal overrides on every operation and invalid typed inputs befo
   for (const [name, args] of [
     ['read_screen_context', { thought_process: 'unexpected' }],
     ['resolve_canvas_by_title', {}], ['resolve_canvas_by_title', { title: ['Launch'] }],
-    ['transcribe_canvas_video', { mode: 'invent' }], ['transcribe_canvas_video', { mode: 'bold', prompt: 'edit' }],
+    ['transcribe_canvas_video', { operation: 'new', mode: 'invent' }], ['transcribe_canvas_video', { operation: 'new', mode: 'bold', prompt: 'edit' }],
+    ['transcribe_canvas_video', { mode: 'classic' }], ['transcribe_canvas_video', { operation: 'force', mode: 'classic' }],
     ['write_on_canvas', { ...edit, action: 'replace' }], ['write_on_canvas', { ...edit, changes: JSON.stringify(changes) }],
     ['write_on_canvas', { ...edit, changes: [{ new_text: 'missing original' }] }],
   ]) {
