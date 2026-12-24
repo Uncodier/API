@@ -1,5 +1,7 @@
 # Assistant response lifecycle
 
+> [AA-1.0 — Shared autonomy contract](AGENT_AUTONOMY_CONTRACT.md) specifies the target continuation and recovery model. This page describes the existing lifecycle.
+
 `POST /api/robots/instance/assistant` persists the user action before starting
 the workflow. It passes that server-created log ID into the workflow so the
 same turn is not inserted a second time. A verified interactive direct Ask
@@ -66,7 +68,7 @@ can explain missing information without reading private sources. Outside those
 cases the owned action pauses and SSE reports `ASSISTANT_PRIVATE_CONTEXT_UNAVAILABLE`.
 Do not restart it in a background generation without its private context.
 
-The API observes the workflow status and reads its return value on completion.
+For workflow-only requests the API observes the workflow status and reads its return value on completion.
 It does not return the unused `run.readable`: this workflow writes its output
 to `instance_logs`, not to `getWritable()`. Consumers must handle terminal
 events, disconnected streams, and EOF without a terminal event rather than
@@ -83,6 +85,33 @@ The browser application in the sibling `market-fit` repository has a matching
 SSE consumer and sends assistant requests through its authenticated same-origin
 proxy. Deploy both repositories together. Existing runs are not automatically
 restarted, and older clients that discard SSE data will not show these errors.
+
+## Checkpoint continuation (local AA-1.0 implementation)
+
+Ask, Gear and eligible single-output nodes in `runAssistantWorkflow` do not
+start another workflow on turn 20. A newly acknowledged checkpoint carries
+its exact revision to the next durable begin; a competing lease, changed
+revision, cancellation or failed write does not grant another model call.
+Each begin issues a new `turnId`. Initial dispatch requires a one-use CAS;
+retry ordinals use separate permits. Observations rotate the storage revision,
+not the turn identity. Closing or recovering A cannot clear B's evidence.
+The reader still accepts older `saved` step receipts. Redelivery of old
+`continuing` events is not a new admission.
+
+The winning authenticated direct Ask also starts the same workflow on standby,
+with only the scope and a physical deadline. During live execution each ordinary
+tool batch closes before another one opens. At disconnect or the transport
+cutoff, a clean acknowledged batch can release to the waiting workflow via
+`requestHandoff`. A wake is a hint; a durable timer covers a lost signal. Only
+the current instance owner with a valid site and payer can consume the marker.
+It is not a respawn. A live resource grant, private answer, pending dispatch,
+uncertain effect or editor binding is never transferred. A disconnect revokes
+live delegation; there is no permission to repeat an interrupted operation.
+
+For owned direct conversations the provider-only view omits earlier duplicate
+successful catalog batches with identical arguments and responses. It does
+not remove failed reads, business receipts, changes to schemas/permissions or
+user messages from the checkpoint. This is not a general transcript archive.
 
 ## Bound canvas continuation
 
@@ -121,15 +150,19 @@ replaced by its reference images or all instance assets. Model-authored captions
 and explicit TikTok options remain configurable. Blog-only nodes cannot add a
 social destination. Missing/unsafe Content fails closed.
 
-Checkpoints are JSON-only and limited to 2 MiB of messages, without inline data
-URIs. Oversized/nonserializable context pauses rather than dropping receipts.
+The active window is JSON-only and limited to 2 MiB of messages, without inline
+data URIs. A closed, privacy-projected batch can move into the action-scoped
+archive in the same transaction as the checkpoint. Preserve the user inputs,
+last complete batch and any outstanding restrictions. Oversized indivisible
+or nonserializable context pauses rather than dropping receipts.
 Execution configuration retains its separate 512 KiB limit; the snapshot reserves
 another 64 KiB for recovery metadata and fits within the existing 4 MiB action reader.
 These are safety checks, not an atomic transaction across external providers:
 already-started external requests cannot be undone by a later cancellation.
 No historical rows or respawn counters are reset on rollout. Eligible running
 conversations in the cron discovery window can resume automatically.
-No remote schema migration is required. Deploy the API before relying on recovery.
+The AA candidate requires the [storage and billing migrations](AGENT_AUTONOMY_ROLLOUT.md)
+before its new writers. Do not mix old writers with active segmented turns.
 
 New offline suites cover `node-recovery-workflow`, `recovery-turn-guard`,
 `publish-node-binding`, `bound-recovery`, `bound-respawn`,

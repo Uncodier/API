@@ -10,7 +10,6 @@ import { getActiveInstancePlan, getContinuedPlanStep, getAssistantPlanOwnershipS
 import { persistUserMessageStep, completeUserMessageStep, pauseUserMessageStep, pauseAssistantForCreditsStep } from './persist-and-fail-steps';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { isIncompleteTurn, SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
-import { spawnSilentContinueStep } from './assistant-respawn-steps';
 import type { AssistantSkillSelection } from './skill-selection';
 import { prepareRecoveryStep, guardRecoveryStep, beginRecoveryStep, checkpointRecoveryStep, recoverSettledTurnStep } from './assistant-recovery-steps';
 import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
@@ -23,6 +22,37 @@ import type { AssistantExecutionMode } from './execution-mode';
 function isPlanCreditStop(receipt: { executionStatus: string; creditExhausted?: boolean }) {
   return receipt.executionStatus === 'insufficient_credits' ||
     (receipt.executionStatus === 'exhausted' && receipt.creditExhausted === true);
+}
+
+// A system prompt refresh or media hydration alone is not work. A step may
+// produce several complete model/tool batches; all must be acknowledged.
+function advancedConversation(before: any[], after: any[]) {
+  if (!Array.isArray(after)) return false;
+  const protocol = (rows: any[]) => rows.filter(row => row?.role === 'assistant' || row?.role === 'tool');
+  const previous = protocol(before), current = protocol(after);
+  if (current.length <= previous.length || previous.some((row,i)=>{
+    const next=current[i];
+    return row.role!==next.role || row.tool_call_id!==next.tool_call_id ||
+      JSON.stringify(row.content)!==JSON.stringify(next.content) ||
+      JSON.stringify(row.tool_calls)!==JSON.stringify(next.tool_calls);
+  })) return false;
+  const ids = new Set(previous.filter(row => row.role === 'tool').map(row => row.tool_call_id));
+  const pending = new Set<string>();
+  for (const row of current.slice(previous.length)) {
+    if (row.role === 'tool') {
+      if (!pending.delete(row.tool_call_id) || typeof row.content !== 'string') return false;
+      continue;
+    }
+    if (pending.size) return false;
+    const calls = row.tool_calls ?? [];
+    if (!Array.isArray(calls)) return false;
+    if (!calls.length && !(typeof row.content === 'string' && row.content.trim())) return false;
+    for (const call of calls) {
+      if (!call?.function?.name || typeof call.id !== 'string' || !call.id || ids.has(call.id)) return false;
+      ids.add(call.id); pending.add(call.id);
+    }
+  }
+  return !pending.size;
 }
 
 // Define the workflow step
@@ -40,7 +70,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string }; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+    options?: { requestDeadline?: number; confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string } | undefined; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -59,8 +89,23 @@ export async function runAssistantWorkflow(
   // instead of running the generic model-failure handler against that revision.
   const checkpointPause = { ...blockedResult, execution_status: 'paused', code: 'ASSISTANT_CHECKPOINT_REJECTED',
     message: 'This turn is paused because its latest result could not be saved.' };
-  async function stoppedAfter(write: Promise<Awaited<ReturnType<typeof checkpointRecoveryStep>>>) {
+  let confirmedRevision: string | undefined;
+  let confirmedWindow: unknown[] | undefined;
+  async function stoppedAfter(write: ReturnType<typeof checkpointRecoveryStep> | ReturnType<typeof beginRecoveryStep>) {
     const result = await write.catch(() => 'unconfirmed' as const);
+    if (typeof result === 'object' && result?.status === 'begun' && result.turnId && recoveryScope) {
+      recoveryScope = { ...recoveryScope, turnId: result.turnId };
+      confirmedRevision = undefined;
+      return;
+    }
+    if (typeof result === 'object' && result?.status === 'saved' && result.revision) {
+      confirmedRevision = result.revision;
+      confirmedWindow = result.window;
+      return;
+    }
+    // Legacy persisted step receipts predate revision handoff. Never retain a
+    // previous turn's revision across a begin or a contextual recovery.
+    confirmedRevision = undefined;
     if (result === 'paused') return checkpointPause;
     if (result === 'superseded') return { ...blockedResult, execution_status: 'superseded', message: 'This execution no longer owns the checkpoint.' };
     if (result !== 'saved') throw checkpointUnconfirmed;
@@ -72,7 +117,21 @@ export async function runAssistantWorkflow(
     return { ...blockedResult, execution_status: 'paused', code: 'ASSISTANT_INTERRUPTED_PAUSED',
       reason, message: interruptedPauseMessage(reason) };
   }
+  function pauseForCredits(actionId: string) {
+    const generation = recoveryScope?.generation ?? 0;
+    return recoveryScope?.turnId
+      ? pauseAssistantForCreditsStep(instanceId, siteId, userId, actionId, generation, recoveryScope.turnId)
+      : pauseAssistantForCreditsStep(instanceId, siteId, userId, actionId, generation);
+  }
   try {
+    const handoff = options?.requestDeadline !== undefined;
+    if (handoff) {
+      if (!Number.isSafeInteger(options?.requestDeadline) || !userMessageLogId || message || options?.resumeToken ||
+          options?.confirmedStartId || options?.silentContinue || options?.planControlSession || options?.resumePlanId) return blockedResult;
+      // The live transport wakes this sleep on release. Its deadline covers a
+      // lost wake-up, never a retry permit or a lease on unfinished work.
+      await sleep(new Date(options!.requestDeadline!));
+    }
     const isSilentContinue =
       options?.silentContinue === true || message === SILENT_CONTINUE_PROMPT;
     if (isSilentContinue && (!userMessageLogId || !options?.resumeToken)) return blockedResult;
@@ -100,8 +159,13 @@ export async function runAssistantWorkflow(
       ...(options?.leadBulkUserSession === true ? { leadBulkUserSession: true } : {}),
       ...(options?.executionMode ? { executionMode: options.executionMode } : {}),
       ...(options?.resumePlanId ? { resumePlanId: options.resumePlanId } : {}),
-    }, options?.resumeToken);
+    }, options?.resumeToken, handoff ? true : undefined);
     if (!recovery.ok) return blockedResult;
+    if (handoff) {
+      if (!('message' in recovery) || typeof recovery.message !== 'string' || !recovery.message || !recovery.snapshot) return blockedResult;
+      message = recovery.message;
+    }
+    confirmedRevision = recovery.snapshot?.revision ?? ('revision' in recovery && typeof recovery.revision === 'string' ? recovery.revision : undefined);
     if (recovery.snapshot) {
       const execution = recovery.snapshot.execution;
       customTools = execution.customTools;
@@ -118,7 +182,7 @@ export async function runAssistantWorkflow(
         // The claimed snapshot, not the new request, owns continuation intent.
         modelProfile: execution.modelProfile,
         resumePlanId: execution.resumePlanId, executionMode: execution.executionMode, executionRouting: execution.executionRouting, callerSource: execution.callerSource,
-        connectorIdHint: execution.connectorIdHint, catalogUserSession: execution.catalogUserSession, leadBulkUserSession: execution.leadBulkUserSession };
+        connectorIdHint: execution.connectorIdHint, catalogUserSession: undefined, leadBulkUserSession: undefined };
       recoveryScope.generation = recovery.snapshot.respawnCount;
     }
 
@@ -154,8 +218,11 @@ export async function runAssistantWorkflow(
     options.callerSource === 'interactive' && options.catalogUserSession === true &&
     await bindDirectPromptAgentStep(recoveryScope, context.connectorAgentId) ? true : undefined;
   context.leadBulkUserSession = options?.leadBulkUserSession;
+  if (handoff) context.connectorAgentId = undefined;
   context.connectorIdHint = options?.connectorIdHint;
   context.systemPrompt += privateAskInstruction(context.catalogUserSession === true, context.connectorIdHint);
+  const partialHistory = '\nEarlier completed batches are archived. Use confirmed receipts and recheck missing evidence with authorized reads. Never replay an earlier effect.';
+  if (recovery.snapshot?.history) context.systemPrompt += partialHistory;
   // This capability is neither serialized into a recovery snapshot nor inherited by a child executor.
   context.planControlSession = !isSilentContinue && !recovery.snapshot && !options?.resumeToken && options?.planControlSession === true &&
     options.catalogUserSession === true && options.callerSource === 'interactive' && options.executionMode === 'direct' &&
@@ -175,7 +242,10 @@ export async function runAssistantWorkflow(
     ? { cursorLogId: context.pendingCompaction.cursorLogId, routing: context.executionRouting,
         instanceId, userId, provider: context.executionOptions.provider, model: context.executionOptions.ai_model }
     : undefined;
-  const finishConversation = () => maintenance
+  const enrolled = new Set<string>();
+  const finishConversation = () => enrolled.size && !context.settledRecovery
+    ? completeUserMessageStep(userMessageLogId!, recoveryScope!.generation ?? 0, undefined, maintenance, [...enrolled])
+    : maintenance
     ? completeUserMessageStep(userMessageLogId!, recoveryScope!.generation ?? 0, undefined, maintenance)
     : completeUserMessageStep(userMessageLogId!, recoveryScope!.generation ?? 0);
   const originalSystemPrompt = context.systemPrompt;
@@ -201,26 +271,30 @@ export async function runAssistantWorkflow(
   let messages = [{role:'user',content:userContent}];
   if (recovery.snapshot) messages = recovery.snapshot.messages as typeof messages;
 
-  const MAX_TURNS = 20;
-  let turns = 0;
+  let initialTurn = true;
 
-  while (!isDone && turns < MAX_TURNS) {
-    context.initialPrivatePreflight = turns === 0 && !recovery.snapshot && !context.settledRecovery &&
+  while (!isDone) {
+    context.initialPrivatePreflight = initialTurn && !recovery.snapshot && !context.settledRecovery &&
       context.catalogUserSession && !isSilentContinue && !options?.resumeToken ? true : undefined;
-    const beforeTurn = await stoppedAfter(beginRecoveryStep(recoveryScope, messages));
+    const beforeTurn = await stoppedAfter(confirmedRevision
+      ? beginRecoveryStep(recoveryScope, messages, 'turn', confirmedRevision)
+      : beginRecoveryStep(recoveryScope, messages));
     if (beforeTurn) return beforeTurn;
+    // Pin this invocation to its own permit. A saved step replay of an older
+    // turn must not inherit the next turn's permit through a mutable object.
+    context.recoveryScope = recoveryScope;
     // A native retry re-enters only this step and only with a durable permit.
     // The separate context retry makes a *new* decision for the same user action.
     let stepResult;
     try {
-      stepResult = await processInteractiveAssistantTurn(context, messages);
+      stepResult = await processInteractiveAssistantTurn({ ...context }, messages);
       // A crash between the database commit and the SDK's step_retrying event
       // can redeliver the step before Retry-After. Sleep in the workflow; the
       // next step may only consume the ORIGINAL permit and ordinal.
       while (stepResult.deferredStepRetry) {
         const { stepId, retryAt, attempt }: { stepId: string; retryAt: number; attempt: number } = stepResult.deferredStepRetry;
         await sleep(new Date(retryAt));
-        stepResult = await processInteractiveAssistantTurn(context, messages, stepId, attempt);
+        stepResult = await processInteractiveAssistantTurn({ ...context }, messages, stepId, attempt);
       }
     } catch (error) {
       if (isInsufficientCreditsError(error)) throw error;
@@ -234,6 +308,9 @@ export async function runAssistantWorkflow(
       if (next.status === 'checkpoint_rejected') return checkpointPause;
       if (next.status === 'paused') return interruptedPause('recovery_exhausted');
       if (next.status !== 'ready') return { ...blockedResult, execution_status: next.status };
+      confirmedRevision = next.revision;
+      const { turnId: _spent, ...afterRecovery } = recoveryScope;
+      context.recoveryScope = recoveryScope = afterRecovery;
       // Commit evidence and the deadline *before* sleeping. The next begin
       // rechecks ownership, cancellation and the deadline before dispatch.
       if (typeof stepResult.retryNotBefore === 'number' && stepResult.retryNotBefore > Date.now()) {
@@ -247,7 +324,7 @@ export async function runAssistantWorkflow(
       context.systemPrompt = next.evidenceOnly ? next.interruptionContext : `${originalSystemPrompt}\n\n${next.interruptionContext}`;
       continue;
     }
-    turns++;
+    initialTurn = false;
     if (stepResult.recoveryUnavailable) {
       if (stepResult.recoveryCode === 'private_context_unavailable') {
         const result = await interruptedPause('context_unavailable');
@@ -261,18 +338,37 @@ export async function runAssistantWorkflow(
     }
     if (stepResult.creditExhausted) {
       if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-      const notice = await pauseAssistantForCreditsStep(instanceId, siteId, userId, userMessageLogId, recoveryScope.generation ?? 0);
+      const notice = await pauseForCredits(userMessageLogId);
       return { instance_id: instanceId, success: false, execution_status: 'paused',
         code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: notice.nextResetAt,
         message: notice.message, instance_node_id: instanceNodeId };
     }
     
-    // Update state
-    messages = stepResult.messages;
     isDone = stepResult.isDone && Boolean(stepResult.text?.trim());
+    const startingPlan = context.planControlSession && !context.settledRecovery &&
+      typeof stepResult.requestedPlanId === 'string';
+    // Reject malformed/recycled nonterminal work before replacing the prior
+    // evidence. A pause preserves in-flight observations for reconciliation.
+    if (!isDone && !startingPlan && context.settledRecovery !== 'evidence_only' &&
+        stepResult.resumable !== false && (stepResult.planContextOverflow ||
+          !advancedConversation(messages, stepResult.messages))) {
+      finalResult = stepResult;
+      break;
+    }
+    messages = stepResult.messages;
     context.nodeContinuation = stepResult.continuation;
     const afterTurn = await stoppedAfter(checkpointRecoveryStep(recoveryScope, messages, stepResult.continuation));
     if (afterTurn) return afterTurn;
+    if (confirmedWindow) {
+      messages = confirmedWindow as typeof messages;
+      confirmedWindow = undefined;
+      if (!context.systemPrompt.endsWith(partialHistory)) context.systemPrompt += partialHistory;
+    }
+    const { turnId: _spent, ...afterCheckpoint } = recoveryScope;
+    context.recoveryScope = recoveryScope = afterCheckpoint;
+    if (context.planControlSession && Array.isArray(stepResult.enrolledPlanIds)) {
+      for (const id of stepResult.enrolledPlanIds) enrolled.add(id);
+    }
     if (isDone && stepResult.executionStatus === 'conversation_completed' && context.catalogUserSession && options?.executionMode === 'direct') {
       if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
       await finishConversation();
@@ -293,41 +389,21 @@ export async function runAssistantWorkflow(
     finalResult = stepResult;
     // Host signal, not assistant prose or a serialized tool message. The exact
     // database receipt is independently re-authorized before work can start.
-    if (context.planControlSession && !context.settledRecovery && typeof stepResult.requestedPlanId === 'string') {
+    if (startingPlan) {
       resumePlanId = stepResult.requestedPlanId;
       controlActionId = userMessageLogId;
       break;
     }
-    if (stepResult.executionStatus === 'exhausted' && stepResult.resumable === false) break;
+    if (!isDone && stepResult.resumable === false) break;
   }
 
   // Check for stall/exhaustion before plan execution
   if (!resumePlanId && isIncompleteTurn(finalResult)) {
-    if (finalResult.resumable !== false) {
-      const spawned = await spawnSilentContinueStep({
-        instanceId,
-        siteId,
-        userId,
-        userMessageLogId,
-      });
-      if (spawned) {
-        return {
-        instance_id: instanceId,
-        status: context.instance.status,
-        success: false,
-        execution_status: 'continuing',
-        message: 'Execution respawned due to incomplete turn',
-        assistant_response: finalResult.text,
-        output: finalResult.output,
-        usage: finalResult.usage,
-        instance_node_id: instanceNodeId,
-        };
-      }
-    }
     if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-    await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
+    if (recoveryScope.turnId) await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0, recoveryScope.turnId);
+    else await pauseUserMessageStep(userMessageLogId, recoveryScope.generation ?? 0);
     return { ...blockedResult, execution_status: 'exhausted',
-      message: 'Execution paused without a final answer; original context and completed tool results were retained' };
+      message: 'Execution paused without a safe continuation. Check the last confirmed results before retrying.' };
   }
   // A direct/status/node conversation must not adopt an unrelated plan.
   const inspectPlan = !instanceNodeId && !context.conversationRecoveryOnly && options?.executionMode !== 'direct';
@@ -381,7 +457,9 @@ export async function runAssistantWorkflow(
       try {
         // Plan steps own their continuation; the generic cron must not replay
         // the preceding assistant conversation while a plan performs effects.
-        const beforePlan = await stoppedAfter(beginRecoveryStep(recoveryScope, undefined, 'plan'));
+        const beforePlan = await stoppedAfter(confirmedRevision
+          ? beginRecoveryStep(recoveryScope, undefined, 'plan', confirmedRevision)
+          : beginRecoveryStep(recoveryScope, undefined, 'plan'));
         if (beforePlan) return beforePlan;
         for (const step of stepsToExecute) {
           // Each invocation rechecks its authority and consumes one saved turn.
@@ -418,7 +496,7 @@ export async function runAssistantWorkflow(
           }
           if (isPlanCreditStop(stepResult)) {
             if (!await guardRecoveryStep(recoveryScope)) return blockedResult;
-            const notice = await pauseAssistantForCreditsStep(instanceId, siteId, userId, userMessageLogId, recoveryScope.generation ?? 0);
+            const notice = await pauseForCredits(userMessageLogId);
             return { instance_id: instanceId, success: false, execution_status: 'paused',
               code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: notice.nextResetAt,
               message: notice.message, instance_node_id: instanceNodeId };
@@ -482,9 +560,7 @@ export async function runAssistantWorkflow(
     if (recoveryScope && !await guardRecoveryStep(recoveryScope)) return blockedResult;
     if (error?.name === 'RecoveryError') return blockedResult;
     if (isInsufficientCreditsError(error) && userMessageLogId) {
-      const notice = await pauseAssistantForCreditsStep(
-        instanceId, siteId, userId, userMessageLogId, recoveryScope?.generation ?? 0,
-      );
+      const notice = await pauseForCredits(userMessageLogId);
       return { instance_id: instanceId, success: false, execution_status: 'paused',
         code: 'INSUFFICIENT_CREDITS', next_credit_reset_at: notice.nextResetAt,
         message: notice.message, instance_node_id: instanceNodeId };

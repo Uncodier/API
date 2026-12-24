@@ -124,7 +124,7 @@ turn has no transcript, its original trusted message supplies the starting inten
 
 ## Limits
 
-The message checkpoint holds up to **2 MiB** of UTF-8 JSON (previously 512 KiB).
+The active message window holds up to **2 MiB** of UTF-8 JSON (previously 512 KiB).
 Tool receipts remain complete, without truncation. Execution configuration keeps
 its separate 512 KiB cap, with 64 KiB of snapshot metadata headroom; the existing
 4 MiB action reader can read the entire supported snapshot. Neither limit change
@@ -135,9 +135,10 @@ deployment, while retaining its original history and monotonic generation.
 This policy trades indefinite stalls for autonomous continuation. It does not
 guarantee that the model will never duplicate an external effect. Provider-side
 idempotency and operation-status checks are still necessary for strict duplicate
-prevention (for example, payments or email sends). No production data migration
-is required: metadata is stored in the existing recovery JSON. Deploying the new
-code is required before any production instance uses it.
+prevention (for example, payments or email sends). The local AA candidate
+stores older closed batches separately and links them in recovery JSON. Its
+[storage and billing dependencies](AGENT_AUTONOMY_ROLLOUT.md) must precede
+new writers. The watchdog may not consume a live `requestHandoff` marker.
 
 ## When the watchdog pauses rather than respawns
 

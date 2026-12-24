@@ -61,6 +61,7 @@ function checkActionFields(args: RecordToolParams) {
 export function recordTool(site_id: string, actor_id?: string, beforeEffect?: (operation: unknown) => Promise<void>, planWrite?: PlanRecordWriter) {
   return {
     name: 'record',
+    requestOperation: (args: RecordToolParams) => args.action === 'list' ? 'independent-read' as const : undefined,
     requiredByAction: {
       create: createRequired, bulk_create: batchRequirements(createRequired),
       update: ['record_id'], delete: ['record_id'], search: ['query'],

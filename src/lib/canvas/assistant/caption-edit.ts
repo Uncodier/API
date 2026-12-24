@@ -8,7 +8,7 @@ export const speechInput=z.object({
   mode:z.enum(['transcript','classic','bold']),
   layer_id:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
 }).strict();
-export const speechDescription='Transcribe a requested clip once if existing evidence is insufficient. Use operation new for new work or retry for a failed attempt. Mode transcript returns text; classic or bold stages timed captions without saving. Omit layer_id for a single video.';
+export const speechDescription='Transcribe a requested clip once if existing evidence is insufficient. New speech-based captions include the required transcription. Respect refusals and spending limits; never transcribe for advice or restyling alone. Use operation new for new work or retry for a failed attempt. Never repeat an uncertain charge. Mode transcript returns text; classic or bold stages timed captions without saving. Omit layer_id for a single video.';
 export const captionWrite=writeInput.options[1].extend({action:z.literal('apply_captions'),changes:writeInput.options[1].shape.changes.optional()});
 export const captionWriter=z.discriminatedUnion('action',[...writeInput.options,captionWrite]);
 export type StagedCaptions={lines:ReturnType<typeof mapSpeech>;style:'classic'|'bold';layer:string};

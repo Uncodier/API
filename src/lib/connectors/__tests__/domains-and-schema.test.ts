@@ -15,7 +15,8 @@ test('all bundled skill mappings resolve and unknown categories have an explicit
   expect(getToolkitDomains('unknown', ['Never Reviewed'])).toEqual([]);
   expect(getToolkitDomains('gmail', ['Finance & Accounting'])).toEqual(['communication']);
   expect(getToolkitDomains('new-toolkit', ['HR & Recruiting'])).toEqual(['hr']);
-  expect(getDomainSkills(['hr', 'support'])).toEqual([]);
+  expect(getDomainSkills(['hr'])).toEqual(['makinari-rrhh']);
+  expect(getDomainSkills(['support'])).toEqual([]);
   expect(expandDomainQuery('HR')).toBe('human resources recruiting');
 });
 

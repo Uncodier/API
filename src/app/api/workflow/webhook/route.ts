@@ -57,6 +57,25 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as DbChangePayload;
 
+    // Internal wake-up only; never send queue data to subscriber webhooks or
+    // materialize a workflow occurrence from it. Production remains disabled.
+    if (body?.table === 'assistant_pending_signal') {
+      if (process.env.NODE_ENV !== 'test' || process.env.ASSISTANT_PENDING_REHEARSAL !== '1') {
+        return NextResponse.json({ accepted: false }, { status: 404 });
+      }
+      const { z } = await import('zod');
+      const id = z.string().uuid();
+      const event = z.object({ table:z.literal('assistant_pending_signal'), schema:z.literal('public'),
+        event_id:id, type:z.literal('INSERT'), record:z.object({site_id:id,instance_id:id}).strict() }).strict().safeParse(body);
+      if (!event.success) return NextResponse.json({ accepted: false }, { status: 400 });
+      try {
+        const { processPendingWorkSignal } = await import('@/lib/services/robot-instance/pending-work');
+        const { site_id, instance_id } = event.data.record;
+        await processPendingWorkSignal(site_id,instance_id);
+        return NextResponse.json({ accepted:true }, { status:202 });
+      } catch { return NextResponse.json({ accepted:false }, { status:503 }); }
+    }
+
     if (!body || !('type' in body) || !('table' in body)) {
       return NextResponse.json(
         { success: false, error: { code: 'INVALID_PAYLOAD', message: 'Missing type/table in payload' } },

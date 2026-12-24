@@ -11,6 +11,7 @@ export interface CreditExhaustionNoticeParams {
   eventId: string;
   userMessageLogId?: string | null;
   expectedGeneration?: number;
+  turnId?: string;
   requirementId?: string;
   planId?: string;
   stepId?: string;
@@ -39,9 +40,9 @@ export async function persistCreditExhaustionNotice(
   if (params.expectedGeneration !== undefined && !params.userMessageLogId) {
     throw new RecoveryError('inactive');
   }
-  if (params.userMessageLogId && !await setUserMessageStatus(
-    params.userMessageLogId, 'paused', params.expectedGeneration,
-  )) {
+  if (params.userMessageLogId && !await (params.turnId
+    ? setUserMessageStatus(params.userMessageLogId, 'paused', params.expectedGeneration, undefined, undefined, params.turnId)
+    : setUserMessageStatus(params.userMessageLogId, 'paused', params.expectedGeneration))) {
     throw new RecoveryError('inactive');
   }
 

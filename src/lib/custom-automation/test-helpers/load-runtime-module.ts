@@ -7,7 +7,8 @@ import ts from 'typescript';
 /** Execute the real TS module with an explicit, fail-closed I/O boundary.
  * Works under both Jest ESM and CJS, without loading application/env setup.
  */
-export function loadRuntimeModule<T>(relativePath: string, dependencies: Record<string, unknown>): T {
+export function loadRuntimeModule<T>(relativePath: string, dependencies: Record<string, unknown>,
+  environment: Readonly<Record<string,string>> = {}): T {
   const filename = path.resolve(process.cwd(), relativePath);
   const code = ts.transpileModule(readFileSync(filename, 'utf8'), {
     fileName: filename,
@@ -27,7 +28,7 @@ export function loadRuntimeModule<T>(relativePath: string, dependencies: Record<
       }
       return dependencies[specifier];
     },
-    process: { env: {} },
+    process: { env: { ...environment } },
     console,
     Buffer,
     URL,

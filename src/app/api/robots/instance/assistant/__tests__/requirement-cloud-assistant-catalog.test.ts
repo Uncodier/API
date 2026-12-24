@@ -9,12 +9,13 @@ import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-run
 import * as toolContext from '@/lib/services/tool-execution-context';
 import * as host from '../requirement-host';
 import * as orphanHost from '../orphan-step-host';
+import { revisionTools } from '@/lib/canvas/assistant/revision-access';
 
 const descriptor = (name: string) => ({ name, description: name, parameters: { type: 'object', properties: {} },
   execute: jest.fn(async () => ({ success: true })) });
 
 /** Real catalog and router; every I/O dependency is explicitly inert and the loader rejects unmocked imports. */
-function catalog() {
+function catalog(env:Record<string,string>, verify: (params: Record<string, unknown>) => Promise<boolean>) {
   const filename = 'src/app/api/robots/instance/assistant/assistant-tools.ts';
   const dependencies: Record<string, unknown> = {};
   const source = ts.createSourceFile(filename, readFileSync(resolve(filename), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -30,6 +31,14 @@ function catalog() {
     dependencies[(statement.moduleSpecifier as ts.StringLiteral).text] = exports;
   }
   dependencies['@/lib/services/tool-execution-context'] = toolContext;
+  dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = loadRuntimeModule(
+    'src/app/api/agents/tools/canvas/assistantProtocol.ts', {
+      '../router/tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
+      '@/lib/canvas/assistant/operation': jest.requireActual('@/lib/canvas/assistant/operation'),
+      '@/lib/canvas/assistant/revision-access': {
+        revisionTools: (scope: Parameters<typeof revisionTools>[0], run: toolContext.ToolRun) => revisionTools(scope, run, verify),
+      },
+    }, env);
   dependencies['./deliver-file-tool'] = { deliverFileTool: () => descriptor('deliver_file') };
   // Procurement contributes a catalog fragment rather than one descriptor.
   dependencies['@/lib/procurement/tools'] = { createProcurementTools: () => [] };
@@ -47,10 +56,11 @@ function catalog() {
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
       '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
       './tool-categories': loadRuntimeModule('src/app/api/agents/tools/router/tool-categories.ts', {}),
-      './tool-routing-policy': loadRuntimeModule('src/app/api/agents/tools/router/tool-routing-policy.ts', {}),
+      './tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
       '@/lib/services/embeddings-service': {},
       '../catalog_commerce/batch-admin-tool': { bindCatalogBatchActor: (tool: unknown) => tool },
-      './screen-access': { loadToolScreenAccess: async () => ({ isAdmin: true, blockedScreens: [] }),
+      './screen-access': { ...jest.requireActual('@/app/api/agents/tools/router/screen-access'),
+        loadToolScreenAccess: async () => ({ isAdmin: true, blockedScreens: [] }),
         canUseToolScreen: () => true, assertToolScopeArgs: () => {}, guardToolScreen: (tool: unknown) => tool },
     });
   for (const [path, factory, name] of [
@@ -58,10 +68,10 @@ function catalog() {
     ['instance_history','instanceHistoryTool','instance_history'], ['webSearch','webSearchTool','webSearch'],
   ]) dependencies[`@/app/api/agents/tools/${path}/assistantProtocol`] = { [factory]: () => descriptor(name) };
   dependencies['@/app/api/agents/tools/router/screen-access'] = { guardToolScreen: (tool: unknown) => tool };
-  return loadRuntimeModule<typeof import('../utils')>(filename, dependencies);
+  return loadRuntimeModule<typeof import('../utils')>(filename, dependencies, env);
 }
 
-function fixture(environment?: 'cloud' | 'workspace') {
+function fixture(environment?: 'cloud' | 'workspace',env:Record<string,string>={}) {
   const scope = { siteId: randomUUID(), instanceId: randomUUID(), userId: randomUUID() };
   const requirementId = environment ? randomUUID() : undefined;
   const workspace = ['read_files', 'exec', 'sandbox_run_command', 'deployment_create'].map(descriptor);
@@ -70,14 +80,16 @@ function fixture(environment?: 'cloud' | 'workspace') {
   const createCloudFileTools = jest.fn((_scope: unknown, _assertActive: () => Promise<void>) => cloud);
   const resolveAssistantFileEnvironment = jest.fn(async () => ({ environment, requirementId }));
   const assertAssistantRecoveryActive = jest.fn(async () => {});
-  const executor = jest.fn(async (_messages: unknown, _instance: unknown, _options: any) => ({ messages: [] }));
-  const getTools = jest.fn(catalog().getInstanceAssistantTools);
+  const executor = jest.fn(async (_messages: unknown, _instance: unknown, _options: any) => ({ messages: [] as unknown[] }));
+  const verify = jest.fn(async (_args:Record<string,unknown>)=>true);
+  const getTools = jest.fn(catalog(env, verify).getInstanceAssistantTools);
   const run = loadRuntimeModule<typeof import('../assistant-turn-core')>(
     'src/app/api/robots/instance/assistant/assistant-turn-core.ts', {
       './cancellation-trace': { readCancellationTrace: () => undefined },
       './orphan-step-host': orphanHost,
       'node:crypto': { createHash },
       '@/lib/services/robot-instance/plan-turn-progress': turnProgress,
+      '@/lib/services/robot-instance/paid-search': jest.requireActual('@/lib/services/robot-instance/paid-search'),
       '@/lib/services/ai/customer-routing': { withCustomerOperation },
       './requirement-host': host,
       './execution-routing': { withAssistantRouting: async (_site: string, _ref: unknown, operation: () => Promise<unknown>) => operation() },
@@ -100,7 +112,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
       '@/lib/services/robot-instance/vision-message-images': {
         hydrateMessageImages: async (messages: unknown) => messages, dehydrateMessageImages: (messages: unknown) => messages,
       },
-    }).processAssistantTurn;
+    },env).processAssistantTurn;
   const context: any = { initialMessage: 'Inspect the requested source', systemPrompt: 'Offline system', customTools: [], instance: {},
     executionOptions: { site_id: scope.siteId, instance_id: scope.instanceId, user_id: scope.userId, requirement_id: requirementId },
     recoveryScope: { ...scope, userMessageLogId: randomUUID() } };
@@ -111,7 +123,7 @@ function fixture(environment?: 'cloud' | 'workspace') {
     return { tools, router, names: [...tools.map((tool: any) => tool.name), ...listed.tools.map((tool: any) => tool.name)] };
   };
   return { scope, requirementId, workspace, cloud, createAssistantWorkspaceTools, createCloudFileTools,
-    resolveAssistantFileEnvironment, assertAssistantRecoveryActive, getTools, executor, run, context, exposedNames };
+    resolveAssistantFileEnvironment, assertAssistantRecoveryActive, getTools, executor, run, context, exposedNames, verify };
 }
 
 test.each(['cloud', 'workspace', undefined] as const)('canonical assistant wires persisted %s environment into the real catalog before router closure capture', async environment => {
@@ -150,6 +162,76 @@ test.each(['cloud', 'workspace', undefined] as const)('canonical assistant wires
     expect(f.executor.mock.calls[0][2].system_prompt).toContain('never search both by default');
   }
 });
+
+test.each(['gear','plan','workflow','cloud','workspace'] as const)(
+  'A6: %s keeps both independent reads without taking a live grant from a different action', async mode => {
+    const environment = mode === 'cloud' || mode === 'workspace' ? mode : undefined;
+    const f = fixture(environment);
+    const spoof = descriptor('list_canvases');
+    f.context.callerSource = 'background';
+    f.context.customTools = [spoof];
+    delete f.context.recoveryScope;
+    if (mode === 'gear') f.context.agentType = 'gear';
+    if (mode === 'workflow') f.context.instanceNodeId = randomUUID();
+    if (mode === 'plan') {
+      f.context.executionOptions.plan_id = randomUUID();
+      f.context.customTools.push(descriptor('plan_result'));
+      orphanHost.attachOrphanStepHost(f.context, async () => {});
+    }
+    if (environment) host.attachRequirementAssistantHost(f.context, { environment, assertActive: async () => {},
+      boundary: {} as any, tools: environment === 'cloud' ? f.cloud : f.workspace, refreshContext: async () => 'Owned' });
+    const inspect = jest.fn(async () => [spoof]);
+    const execute = jest.fn();
+    await f.run(f.context, [], undefined, {access:{...f.scope,actionId:randomUUID(),inspect,restricted:()=>false},execute});
+    const { router, names } = await f.exposedNames();
+    expect(names).not.toContain('list_canvases');
+    for (const name of ['record','list_canvases','record_category']) {
+      const result = await router.execute({action:'call',name,args:JSON.stringify({action:'list'})});
+      expect(result).toMatchObject(name === 'list_canvases' ? {success:false,executed:false,code:'TOOL_SCREEN_ACCESS_DENIED'}
+        : {success:true,name});
+    }
+    expect(inspect).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(spoof.execute).not.toHaveBeenCalled();
+    expect(f.executor).toHaveBeenCalledTimes(1);
+  });
+
+test.each(['gear','plan','workflow','cloud','workspace'] as const)(
+  'A6 rehearsal: %s routes revision verification between native reads, without delegating document contents', async mode=>{
+    const environment=mode==='cloud'||mode==='workspace'?mode:undefined;
+    const f=fixture(environment,{NODE_ENV:'test',ASSISTANT_REVISION_REHEARSAL:'1'});
+    const assertActive=jest.fn(async()=>{});
+    const witness:toolContext.ToolRun={host:environment?'requirement':mode==='plan'?'plan':mode==='gear'?'gear':'workflow',
+      stepId:mode==='workflow'||mode==='plan'?'step-1':'',workId:randomUUID(),owner:randomUUID(),generation:0,assertActive};
+    f.context.callerSource='background';
+    delete f.context.recoveryScope;
+    if(environment) host.attachRequirementAssistantHost(f.context,{environment,assertActive,toolRun:witness,
+      boundary:{} as any,tools:environment==='cloud'?f.cloud:f.workspace,refreshContext:async()=>'Owned'});
+    else if(mode==='gear') Object.assign(f.context,{executionMode:'direct',agentType:'gear',
+      recoveryScope:{...f.scope,userMessageLogId:witness.workId,turnId:witness.owner,generation:0}});
+    else {
+      Object.assign(f.context.executionOptions,{plan_id:witness.workId,step_id:witness.stepId});
+      host.attachAssistantStepResult(f.context,()=>undefined,witness);
+      if(mode==='plan') orphanHost.attachOrphanStepHost(f.context,assertActive);
+    }
+    f.executor.mockImplementationOnce(async messages=>({messages:[...(messages as unknown[]),{role:'assistant',content:'Ready.'}]}));
+    await f.run(f.context,[{role:'user',content:'Check the approved revision.'}]);
+    const {router,names}=await f.exposedNames();
+    expect(router.requestLocal).toBeUndefined();
+    expect(names).toContain('verify_canvas_revision');
+    for(const name of ['read_canvas','list_canvases','write_on_canvas']) expect(names).not.toContain(name);
+    const read=(name:string)=>router.execute({action:'call',name,args:name==='verify_canvas_revision'?'{}':'{"action":"list"}'});
+    expect(await read('record')).toMatchObject({success:true});
+    const receipt=await read('verify_canvas_revision');
+    expect(receipt).toMatchObject({success:true,result:{output:{content_read:false,revision_verified:true}}});
+    expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({p_actor:f.scope.userId,p_host:witness.host,
+      p_site:f.scope.siteId,p_instance:f.scope.instanceId,p_work:witness.workId,p_owner:witness.owner,p_step:witness.stepId}));
+    expect(JSON.stringify(receipt)).not.toContain(witness.owner);
+    f.verify.mockResolvedValue(false);
+    expect(await read('verify_canvas_revision')).toMatchObject({executed:false,success:false});
+    expect(await read('record_category')).toMatchObject({success:true});
+    expect(f.executor).toHaveBeenCalledTimes(1);
+  });
 
 test('environment binding lookup failure stops before file factories, routing, or model inference', async () => {
   const f = fixture('cloud');

@@ -34,6 +34,46 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+it('AA-11: removes duplicate discovery batches only on the wire, preserving corrections, changed permissions, failures and write receipts',async()=>{
+  const discovery=(id:string, tools:string[], success=true):Message[]=>[
+    {role:'assistant',tool_calls:[{id,type:'function',function:{name:'tools',arguments:JSON.stringify({action:'list'})}}]},
+    {role:'tool',name:'tools',tool_call_id:id,content:JSON.stringify({success,tools})},
+  ];
+  const names=Array.from({length:80},(_,n)=>`tool_${n}`);
+  const repeated=Array.from({length:30},(_,n)=>discovery(`old-${n}`,names)).flat();
+  const recent=discovery('latest',names);
+  const preserved=[...batch(1,2,'confirmed receipt'),...discovery('denied',[],false),
+    {role:'user' as const,content:'Keep the original destination.'},...discovery('changed',names.slice(2)),...recent];
+  const task={role:'user' as const,content:'Read only'};
+  const messages=[task,...repeated,...preserved];
+  const agent=executor(), create=jest.fn().mockResolvedValue(completion());
+  (agent as any).client.chat.completions.create=create;
+  const result=await agent.act({system,messages,tools:[],conversationContextView:true});
+  expect(create).toHaveBeenCalledTimes(1);
+  const view=create.mock.calls[0][0].messages;
+  expect(view).toEqual([{role:'system',content:system},task,...preserved]);
+  expect(JSON.stringify(view).length).toBeLessThan(JSON.stringify(messages).length/5);
+  expect(result.messages.slice(1,-1)).toEqual(messages);
+});
+
+it('fits owned conversation history before overflow without pruning corrections, latest receipts or durable rows', async () => {
+  capacity(4000, 500);
+  const task = {role: 'user' as const, content: 'Read only.'};
+  const correction = {role: 'user' as const, content: 'Preserve the title.'};
+  const recent = batch(45, 2, 'Latest evidence');
+  const rows = [task, ...batch(0, 3, 'old'.repeat(5000)), correction, ...batch(1, 3, 'old'.repeat(5000)),
+    {role: 'user' as const, content: 'No changes.'}, ...recent];
+  const agent = executor(), create = jest.fn().mockResolvedValue(completion());
+  (agent as any).client.chat.completions.create = create;
+  const result = await agent.act({system, messages: rows, tools: [], conversationContextView: true, enforceContextBudget: true});
+  const view = create.mock.calls[0][0].messages;
+  expect(view.length).toBeLessThan(rows.length);
+  expect(view).toContainEqual(task);
+  expect(view).toContainEqual(correction);
+  expect(view.slice(-recent.length)).toEqual(recent);
+  expect(result.messages.slice(1, -1)).toEqual(rows);
+});
+
 it('fits the real request including schema/reserve; admission retry and billing see the view, durable host and next turn see every receipt', async () => {
   capacity(4500, 900);
   const discarded = randomBytes(32).toString('hex');

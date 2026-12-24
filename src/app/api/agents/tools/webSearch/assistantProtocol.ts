@@ -1,4 +1,5 @@
 import { CreditService } from '@/lib/services/billing/CreditService';
+import { searchKey } from '@/lib/services/robot-instance/paid-search';
 /**
  * Assistant Protocol Wrapper for Web Search Tool
  * Formats the tool for OpenAI/assistant compatibility
@@ -37,7 +38,6 @@ export function webSearchTool(site_id?: string, beforeCharge?: (operation: unkno
       try {
         args = z.object({ query: z.string().trim().min(1).max(8000) }).parse(args);
         if (beforeCharge && !site_id) throw new Error('Missing paid search scope');
-        console.log(`[WebSearchTool] 🌐 Executing web search for: ${args.query}`);
         if (site_id) {
           getWebSearchConfig(); // Admission failure must not charge internal credits.
           const requiredCredits = CreditService.PRICING.WEB_SEARCH;
@@ -46,7 +46,8 @@ export function webSearchTool(site_id?: string, beforeCharge?: (operation: unkno
             throw new Error('Insufficient credits for web search');
           }
           if (beforeCharge) await beforeCharge({ site_id, query: args.query });
-          const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant', { query: args.query, provider: 'azure_bing' });
+          const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant',
+            { query_sha256: searchKey('webSearch', args), provider: 'azure_bing' });
           if (!deduction.success) throw new Error(deduction.error || 'Credit deduction failed');
         }
 
@@ -72,7 +73,7 @@ export function webSearchTool(site_id?: string, beforeCharge?: (operation: unkno
           message: `Successfully performed web search for "${args.query}".`,
         };
       } catch (error: any) {
-        if (!beforeCharge) console.error(`[WebSearchTool] ❌ Error during web search:`, error);
+        if (!beforeCharge) console.error('[WebSearchTool] Search unavailable');
         throw error;
       }
     },
@@ -95,7 +96,6 @@ export function webSearchToolScrapybara(instance: UbuntuInstance, site_id?: stri
     execute: async (args) => {
       try {
         args = z.object({ query: z.string().trim().min(1).max(8000) }).parse(args);
-        console.log(`[WebSearchTool-Scrapybara] 🌐 Executing web search for: ${args.query}`);
         if (site_id) {
           getWebSearchConfig();
           const requiredCredits = CreditService.PRICING.WEB_SEARCH;
@@ -103,7 +103,8 @@ export function webSearchToolScrapybara(instance: UbuntuInstance, site_id?: stri
           if (!hasCredits) {
             throw new Error('Insufficient credits for web search');
           }
-          const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant', { query: args.query, provider: 'azure_bing' });
+          const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant',
+            { query_sha256: searchKey('webSearch', args), provider: 'azure_bing' });
           if (!deduction.success) throw new Error(deduction.error || 'Credit deduction failed');
         }
 
@@ -129,7 +130,7 @@ export function webSearchToolScrapybara(instance: UbuntuInstance, site_id?: stri
           message: `Successfully performed web search for "${args.query}".`,
         };
       } catch (error: any) {
-        console.error(`[WebSearchTool-Scrapybara] ❌ Error during web search:`, error);
+        console.error('[WebSearchTool-Scrapybara] Search unavailable');
         throw error;
       }
     },

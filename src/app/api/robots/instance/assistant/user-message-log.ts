@@ -139,7 +139,7 @@ export async function markRemoteInstanceError(params: {
 
 export async function setUserMessageStatus(
   logId: string, status: 'completed' | 'failed' | 'paused', expectedGeneration?: number, waitingPlanId?: string,
-  canvasRetryFingerprint?: string,
+  canvasRetryFingerprint?: string, expectedTurnId?: string,
 ): Promise<boolean> {
   const { data, error } = await supabaseAdmin.from('instance_logs').select('details')
     .eq('id', logId).eq('log_type', 'user_action').single();
@@ -149,6 +149,7 @@ export async function setUserMessageStatus(
       (data.details?.status === 'paused' && data.details.recovery_pause_reason)) return false;
   if (expectedGeneration !== undefined) {
     if (data.details?.assistant_recovery?.respawnCount !== expectedGeneration || data.details?.assistant_recovery?.lease_token) return false;
+    if (expectedTurnId !== data.details.assistant_recovery.turnId || data.details.assistant_recovery.requestHandoff) return false;
     // Durable retries may finish the remaining error-log/instance writes for this owner.
     if (data.details?.status === status) return true;
     if (data.details?.status !== 'running') return false;
@@ -156,9 +157,20 @@ export async function setUserMessageStatus(
   if (data.details?.assistant_recovery) {
     const revision = data.details.assistant_recovery.revision;
     if (typeof revision !== 'string') throw new Error('Failed to save the user message status');
+    // Completion of a live creator, not delivery of an enrollment RPC reply,
+    // makes a durable queue row eligible. Never settle a newer in-flight turn.
+    let settled;
+    if (status === 'completed' && (expectedTurnId || data.details.assistant_recovery.turnId)) {
+      const {inFlightKind,inFlightSince:_since,turnId,...snapshot}=data.details.assistant_recovery;
+      if(!expectedTurnId || turnId !== expectedTurnId || expectedGeneration!==0 || waitingPlanId || snapshot.turnDispatched ||
+          !snapshot.inFlight || inFlightKind!=='turn' || snapshot.execution?.executionMode!=='direct' ||
+          snapshot.execution?.callerSource!=='interactive' || snapshot.stepRetry) return false;
+      settled={...snapshot,inFlight:false,revision:crypto.randomUUID()};
+    }
     // Do not overwrite a cancellation or a newer recovery checkpoint after the read.
     const { data: saved, error: saveError } = await supabaseAdmin.from('instance_logs').update({
       details: { ...data.details, status,
+        ...(settled && {assistant_recovery:settled}),
         ...(status==='failed' && expectedGeneration===0 && data.details.lead_bulk_user_session===true &&
           canvasRetryFingerprint && /^[a-f0-9]{64}$/.test(canvasRetryFingerprint) && {canvas_retry_fingerprint:canvasRetryFingerprint}),
         ...(waitingPlanId && status === 'completed' && data.details.assistant_recovery.inFlightKind === 'plan' && data.details.assistant_recovery.execution?.executionMode === 'harness' && {

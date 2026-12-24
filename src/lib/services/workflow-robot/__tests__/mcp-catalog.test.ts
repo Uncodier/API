@@ -67,7 +67,7 @@ it('projects the procurement SQL manager requirement even for reads, but not for
 
 it('does not advertise private, host-only or unmapped tools as ordinary Ask even when supplied a definition', () => {
   const names = ['external_skill_lookup', 'activate_coding_agents', 'use_composio_tools', 'connector_gateway',
-    'connector:example:SEARCH', 'read_screen_context', 'read_canvas', 'list_canvases', 'write_on_canvas',
+    'connector:example:SEARCH', 'read_screen_context', 'read_canvas', 'list_canvases', 'write_on_canvas', 'verify_canvas_revision',
     'start_plan', 'pause_plan', 'cancel_plan', 'instance_history', 'plan_result', 'read_session_history',
     'leads_bulk_operations', 'hr_employees', 'harness_inspect', 'sandbox_run_command', 'constructor'];
   const catalog = listMcpCatalog(names.map(name => definition(name)));

@@ -1,5 +1,7 @@
 # Gear independent channel turns
 
+> [AA-1.0 — Shared autonomy contract](AGENT_AUTONOMY_CONTRACT.md) preserves independent channel actions and separates execution from external delivery.
+
 Local implementation checkpoint, 2026-11-30. Deployment and live channel
 acceptance are separate gates; this change does not replay historical tasks.
 
@@ -78,7 +80,16 @@ repair requires no new migration and does not replay previously failed messages.
 
 ### Continuation delivery
 
-Gear continuation uses a channel-aware workflow with the claimed original
+Healthy Gear work now continues from the confirmed revision in the same
+workflow, with no turn-count restart. Each new model step still requires
+the current generation, an active action and a successful in-flight CAS.
+An empty/recycled transcript or non-resumable output is not a new turn.
+The [local AA candidate](AGENT_AUTONOMY_ROLLOUT.md) also fences the individual
+turn across observation writes. Exact public searches share a debit only
+within the same action, including after recovery. A different inbound message
+does not reuse its sibling's receipt. A debit alone never confirms an answer.
+
+Gear **recovery** uses a channel-aware workflow with the claimed original
 arguments and generation. An original wrapper returning `continuing` sends no
 partial answer; the terminal continuation owns delivery. Send guards check the
 exact action, not the most recent message. Legacy unmarked actions retain their

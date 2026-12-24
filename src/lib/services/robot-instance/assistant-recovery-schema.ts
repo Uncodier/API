@@ -11,6 +11,8 @@ export type AssistantRecoveryScope = {
   userMessageLogId: string;
   /** Workflow ownership fence. Initial executions own generation zero. */
   generation?: number;
+  /** Stable only between begin and settlement. Tool observations rotate revision, not this ID. */
+  turnId?: string;
 };
 
 export type AssistantRecoveryExecution = {
@@ -53,6 +55,9 @@ export type AssistantRecoverySnapshot = {
   /** Optional for checkpoints written before heuristic recovery was introduced. */
   inFlightSince?: string;
   inFlightKind?: 'turn' | 'plan';
+  turnId?: string;
+  /** Durable worker consumed the initial admission. Retry ordinals have their own CAS. */
+  turnDispatched?: true;
   /** Terminal step requested user input; protected by the recovery JSON guard. */
   waitingPlanId?: string;
   lastActivityAt?: string;
@@ -64,6 +69,12 @@ export type AssistantRecoverySnapshot = {
   restrictedTurnEvidence?: true;
   /** Action-sticky: a returned tool receipt did not confirm its operational outcome. */
   uncertainToolEffect?: true;
+  /** Exact paid searches of this action. No query, result or account data. */
+  searches?: Record<string, 'started' | 'confirmed'>;
+  /** Most recent immutable segment of closed, privacy-projected batches. */
+  history?: { digest: string; through: number };
+  /** A clean, closed live batch offered to the admitted workflow, not to cron. */
+  requestHandoff?: true;
   /** Per-action budget and restriction; preserved even across generation changes. */
   settledRecovery?: 'context' | 'evidence_only';
   /** Same-run handoff, not a completed checkpoint eligible for a new workflow. */
@@ -177,6 +188,9 @@ export function assertRecoveryScope(scope: AssistantRecoveryScope): void {
   if (scope.generation !== undefined && (!Number.isSafeInteger(scope.generation) || scope.generation < 0)) {
     throw new RecoveryError('invalid_state');
   }
+  if (scope.turnId !== undefined && (typeof scope.turnId !== 'string' || !UUID.test(scope.turnId))) {
+    throw new RecoveryError('invalid_state');
+  }
 }
 
 export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecution {
@@ -249,8 +263,8 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
   const result = cloneRecoveryJson(value, MAX_RECOVERY_SNAPSHOT_BYTES);
   if (!isRecord(result)) throw new RecoveryError('invalid_state');
   onlyKeys(result, ['version', 'revision', 'execution', 'nodeFingerprint', 'messages', 'continuation', 'inFlight', 'respawnCount', 'lease_token',
-    'inFlightSince', 'inFlightKind', 'waitingPlanId', 'lastActivityAt', 'retryNotBefore', 'toolObservations', 'interruptionContext', 'conversationOnly',
-    'stepRetry', 'restrictedTurnEvidence', 'uncertainToolEffect', 'settledRecovery', 'settledTurnPending']);
+    'inFlightSince', 'inFlightKind', 'turnId', 'turnDispatched', 'waitingPlanId', 'lastActivityAt', 'retryNotBefore', 'toolObservations', 'interruptionContext', 'conversationOnly',
+    'stepRetry', 'restrictedTurnEvidence', 'uncertainToolEffect', 'settledRecovery', 'settledTurnPending', 'searches', 'history', 'requestHandoff']);
   if (result.version !== 1 || typeof result.revision !== 'string' || !UUID.test(result.revision) || typeof result.inFlight !== 'boolean' ||
       !Number.isSafeInteger(result.respawnCount) || (result.respawnCount as number) < 0 ||
       ('lease_token' in result && (typeof result.lease_token !== 'string' || !UUID.test(result.lease_token)))) {
@@ -266,6 +280,9 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
   if ('inFlightKind' in result && result.inFlightKind !== 'turn' && result.inFlightKind !== 'plan') {
     throw new RecoveryError('invalid_state');
   }
+  if ('turnId' in result && (!result.inFlight || result.inFlightKind !== 'turn' ||
+      typeof result.turnId !== 'string' || !UUID.test(result.turnId))) throw new RecoveryError('invalid_state');
+  if ('turnDispatched' in result && (result.turnDispatched !== true || !result.turnId)) throw new RecoveryError('invalid_state');
   if ('settledRecovery' in result && result.settledRecovery !== 'context' && result.settledRecovery !== 'evidence_only') {
     throw new RecoveryError('invalid_state');
   }
@@ -274,6 +291,14 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
   }
   if ('restrictedTurnEvidence' in result && result.restrictedTurnEvidence !== true) throw new RecoveryError('invalid_state');
   if ('uncertainToolEffect' in result && result.uncertainToolEffect !== true) throw new RecoveryError('invalid_state');
+  if ('searches' in result && (!isRecord(result.searches) || Object.entries(result.searches).some(([digest, state]) =>
+      !/^[a-f0-9]{64}$/.test(digest) || (state !== 'started' && state !== 'confirmed')))) throw new RecoveryError('invalid_state');
+  if ('history' in result) {
+    const head = result.history;
+    if (!isRecord(head) || typeof head.digest !== 'string' || !/^[a-f0-9]{64}$/.test(head.digest) ||
+        !Number.isSafeInteger(head.through) || (head.through as number) < 1) throw new RecoveryError('invalid_state');
+    onlyKeys(head, ['digest', 'through']);
+  }
   if ('stepRetry' in result) {
     const retry = result.stepRetry;
     if (!isRecord(retry) || !isRecoveryStepId(retry.stepId) || !result.inFlight || result.inFlightKind !== 'turn' ||
@@ -313,6 +338,12 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
     }
   }
   const execution = parseRecoveryExecution(result.execution);
+  if ('requestHandoff' in result && (result.requestHandoff !== true || result.inFlight || result.lease_token ||
+      result.respawnCount !== 0 || result.stepRetry || result.settledRecovery || result.retryNotBefore ||
+      result.restrictedTurnEvidence || result.uncertainToolEffect || execution.callerSource !== 'interactive' ||
+      execution.executionMode !== 'direct' || !execution.catalogUserSession || execution.instanceNodeId ||
+      execution.connectorIdHint || execution.customTools.length || execution.approvedImport || execution.agentType ||
+      execution.useSdkTools || execution.toolOverrides || !execution.executionRouting)) throw new RecoveryError('invalid_state');
   if (execution.instanceNodeId
     ? typeof result.nodeFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(result.nodeFingerprint)
     : 'nodeFingerprint' in result) throw new RecoveryError('invalid_state');

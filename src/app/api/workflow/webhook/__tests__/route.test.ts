@@ -7,6 +7,8 @@ const from = jest.fn();
 const getInstance = jest.fn();
 const fireWorkflowDispatch = jest.fn();
 const isInternalServiceRequest = jest.fn();
+const pending = jest.fn();
+jest.unstable_mockModule('@/lib/services/robot-instance/pending-work', () => ({processPendingWorkSignal:pending}));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from } }));
 jest.unstable_mockModule('@/lib/services/workflow-service', () => ({ WorkflowService: { getInstance } }));
 jest.unstable_mockModule('@/lib/services/workflow-robot/dispatch', () => ({ fireWorkflowDispatch }));
@@ -25,6 +27,28 @@ describe('POST /api/workflow/webhook', () => {
       runId: 'run-1',
     });
     getInstance.mockReturnValue({ executeWorkflow });
+  });
+
+  it('only routes authenticated test signals by site/instance, never as subscriber or workflow events', async () => {
+    const env = process.env;
+    const record = {site_id:randomUUID(),instance_id:randomUUID()};
+    const send = (extra={}) => POST(new NextRequest('https://example.test/api/workflow/webhook',{
+      method:'POST',body:JSON.stringify({table:'assistant_pending_signal',type:'INSERT',schema:'public',event_id:randomUUID(),
+        record:{...record,...extra}}),
+    }));
+    try {
+      process.env = {...env, ASSISTANT_PENDING_REHEARSAL:'0'};
+      expect((await send()).status).toBe(404);
+      process.env.ASSISTANT_PENDING_REHEARSAL='1';
+      isInternalServiceRequest.mockReturnValueOnce(false);
+      expect((await send()).status).toBe(401);
+      expect((await send({user_id:randomUUID()})).status).toBe(400);
+      expect((await send()).status).toBe(202);
+      expect(pending.mock.calls).toEqual([[record.site_id,record.instance_id]]);
+      expect(fireWorkflowDispatch).not.toHaveBeenCalled();
+      expect(from).not.toHaveBeenCalled();
+      expect(getInstance).not.toHaveBeenCalled();
+    } finally {process.env=env;}
   });
 
   it('rejects a spoofed tenant event before reading its body or executing workflows', async () => {

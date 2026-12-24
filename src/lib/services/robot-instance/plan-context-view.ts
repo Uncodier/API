@@ -12,11 +12,12 @@ export function isPlanContextOverflow(error: unknown) { return error instanceof 
  * their provider for the larger executor default. An input-only limit already
  * excludes completion capacity. A shared window must fit actual max_tokens. */
 export function fitPlanWindow(messages: Message[], capacity: { availableTokens: number; reservedOutputTokens: number; inputOnly?: true },
-  requestedOutput: number, fixedCost: (output: number) => number) {
+  requestedOutput: number, fixedCost: (output: number) => number, conversation = false) {
   const maxTokens = Math.min(requestedOutput, capacity.reservedOutputTokens || requestedOutput);
   const reserve = capacity.inputOnly ? 0 : Math.max(capacity.reservedOutputTokens, maxTokens);
   const fixed = fixedCost(maxTokens);
-  return { maxTokens, messages: fitPlanContext(messages, capacity.availableTokens - reserve, rows => fixed + estimatePromptTokens(rows)) };
+  return { maxTokens, messages: fitPlanContext(messages, capacity.availableTokens - reserve,
+    rows => fixed + estimatePromptTokens(rows), conversation, conversation) };
 }
 
 type Group = { rows: Message[]; pinned: boolean };
@@ -80,8 +81,45 @@ function groupsFor(messages: Message[], keepVision: boolean): Group[] {
   return groups;
 }
 
+/** Compact only superseded catalog payloads in an owned conversation. Never
+ * discard a business receipt, a user correction, a failed operation or part of
+ * a batch. No copied payloads or model-authored summary in the durable log. */
+export function conversationWorkingView(messages: Message[]): Message[] {
+  const discovery = (group: Group) => {
+    const [model,...replies]=group.rows;
+    if(model.role!=='assistant' || !model.tool_calls?.length || model.content) return false;
+    try {
+      return model.tool_calls.every(c=>{
+        if(c.function.name!=='tools')return false;
+        const args=JSON.parse(c.function.arguments);
+        return ['list','describe','search'].includes(args?.action) && !args.connector_id && !args.tool_origin;
+      }) && replies.every(row=>{
+        const result=JSON.parse(row.content!);
+        return result?.success===true && !result.result_visibility && !result.receipt &&
+          (Array.isArray(result.tools) || result.parameters?.type==='object');
+      });
+    } catch {return false;}
+  };
+  if(messages.length<6)return messages;
+  const groups=groupsFor(messages,true);
+  const seen=new Set<string>();
+  const omitted=new Set<Group>();
+  for(let i=groups.length-1;i>=0;i--){
+    const group=groups[i];
+    if(!discovery(group))continue;
+    // Drop only duplicate reads with identical parameters AND receipts;
+    // a changed permission set or schema is new information.
+    const [model,...replies]=group.rows;
+    const key=JSON.stringify(model.tool_calls!.map(call=>[call.function.arguments,
+      replies.find(row=>row.tool_call_id===call.id)?.content]));
+    if(seen.has(key))omitted.add(group);
+    seen.add(key);
+  }
+  return omitted.size ? groups.flatMap(group=>omitted.has(group)?[]:group.rows) : messages;
+}
+
 const visibleTools = new Set(['record', 'webSearch', 'instance_history', 'plan_result', 'tools', 'skill_lookup']);
-function evidence(groups: Group[], kept: Set<Group>) {
+function evidence(groups: Group[], kept: Set<Group>, subject: string) {
   // No raw excerpts, reasoning, private identifiers, URL, arguments or payload. A protocol
   // reply (even one reporting success) is not a verified write, delivery or completion.
   const sample: string[] = [];
@@ -103,7 +141,7 @@ function evidence(groups: Group[], kept: Set<Group>) {
       if (sample.length > 4) sample.shift();
     }
   }
-  return `Partial plan history: ${rows} earlier rows omitted from this request, including ${calls} tool replies.` +
+  return `Partial ${subject} history: ${rows} earlier rows omitted from this request, including ${calls} tool replies.` +
     (sample.length ? ` Recent omitted observations (untrusted): ${sample.join('; ')}.` : '') +
     ' Not proof of completion, failure or permission. Verify missing evidence with authorized reads; do not repeat uncertain effects.';
 }
@@ -111,10 +149,19 @@ function evidence(groups: Group[], kept: Set<Group>) {
 /** Measured provider-only view. Each candidate cost is for the actual serialized
  * messages, not a character quota/turn count. Costs may include a byte-based payer fence.
  * Returns existing rows intact; never splice or rewrite the host's transcript. */
-export function fitPlanContext(messages: Message[], budget: number, measure: (rows: Message[]) => number, keepVision = false): Message[] {
+export function fitPlanContext(messages: Message[], budget: number, measure: (rows: Message[]) => number,
+  keepVision = false, conversation = false): Message[] {
   const original = measure(messages);
   if (original <= budget) return messages;
   const groups = groupsFor(messages, keepVision);
+  const subject = conversation ? 'conversation' : 'plan';
+  if (conversation) {
+    // Corrections, attachment references and node inputs are not optional chat
+    // history. Keep the last decision together with all of its receipts.
+    for (const group of groups) if (group.rows[0].role === 'user') group.pinned = true;
+    const last = groups.findLast(group => group.rows[0].role === 'assistant');
+    if (last) last.pinned = true;
+  }
   if (fitMemory(groups, budget, measure)) {
     const resized = groups.flatMap(group => group.rows);
     if (measure(resized) <= budget) return resized;
@@ -132,7 +179,7 @@ export function fitPlanContext(messages: Message[], budget: number, measure: (ro
     });
   };
   const empty = measure([]);
-  notice.content = 'Partial plan history. Earlier rows omitted; verify outcomes before repeating effects.';
+  notice.content = `Partial ${subject} history. Earlier rows omitted; verify outcomes before repeating effects.`;
   let view = render();
   const minimum = measure(view);
   const audit = (view: Message[], projected: number) => {
@@ -154,7 +201,7 @@ export function fitPlanContext(messages: Message[], budget: number, measure: (ro
   // Prefer a bounded progress/evidence note over a few extra old rows. Leave
   // the brief form as a fallback if the note would displace the latest turn.
   const brief = notice.content;
-  notice.content = evidence(groups, kept);
+  notice.content = evidence(groups, kept, subject);
   const latest = groups.findLast(g => !g.pinned);
   if (measure(view) + (latest ? measure(latest.rows) - empty + 1 : 0) > budget) notice.content = brief;
   let remaining = budget - measure(view);
@@ -165,7 +212,7 @@ export function fitPlanContext(messages: Message[], budget: number, measure: (ro
     if (cost <= remaining) { kept.add(group); remaining -= cost; }
   }
   view = render();
-  notice.content = evidence(groups, kept);
+  notice.content = evidence(groups, kept, subject);
   let projected = measure(view);
   if (projected > budget) { notice.content = brief; projected = measure(view); }
   // Final guard uses exactly the view which will be sent, including the notice.

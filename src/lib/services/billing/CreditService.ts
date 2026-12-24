@@ -6,7 +6,9 @@ import { platformT } from '@/lib/i18n/email-messages/platform';
 import { EmailSendService } from '@/lib/services/email/EmailSendService';
 import { formatCreditExhaustionNotice, InsufficientCreditsError } from './credit-exhaustion-message';
 import type { CreditExhaustionNotice } from './credit-exhaustion-message';
-import { requirementChargeMetadata } from './requirement-charge-context';
+import { requirementChargeMetadata, requirementToolAdmission } from './requirement-charge-context';
+import { takeSearchCharge } from './search-charge-context';
+import { AssistantExecutionBoundaryError } from '../robot-instance/assistant-execution-boundary';
 import { spendableCreditBalance } from './spendable-credit-balance';
 
 // Preserve the existing import path and error identity without coupling pure helpers to I/O.
@@ -15,7 +17,7 @@ export { InsufficientCreditsError } from './credit-exhaustion-message';
 export class CreditService {
   /**
    * Automatically notifies the site owner via email when insufficient credits prevent an operation.
-   * Reserves at most one attempt per site per 24h and three per recipient per 10m.
+   * One attempt per shortage, at most one per recipient and site in 24 hours.
    * Durable admission happens before dispatch, including failed/unconfirmed sends.
    */
   private static async notifyInsufficientCredits(siteId: string, required: number, available: number): Promise<void> {
@@ -65,166 +67,40 @@ export class CreditService {
       }
 
       const ownerEmail = userData.user.email.trim().toLowerCase();
-      const ownerName = userData.user.user_metadata?.name || userData.user.user_metadata?.full_name || 'Site Owner';
-      const siteName = site.name || 'Your Site';
+      const ownerName = userData.user.user_metadata?.name || userData.user.user_metadata?.full_name;
+      const siteName = site.name || 'Makinari';
       const locale = await resolveEmailLocale({ siteId, userId: site.user_id });
+      const billingUrl = new URL('/billing', process.env.NEXT_PUBLIC_APP_URL || 'https://app.makinari.com').href;
+      const t = (key: string) => platformT(locale, `billing.insufficient_credits.${key}`, { siteName });
+      const subject = t('subject');
+      const hello = ownerName ? platformT(locale, 'common.hello', { name: ownerName }) : platformT(locale, 'common.hello_generic');
+      const body = t('body');
+      const escape = (text: string) => EmailSendService.escapeHtml(text);
+      const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+      const amount = (value: number) => value > 0 && value < 0.0001 ? `< ${format.format(0.0001)}` : format.format(value);
+      const row = (key: string, value: number) => `<tr>
+        <td style="padding:12px;color:#475569">${escape(t(key))}</td>
+        <td align="right" style="padding:12px;font-weight:bold">${escape(amount(value))}</td></tr>`;
+      const emailHtml = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1"></head>
+        <body style="margin:0;padding:24px 12px;background:#f1f5f9;color:#172033;font:16px/1.55 Arial,sans-serif">
+        <div style="max-width:520px;margin:auto;background:white;border-radius:16px;padding:28px">
+          <strong style="color:#047857">${escape(siteName)}</strong>
+          <h1 style="font-size:24px;margin:16px 0">${escape(t('title'))}</h1>
+          <p>${escape(hello)}</p><p>${escape(body)}</p>
+          <table width="100%" cellspacing="0" style="background:#f8fafc;border-radius:8px;font-size:15px">
+            ${row('available', available)}${row('required', required)}
+          </table>
+          <a href="${EmailSendService.escapeAttr(billingUrl)}" style="display:inline-block;margin-top:24px;padding:12px 20px;background:#047857;color:white;text-decoration:none;border-radius:8px;font-weight:bold">${escape(t('cta'))}</a>
+        </div></body></html>`;
 
-      // 3. Construct the HTML email
-      const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://app.uncodie.com';
-      const billingUrl = `${baseUrl}/billing`;
-      const title = platformT(locale, 'billing.insufficient_credits.title');
-      const body = platformT(locale, 'billing.insufficient_credits.body', {
-        required,
-        available,
-      });
-      const subject = platformT(locale, 'billing.insufficient_credits.subject', { siteName });
-      const hello = platformT(locale, 'common.hello', { name: ownerName });
-      
-      const emailHtml = `
-      <!DOCTYPE html>
-      <html lang="${locale}">
-      <head>
-        <meta charset="utf-8">
-        <style>
-        :root { color-scheme: light only; }
-
-    .email-header {
-      background-color: #1e1e2d !important;
-      background-image: linear-gradient(#1e1e2d, #1e1e2d) !important;
-    }
-    .email-header-title,
-    .email-header h1 {
-      color: #f0f0f5 !important;
-      -webkit-text-fill-color: #f0f0f5 !important;
-    }
-    .email-header-sub,
-    .email-header p {
-      color: #a1a1aa !important;
-      -webkit-text-fill-color: #a1a1aa !important;
-    }
-
-    .email-card {
-      background-color: #ffffff !important;
-      background-image: linear-gradient(#ffffff, #ffffff) !important;
-      color: #111111 !important;
-    }
-
-    .email-heading {
-      color: #111111 !important;
-      -webkit-text-fill-color: #111111 !important;
-    }
-    .email-text {
-      color: #111111 !important;
-      -webkit-text-fill-color: #111111 !important;
-    }
-    .email-muted,
-    .email-subtle {
-      color: #52525b !important;
-      -webkit-text-fill-color: #52525b !important;
-    }
-
-    .email-panel {
-      background-color: #f0f0f5 !important;
-      background-image: linear-gradient(#f0f0f5, #f0f0f5) !important;
-      border: 1px solid #e4e4e7 !important;
-      color: #111111 !important;
-    }
-    .email-panel,
-    .email-panel .email-text,
-    .email-panel .email-heading,
-    .email-panel div,
-    .email-panel p,
-    .email-panel span:not(.email-badge):not(.email-cta-label),
-    .email-panel strong {
-      color: #111111 !important;
-      -webkit-text-fill-color: #111111 !important;
-    }
-
-    .email-code-box {
-      background-color: #f4ffe5 !important;
-      background-image: linear-gradient(#f4ffe5, #f4ffe5) !important;
-      border: 1px solid #c6f08a !important;
-    }
-    .email-code-label {
-      color: #3f6212 !important;
-      -webkit-text-fill-color: #3f6212 !important;
-    }
-    .email-code-value {
-      color: #111111 !important;
-      -webkit-text-fill-color: #111111 !important;
-    }
-
-    .email-label {
-      color: #3f6212 !important;
-      -webkit-text-fill-color: #3f6212 !important;
-      font-weight: 600 !important;
-    }
-
-    .email-badge {
-      display: inline-block !important;
-      background-color: #90ff17 !important;
-      background-image: linear-gradient(#90ff17, #90ff17) !important;
-      box-shadow: inset 0 0 0 999px #90ff17 !important;
-      color: #000000 !important;
-      -webkit-text-fill-color: #000000 !important;
-      border: 0 !important;
-    }
-
-    .email-link {
-      color: #000000 !important;
-      -webkit-text-fill-color: #000000 !important;
-    }
-
-    .email-cta-td {
-      background-color: #000000 !important;
-      background-image: linear-gradient(#000000, #000000) !important;
-      box-shadow: inset 0 0 0 999px #000000 !important;
-    }
-    .email-cta {
-      background-color: #000000 !important;
-      background-image: linear-gradient(#000000, #000000) !important;
-      box-shadow: inset 0 0 0 999px #000000 !important;
-      color: #ffffff !important;
-      -webkit-text-fill-color: #ffffff !important;
-      border: 0 !important;
-    }
-    .email-cta-label,
-    .email-cta span {
-      color: #ffffff !important;
-      -webkit-text-fill-color: #ffffff !important;
-    }
-        
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <h2 style="margin: 0; color: #991b1b;">${EmailSendService.escapeHtml(title)}</h2>
-          </div>
-          <div class="content">
-            <p>${EmailSendService.escapeHtml(hello)}</p>
-            <p>${EmailSendService.escapeHtml(body)}</p>
-            <p><strong>${EmailSendService.escapeHtml(siteName)}</strong></p>
-            <div class="stats">
-              <p style="margin: 5px 0;"><strong>${required}</strong> / ${available}</p>
-            </div>
-            <div style="text-align: center;">
-              <a href="${EmailSendService.escapeAttr(billingUrl)}" class="button">Billing</a>
-            </div>
-          </div>
-        </div>
-      </body>
-      </html>
-      `;
-
-      // 4. Atomically reserve both rolling limits before contacting the provider.
-      // Never derive the identity from credit amounts: repeated blocked operations
-      // with different costs must still share the site's 24-hour cooldown.
+      // Reserve before sending. A failed or ambiguous delivery never releases the gate.
       const { data: admission, error: admissionError } = await supabaseAdmin.rpc(
         'claim_insufficient_credit_email', {
           p_site_id: siteId,
           p_recipient_hash: createHash('sha256').update(ownerEmail).digest('hex'),
           p_owner_id: site.user_id,
+          p_required: required,
         },
       );
       if (admissionError || !admission || typeof admission.acquired !== 'boolean'
@@ -371,13 +247,43 @@ export class CreditService {
       return { success: false, error: 'Invalid siteId or amount' };
     }
 
-    const { data, error } = await supabaseAdmin.rpc('deduct_credits', {
+    const admission = requirementToolAdmission(siteId);
+    const operation = transactionType === 'web_search' ? takeSearchCharge(siteId,metadata.query_sha256) : undefined;
+    const params = {
+      ...admission?.scope,
       p_site_id: siteId,
       p_amount: amount,
       p_type: transactionType,
       p_description: description,
       p_metadata: { ...metadata, ...requirementChargeMetadata(siteId) }
-    });
+    };
+    const { data, error } = await (async () => {
+      if (operation) {
+        try {
+          return await supabaseAdmin.rpc('admit_assistant_search_charge', { ...params, p_operation:operation,
+            p_requirement_id:admission?.scope.p_requirement_id ?? null, p_session_id:admission?.scope.p_session_id ?? null,
+            p_run_id:admission?.scope.p_run_id ?? null, p_generation:admission?.scope.p_generation ?? null });
+        } catch {
+          if (admission) return admission.stop(false);
+          throw new AssistantExecutionBoundaryError('tool_billing_unconfirmed');
+        }
+      }
+      if (!admission) return supabaseAdmin.rpc('deduct_credits', params);
+      try { return await supabaseAdmin.rpc('deduct_requirement_tool_credits', params); }
+      catch { return admission.stop(false); }
+    })();
+    if (operation && (error || data?.operation !== operation ||
+        !(data?.success === true && data.admitted === true || data?.success === false && data.admitted === false &&
+          (data.state === 'requirement_budget_insufficient' || data.error === 'Insufficient credits')))) {
+      if (admission) return admission.stop(false);
+      throw new AssistantExecutionBoundaryError('tool_billing_unconfirmed');
+    }
+    if (admission && (error || data?.success !== true)) {
+      if (!error && data?.success === false && data.state === 'requirement_budget_insufficient' && data.required === amount) {
+        return admission.stop(true);
+      }
+      if (error || data?.success !== false || data.error !== 'Insufficient credits') return admission.stop(false);
+    }
 
     if (error) {
       console.error(`[CreditService] RPC Error during deduction:`, error);

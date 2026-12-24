@@ -6,7 +6,7 @@ import * as contextModule from '@/lib/services/tool-execution-context';
 import { SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
 import { OpenRouterBillingError, RequirementCreditsExhaustedError } from '@/lib/services/billing/openrouter-usage-billing';
-import { attachAssistantStepResult } from '../requirement-host';
+import { attachAssistantStepResult, readToolRun } from '../requirement-host';
 import { createAssistantStepResult } from '../step-result';
 import { orphanToolPolicy } from '../orphan-step-host';
 import { turn, siteId, instanceId, nodeId } from './assistant-turn-fixture';
@@ -292,7 +292,7 @@ describe('assistant private execution context wiring', () => {
         '@/lib/services/robot-instance/assistant-recovery': { releaseFailedAssistantTurn: jest.fn() },
         '@/lib/services/robot-instance/assistant-recovery-schema': { RecoveryError },
         './assistant-turn-retry': { settledTurnRetry: () => undefined },
-        './requirement-host': { readRequirementAssistantHost: () => undefined },
+        './requirement-host': { readRequirementAssistantHost: () => undefined, readToolRun },
       });
     const context = {} as Parameters<typeof processAssistantTurn>[0];
     const messages: Parameters<typeof processAssistantTurn>[1] = [];

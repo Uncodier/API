@@ -42,26 +42,30 @@ export async function markAssistantFailedStep(
 }
 
 export async function completeUserMessageStep(logId: string, expectedGeneration?: number, waitingPlanId?: string,
-  maintenance?: HistoryMaintenance): Promise<void> {
+  maintenance?: HistoryMaintenance, enrolledPlanIds?:string[]): Promise<void> {
   'use step';
   const saved = await setUserMessageStatus(logId, 'completed', expectedGeneration, waitingPlanId);
   if (expectedGeneration !== undefined && !saved) throw new RecoveryError('inactive');
   if (saved && maintenance && expectedGeneration === 0 && !waitingPlanId) scheduleHistoryMaintenance(logId, maintenance);
+  if (saved && expectedGeneration===0 && !waitingPlanId && enrolledPlanIds?.length) {
+    const { notifyEnrolledPlans } = await import('./enrollment-event');
+    await notifyEnrolledPlans(enrolledPlanIds);
+  }
 }
 
-export async function pauseUserMessageStep(logId: string, expectedGeneration?: number): Promise<void> {
+export async function pauseUserMessageStep(logId: string, expectedGeneration?: number, turnId?: string): Promise<void> {
   'use step';
-  const saved = await setUserMessageStatus(logId, 'paused', expectedGeneration);
+  const saved = await setUserMessageStatus(logId, 'paused', expectedGeneration, undefined, undefined, turnId);
   if (expectedGeneration !== undefined && !saved) throw new RecoveryError('inactive');
 }
 
 export async function pauseAssistantForCreditsStep(
   instanceId: string, siteId: string, userId: string,
-  userMessageLogId: string, expectedGeneration: number,
+  userMessageLogId: string, expectedGeneration: number, turnId?: string,
 ) {
   'use step';
   return persistCreditExhaustionNotice({
-    instanceId, siteId, userId, userMessageLogId, expectedGeneration,
+    instanceId, siteId, userId, userMessageLogId, expectedGeneration, ...(turnId && {turnId}),
     eventId: `${userMessageLogId}:${expectedGeneration}:credits_exhausted`,
   });
 }

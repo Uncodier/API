@@ -233,7 +233,9 @@ async function prepareContext(
   // Fetch private conversation data only after instance and node/publish validation.
   // Node inputs come from linked nodes, never the conversation's assets.
   const isWorkflowMode = (systemPrompt || '').includes('WORKFLOW MODE');
-  const historyReader = orphanPlanId || instanceNodeId || isWorkflowMode ? undefined
+  // The owned runner already receives authorized actions, current instructions
+  // and its durable tool journal. Rehydrating the timeline duplicates that work.
+  const historyReader = requirementExecution || orphanPlanId || instanceNodeId || isWorkflowMode ? undefined
     : new InstanceContextManager(instanceId, siteId, directExecution ? userId : undefined);
   const history = !historyReader ? Promise.resolve('') : preparation?.retry
     ? historyReader.buildHistory(message, finalProvider, finalModel, { recovery: true })
@@ -438,7 +440,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     progressContext,
     backlogContext,
     requirementExecution
-      ? 'This turn is executing the host-claimed requirement on its sole runner. Use requirement_plan and requirement_progress for this requirement; do not start another runner. Preserve all user restrictions. You decide the next action from the current request and evidence. While authorized work remains, continue with tools across turns and batches; an invocation boundary is not a delivery deadline. Use requirement_progress for updates. With finish_task, partial requires disposition=continue for progress or disposition=final to end with a limited delivery. When ending, write the answer in the user’s language, distinguishing confirmed results, limitations and any indispensable input. A conversational reply alone is not requirement completion.'
+      ? 'This turn is executing the host-claimed requirement on its sole runner. Use requirement_plan and requirement_progress for this requirement; do not start another runner. Preserve all user restrictions. You decide the next action from the current request and evidence. While authorized work remains, continue with tools across turns and batches; an invocation boundary is not a delivery deadline. No heartbeat is required. Use requirement_progress only for material changes. Call finish_task alone exactly for terminal delivery, never progress. All outcomes including partial end work. Do independent work before asking for indispensable input in the final limited delivery. Answer in the user’s language with evidence, limitations and next steps. A conversational reply alone is not requirement completion.'
       : directExecution ? DIRECT_EXECUTION_INSTRUCTION : getRequirementWorkflowInstruction(hasLinkedRequirement),
     assets.text,
     ICP_CATEGORY_IDS_INSTRUCTION,

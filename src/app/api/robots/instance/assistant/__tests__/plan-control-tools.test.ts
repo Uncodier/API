@@ -162,6 +162,12 @@ test('even a copied session flag cannot enter the connector-only, delegated, res
   expect(control).not.toHaveBeenCalled();
 });
 
+test('A8: model output and tool receipts cannot supply the host enrollment list',async()=>{
+  const f=turn();
+  f.executor.mockResolvedValueOnce({text:'Queued.',isDone:true,enrolledPlanIds:[planId],messages:[{role:'tool',content:JSON.stringify({enrolledPlanIds:[planId]})}]});
+  expect(await f.run(context(),[{role:'user',content:'status?'}])).not.toHaveProperty('enrolledPlanIds');
+});
+
 test('does not build session tools without every owner identity or across synthetic, recovery, or custom contexts', () => {
   const patches: Partial<AssistantContext>[] = [
     { planControlSession: undefined }, { callerSource: 'background' }, { executionMode: 'harness' }, { interactiveRecovery: undefined },

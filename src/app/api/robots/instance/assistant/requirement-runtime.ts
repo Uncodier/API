@@ -23,6 +23,12 @@ import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 function cycleNotice(status: string, reason: string): string {
   if (status === 'waiting') return 'Work was interrupted. The assistant will try again automatically.';
   if (reason === 'cloud_runtime_stalled') return 'Work paused after several attempts without progress. Please review the latest results before resuming.';
+  if (reason === 'assistant_protocol_failure') return 'Work paused: the assistant repeatedly returned an invalid action. Support should inspect the tool protocol before resuming; nothing was delivered.';
+  if (reason === 'assistant_billing_unconfirmed') return 'Work paused: an inference charge is unconfirmed. Billing support must reconcile the existing charge before another attempt. Adding credits alone will not resolve this.';
+  if (reason === 'assistant_execution_operation_budget_insufficient') return 'Work paused before a charge: the remaining requirement budget cannot cover this operation. Review the budget and any earlier effects before resuming.';
+  if (reason === 'assistant_execution_tool_billing_unconfirmed') return 'Work paused: a tool debit is unconfirmed. Billing support must reconcile it before another attempt.';
+  if (reason === 'requirement_budget_evaluation_unavailable') return 'Work paused: the requirement budget could not be verified. An operator must check billing availability before resuming.';
+  if (reason === 'requirement_budget_configuration_invalid') return 'Work paused: the requirement budget is invalid. The owner must correct it before resuming.';
   if (reason === 'assistant_execution_context_overflow') return 'Work paused. Please shorten the task instructions or split the task into smaller parts.';
   if (reason === 'account_credits_exhausted' || reason === 'sandbox_credits_required') return 'Work paused. Check the available credits before continuing.';
   return 'Work paused. Please review the task before continuing.';
@@ -42,7 +48,7 @@ function summary(session: HarnessSession | null): string {
 }
 
 /** Cron lifecycle adapter. All model turns execute through instance/assistant. */
-export async function runRequirementCycle(run: RequirementRun) {
+export async function runRequirementCycle(run: RequirementRun, handoff?: (version: number) => Promise<void>) {
   const store = createSessionStore();
   const assertActive = async () => {
     await assertRequirementRun(run);
@@ -53,10 +59,16 @@ export async function runRequirementCycle(run: RequirementRun) {
   let repoUrl: string | undefined;
   // A lost acknowledgement is not permission to project another outcome.
   let finishing = false;
-  const finish = async (status: string, reason: string, message: string) => {
+  const finish = async (status: string, reason: string, message: string, checkpoint?: HarnessSession | null) => {
     finishing = true;
+    if (handoff && status === 'running') {
+      if (!checkpoint || checkpoint.id !== run.sessionId || checkpoint.status !== 'running' || checkpoint.pending ||
+          !Number.isSafeInteger(checkpoint.version) || checkpoint.version < 1) throw new Error('Missing confirmed running checkpoint');
+      return handoff(checkpoint.version);
+    }
+    if (status === 'not_claimed') return; // Never release a competing session's active claim.
     await finishRequirementCycle(run, status, reason, message, repoUrl);
-    if (status === 'paused' && ['assistant_execution_context_overflow', 'cloud_runtime_stalled'].includes(reason)) {
+    if (status === 'paused' && ['assistant_execution_context_overflow', 'cloud_runtime_stalled', 'assistant_billing_unconfirmed'].includes(reason)) {
       await writeRequirementInstanceLog(run, {
         key: `requirement-paused:${run.executionGeneration}`, log_type: 'system', message,
         details: { response_type: 'operational_notice' },
@@ -85,7 +97,7 @@ export async function runRequirementCycle(run: RequirementRun) {
     if (resolveRequirementEnvironment(privateRequirement.metadata) === 'cloud') {
       const result = await runCloudRequirementCycle(run, objective, assertActive,
         async () => formatRequirementSnapshot(await loadRequirementSnapshot(run)), formatRequirementContext(context));
-      await finish(result.status, result.session?.reason || '', summary(result.session));
+      await finish(result.status, result.session?.reason || '', summary(result.session), result.session);
       return { reqId: run.requirementId, sessionId: run.sessionId, status: result.status };
     }
     const configured = await buildRequirementProfile(run, hostContext);
@@ -162,7 +174,7 @@ export async function runRequirementCycle(run: RequirementRun) {
       outcome = 'paused'; reason = reason.includes('billing_unavailable_or_exhausted') ? 'billing_unavailable_or_exhausted' : 'provider_admission_requires_operator';
       await store.control(run.sessionId, run.siteId, 'pause');
     }
-    await finish(outcome, reason, outcome === 'paused' ? cycleNotice(outcome, reason) : summary(session));
+    await finish(outcome, reason, outcome === 'paused' ? cycleNotice(outcome, reason) : summary(session), session);
     return { reqId: run.requirementId, sessionId: run.sessionId, status: outcome };
     });
   } catch (error) {

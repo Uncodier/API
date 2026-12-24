@@ -84,20 +84,24 @@ exempt from the denylist, **only after** effective site/license access succeeds.
 
 ## Request-bound screen operations
 
-The [Canvas operations](CANVAS_ASSISTANT.md#direct-operations) are reserved names, not
-ordinary screen grants. Even owner access, a custom always-on list or a model-supplied
-`screen` filter cannot activate them. The server supplies a request-local `screenHost`
-with the verified site, user and a fresh `authorize()` callback. Only the supplied
-host definitions can be routed. Assets can only read its own context; a bound
-Content Creator card cannot list documents or resolve other titles.
+The ordinary catalog applies the same `loadToolScreenAccess` and `canUseToolScreen`
+checks to [Canvas operations](CANVAS_ASSISTANT.md#direct-operations) as to Records.
+`list`, `search`, `describe` and `call` use the actual site and actor. The `screen`
+argument filters relevance only. An operation can require **both** screen access
+and a current resource grant; neither owner status nor a custom definition supplies it.
 
-`list`, lexical `search`, `describe` and `call` intersect the host catalog with the
-current allowed names. Private queries never use embeddings. The shared
-`read_screen_context` rule binds the actor; the callback additionally checks the
-actual host, resource and revision. Never substitute a service-role access lookup.
-Handlers recheck RLS, actor, turn ownership, permissions, rollout, asset access,
-version and any billing requirements. Neither discovery nor a prior read grants a
-later action. See the Canvas guide for the state-dependent writer schema.
+For a normal tool, register its descriptor and screen rule. Only if schemas or
+availability can change during a batch, register a server-created `BoundToolSet`
+in the same array passed to `routeTools`. The `binding` in the screen map reserves
+its names. Only matching descriptors from a fresh `inspect()` are eligible. Keep
+resource checks (RLS, revision, asset permissions and billing) in the handler.
+Do not add tool-specific dispatch, recovery or continuation branches. Restricted
+discovery is lexical and never forwards a private query to embeddings or connectors.
+
+`hosts` only narrows the older isolated screen endpoints. Their `screenHost`
+callback still checks the actual screen, resource, revision and user under RLS;
+the ordinary site lookup cannot replace it. Assets can only read its own context;
+a bound Content Creator card cannot list documents or resolve other titles.
 
 ## Scope and limitations
 

@@ -85,6 +85,7 @@ export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   list_canvases: 'content',
   resolve_canvas_by_title: 'content',
   read_canvas: 'content',
+  verify_canvas_revision: 'content',
   write_on_canvas: 'content',
   read_canvas_media_references: 'content',
   transcribe_canvas_video: 'content',

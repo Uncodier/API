@@ -1,4 +1,5 @@
-import type { RoutedTool } from './assistantProtocol';
+import type { RequestOperation, RoutedTool } from './assistantProtocol';
+import mapping from './tool-screen-map.json' with { type: 'json' };
 
 /** Host-owned execution schema when the published provider schema omits supported wire forms. */
 export const NATIVE_ARGUMENT_SCHEMA = Symbol.for('makinari.native-argument-schema');
@@ -37,7 +38,7 @@ export const DEFAULT_ALWAYS_ON_TOOL_NAMES: ReadonlySet<string> = new Set([
   'tracking_install', 'source_archive', 'deployment_trigger', 'deployment_status',
   'deployment_create', 'deployment_environment_sync', 'platform_key_provision',
   'capability_manifest', 'requirement_context', 'requirement_progress', 'requirement_plan',
-  'finish_task', 'read_session_history', 'read_result_artifact',
+  'finish_task', 'read_session_history', 'read_result_artifact', 'verify_record_updates',
   // sandbox surface — every agent uses these every turn
   'webSearch',
   'skill_lookup',
@@ -83,18 +84,45 @@ export function isAlwaysOnToolName(name: string): boolean {
   return false;
 }
 
-/** Request-bound operations only. Never promote these through a custom always-on list. */
-export const screenToolNames: ReadonlySet<string> = new Set([
-  'list_canvases', 'resolve_canvas_by_title', 'read_screen_context', 'read_canvas',
-  'read_canvas_media_references', 'transcribe_canvas_video', 'write_on_canvas',
-]);
+// Binding is an additional prerequisite, never an exemption from site/screen access.
+const bindings = new Map<string, { binding: string; hosts?: string[]; readOnly?: boolean }>();
+for (const [name, rule] of Object.entries(mapping.tools)) {
+  if ('binding' in rule) bindings.set(name, rule);
+}
+export const screenToolNames: ReadonlySet<string> = new Set(bindings.keys());
+export function toolBinding(name: string) { return bindings.get(name)?.binding; }
+export function isBoundRead(name: string) { return bindings.get(name)?.readOnly === true; }
 
-/** Static upper bound only. The host must also authorize the operation on every action. */
+export type ToolRequest = {
+  siteId: string; userId: string; instanceId: string; actionId: string;
+  inspect(): Promise<RoutedTool[]>;
+  restricted(): boolean;
+};
+
+/** For resources whose operations or schemas change within a batch. Only server
+ * factories construct these; a serialized or custom tool cannot supply a binding. */
+export class BoundToolSet {
+  readonly siteId: string;
+  readonly userId: string;
+  constructor(
+    readonly binding: string,
+    scope: { siteId: string; userId: string },
+    readonly inspect: () => Promise<RoutedTool[]>,
+    readonly local?: {
+      restricted(): boolean;
+      operation(name: string): Exclude<RequestOperation, 'independent-read'>;
+    },
+  ) {
+    this.siteId = scope.siteId;
+    this.userId = scope.userId;
+    if (local) Object.freeze(local);
+    Object.freeze(this);
+  }
+}
+
+/** Static upper bound for the legacy isolated screen routes only. */
 export function matchesScreenHost(name: string, screen: string): boolean {
-  if (!screenToolNames.has(name)) return false;
-  if (screen === 'assets') return name === 'read_screen_context';
-  if (screen === 'contentCreator') return name !== 'list_canvases' && name !== 'resolve_canvas_by_title';
-  return screen === 'canvases';
+  return bindings.get(name)?.hosts?.includes(screen) === true;
 }
 
 /** A private catalog must not advertise unrelated tools or a model-selectable host. */

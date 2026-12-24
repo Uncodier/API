@@ -66,7 +66,7 @@ export class AIAgentExecutor extends ModelTransport {
           options.siteId || this.siteId, view ?? messages, openaiTools, iterations).catch(error => {
           // Proven ONLY at this invocation's first request build. A similar error
           // after dispatch (or from a nested tool execution) cannot clear a fence.
-          if (iterations === 1 && options.planContextView && isPlanContextOverflow(error)) return null;
+          if (iterations === 1 && (options.planContextView || options.conversationContextView) && isPlanContextOverflow(error)) return null;
           throw error;
         });
         if (!completionOptions) return { planContextOverflow: true, messages, steps, text: '', usage: totalUsage };

@@ -13,8 +13,10 @@ export interface Message {
   content: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
-  /** Host-only provenance of a requirement finish receipt, not provider content. */
+  /** Host-only provenance of a requirement receipt, not provider content. */
   requirementGeneration?: number;
+  /** Missing on v1 receipts, including non-terminal partial + continue. */
+  finishProtocol?: 2;
   /** Provider-owned reasoning must survive continuation without reinterpretation. */
   reasoningDetails?: Json[];
 }
@@ -152,6 +154,8 @@ export interface HarnessSession {
   reason?: string;
   /** Consecutive cloud runtime failures at the same durable transcript position. */
   cloudFailure?: { generation: number; messages: number; attempts: number };
+  protocolFailure?: { generation: number; issue: string; attempts: number };
+  searchReceipts?: { generation: number; entries: { key: string; receiptIndex: number }[] };
   /** Host-recorded rejected model hold; positive balance alone cannot resume it. */
   creditRecoveryMinimum?: number;
   createdAt: string;
@@ -182,6 +186,8 @@ export interface ResultArtifact {
 }
 
 export interface ArtifactStore {
+  /** Host only, cross-check a truncated receipt against its dispatch. */
+  readResult?(sessionId: string, siteId: string, owner: string, operationId: string, id: string): Promise<string | null>;
   /** Host only: verify the original operation and content before returning a private segment. */
   readTranscript?(sessionId: string, siteId: string, owner: string, operationId: string, id: string): Promise<string>;
   reserve(sessionId: string, siteId: string, owner: string, operationId: string, bytes: number): Promise<void>;

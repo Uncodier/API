@@ -44,6 +44,20 @@ SELECT fixture.birth(402); SELECT fixture.check_bool(fixture.enqueue(402,401),fa
 SELECT fixture.check_bool(public.enqueue_ready_orphan_plan(fixture.id(402),fixture.id(10),fixture.id(40),fixture.id(1),fixture.id(400)),false,'wrong user');
 SELECT fixture.check_bool(fixture.enqueue(402),true,'native creation'); SELECT fixture.check_bool(fixture.enqueue(402),true,'idempotent enqueue');
 SELECT fixture.hidden(402); -- Ask still running
+-- A8: even if the enqueue acknowledgement was lost, the durable row must be
+-- recoverable after the *same* live turn settles, not after a separate unlock.
+BEGIN;
+UPDATE instance_logs SET details=jsonb_set(details,'{assistant_recovery}',
+  (details->'assistant_recovery')||jsonb_build_object('turnId',gen_random_uuid(),'inFlightSince',now(),
+    'toolObservations','[]'::jsonb)) WHERE id=fixture.id(400);
+SELECT fixture.hidden(402);
+UPDATE instance_logs SET details=details||jsonb_build_object('status','completed','assistant_recovery',
+  ((details->'assistant_recovery')-'inFlightKind'-'inFlightSince'-'turnId') ||
+    jsonb_build_object('revision',gen_random_uuid(),'inFlight',false)) WHERE id=fixture.id(400);
+SELECT fixture.check_bool(fixture.id(402) IN (SELECT public.list_ready_orphan_plans()),true,'lost enrollment reply');
+UPDATE instance_logs SET details=jsonb_set(details,'{assistant_recovery,uncertainToolEffect}','true') WHERE id=fixture.id(400);
+SELECT fixture.hidden(402);
+ROLLBACK;
 -- Any execution history or definition edits withdraw permanently, including before enqueue.
 SELECT fixture.birth(403); UPDATE instance_plans SET status='in_progress' WHERE id=fixture.id(403);
 UPDATE instance_plans SET status='pending' WHERE id=fixture.id(403); SELECT fixture.check_bool(fixture.enqueue(403),false,'started then reset');

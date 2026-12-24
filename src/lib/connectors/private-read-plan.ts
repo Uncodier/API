@@ -1,4 +1,4 @@
-import { assertReportContract } from './supabase-report-contract';
+import { assertReportContract } from './provider-read-contract';
 import { isSupabaseReportAction } from './provider-report-action';
 import { metadata, readContract, checkScopes, checkWorkflowArguments } from './workflow-read-policy';
 import { unsupportedDirectTool } from './provider-direct-guards';

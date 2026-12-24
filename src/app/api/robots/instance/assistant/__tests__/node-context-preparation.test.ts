@@ -201,13 +201,17 @@ it('denies private purchasing instance access before building history or tools',
   expect(getInstanceAssistantTools).not.toHaveBeenCalled();
 });
 
-it('prepares an owned requirement through the same history/background pipeline without instructing a competing executor', async () => {
+it('preserves owned background and assets without loading a second copy of the timeline or a competing executor', async () => {
   const assertActive = jest.fn(async () => {});
   const context = await prepareAssistantContext(INSTANCE, 'Research objective', SITE, USER, [], false,
     undefined, undefined, undefined, undefined, 1, undefined, undefined, undefined, undefined,
     { requirementId: 'owned-requirement', assertActive });
   expect(assertActive).toHaveBeenCalled();
-  expect(buildHistory).toHaveBeenCalledWith('Research objective', 'openrouter', 'test-model');
+  expect(buildHistory).not.toHaveBeenCalled();
+  expect(context.systemPrompt).not.toContain('Ordinary conversation history');
+  expect(context.systemPrompt).toContain('Conversation asset context');
+  expect(context.systemPrompt).toContain('All outcomes including partial end work');
+  expect(context.systemPrompt).not.toContain('disposition=continue');
   expect(loadAssistantAgentContext).toHaveBeenCalledWith(SITE, USER, INSTANCE);
   expect(context.connectorAgentId).toBe('prompt-agent');
   expect(context.executionOptions.requirement_id).toBe('owned-requirement');

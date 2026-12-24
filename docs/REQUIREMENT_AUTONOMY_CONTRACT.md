@@ -2,6 +2,8 @@
 
 **Versión RA-1.0 · 23 de diciembre de 2026 · Especificación para implementación. No desplegada.**
 
+> [AA-1.0 — Autonomía transversal](AGENT_AUTONOMY_CONTRACT.md) define la convergencia entre modalidades. No modifica el alcance, las pruebas ni las condiciones de despliegue de RA-1.0.
+
 **Objetivo:** que una tarea avance sin intervención hasta que el agente entregue un resultado honesto o exista un impedimento real. El usuario no tiene que vigilar ticks, decidir si el agente ya pensó suficiente ni pagar por reconstruir indefinidamente lo que el sistema ya sabe.
 
 Este contrato define el comportamiento objetivo, no certifica el actual. [Harness canónico](REQUIREMENT_AGENT_HARNESS.md) describe la base de partida. **DEBE** y **NO DEBE** son requisitos de aceptación. Las cifras del incidente no son reglas de producción. Las pruebas y fases de este documento son acumulativas.

@@ -1,28 +1,31 @@
+import { after } from 'next/server';
+import type { Run } from 'workflow/api';
 import type { AskCanvasContext } from '@/lib/canvas/assistant/ask-hint';
 import { ScreenError, errorCodes, type Receipt } from '@/lib/canvas/assistant/contract';
 import { createNativeCanvasTools } from '@/lib/canvas/assistant/native';
 import type { ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
-import { initializeAssistantRecovery, markAssistantRecoveryInFlight, assertAssistantRecoveryActive } from '@/lib/services/robot-instance/assistant-recovery';
+import { initializeAssistantRecovery, markAssistantRecoveryInFlight, assertAssistantRecoveryActive,
+  checkpointAssistantRecovery, type AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
+import { dehydrateMessageImages } from '@/lib/services/robot-instance/vision-message-images';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { prepareAssistantContext } from './assistant-context';
 import { withAssistantRouting } from './execution-routing';
-import { userMessageWithHostScreen } from './host-screen';
-import { runRequestAssistant } from './request-assistant';
-import { documentInstructions, requestTools } from './request-tools';
+import { prepareInteractiveContext, runOrdinaryRequest } from './request-ordinary';
 import type { AssistantSkillSelection } from './skill-selection';
 import { assistantRuntimeProvenance } from '@/lib/services/robot-instance/assistant-context-version';
 import { setUserMessageStatus } from './user-message-log';
 
 export type LiveAsk = {
   siteId:string; instanceId:string; actorId:string; actionId:string;
-  ordinary?:boolean; planControlSession?:boolean;
+  planControlSession?:boolean;
+  standby?: { run: Pick<Run<unknown>, 'runId' | 'wakeUp'>; requestDeadline: number };
   ownerProof:string; message:string; context?:AskCanvasContext;
   routing:ExecutionRoutingReference; selectedSkills:AssistantSkillSelection;
   contextString?:string; systemPrompt?:string;
 };
 
 type Ordinary = {assistant_response:string;canvas_outcome?:never;canvas_private?:never;error?:never;canvas_receipt?:never};
-type Delivery = Ordinary | {
+type Delivery = Ordinary | { released: true } | {
   canvas_private:true; canvas_outcome:'completed'|'failed'|'paused';
   assistant_response?:string; canvas_receipt?:Receipt;
   error?: ReturnType<ScreenError['publicError']> & {stage:string};
@@ -30,15 +33,17 @@ type Delivery = Ordinary | {
 
 // The existing trusted user action owns billing, cancellation and the native SQL
 // fence. Never send its proof, tool transcript or editor selection to Workflow.
-export async function executeLiveAsk(request:Request, input:LiveAsk, signal:AbortSignal):Promise<Delivery> {
+export async function executeLiveAsk(request:Request, input:LiveAsk, signal:AbortSignal,
+  live?: { detached(): boolean; protect(): void }):Promise<Delivery> {
   const {siteId, instanceId, actorId, actionId, message, routing, selectedSkills, contextString, systemPrompt} = input;
-  const scope = {siteId,instanceId,userId:actorId,userMessageLogId:actionId,generation:0};
+  const base = {siteId,instanceId,userId:actorId,userMessageLogId:actionId,generation:0};
+  let scope: AssistantRecoveryScope = base;
   const assertActive = async () => {
     signal.throwIfAborted();
     await assertAssistantRecoveryActive(scope);
     signal.throwIfAborted();
   };
-  await withAssistantRouting(siteId, routing, () => initializeAssistantRecovery(scope, {
+  const revision = await withAssistantRouting(siteId, routing, () => initializeAssistantRecovery(scope, {
     callerSource:'interactive', executionMode:'direct', modelProfile:'instance-assistant',
     catalogUserSession:true, leadBulkUserSession:true, executionRouting:routing, expectedResultsAmount:1,
     customTools:[], useSdkTools:false, selectedSkills, systemPrompt, contextString,
@@ -47,7 +52,19 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   let notice='Robots returned a private Canvas response.';
   let delivery:Delivery;
   let retryFingerprint:(()=>string|undefined)|undefined;
-  let document=!input.ordinary;
+  let document=!!input.context;
+  let enrolled: string[] | undefined;
+  let verified: Receipt | undefined;
+  let verify: (() => Promise<Receipt | undefined>) | undefined;
+  const complete = async () => {
+    if (!scope.turnId || !await setUserMessageStatus(actionId,'completed',0,undefined,undefined,scope.turnId)) {
+      throw Error('Completion not confirmed');
+    }
+    if (enrolled?.length) {
+      const { notifyEnrolledPlans } = await import('./enrollment-event');
+      await notifyEnrolledPlans(enrolled);
+    }
+  };
   try {
     await assertActive();
     const context = await prepareAssistantContext(instanceId,message,siteId,actorId,[],false,systemPrompt,
@@ -55,94 +72,129 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       'direct',routing,undefined,'instance-assistant',{scope});
     context.recoveryScope = scope;
     context.executionRouting = routing;
-    if(input.ordinary){
-      const {prepareInteractiveContext}=await import('./request-ordinary');
-      await prepareInteractiveContext(context,input,scope);
-    }
+    await prepareInteractiveContext(context,input,scope);
     // The prompt agent binding requires a pristine checkpoint. Admission of
     // document operations then requires the same action to be in flight.
-    if(await markAssistantRecoveryInFlight(scope)!=='saved')throw Error('Ask ownership not confirmed');
+    const begin = async (expected: string) => {
+      const permit = await markAssistantRecoveryInFlight(base,undefined,'turn',expected);
+      if (typeof permit !== 'object' || !permit.turnId) throw Error('Ask ownership not confirmed');
+      context.recoveryScope = scope = { ...base, turnId:permit.turnId };
+    };
+    await begin(revision);
     await assertActive();
-    // Unrelated actions must still work when Canvas is disabled or unavailable.
-    // Never replace a failed delegated lookup with a privileged client.
-    const catalog=await createNativeCanvasTools(request,{siteId,instanceId,actorId,actionId,ownerProof:input.ownerProof,
-      context:input.context,message,signal,live:{routing,assertActive}}).catch(error=>{
-        if(!input.ordinary || signal.aborted || !(error instanceof ScreenError) || error.code!=='unavailable')throw error;
-        return undefined;
-      });
-    retryFingerprint=catalog?.retryFingerprint;
-    const turn={context,assertActive,signal,vision:catalog,
-      tools:catalog?requestTools(catalog,siteId,actorId):async()=>{throw new ScreenError('unavailable');},
-      receipt:catalog?.receipt??(async()=>undefined),stage:(value:string)=>{stage=value;}};
-    let answer;
-    if(input.ordinary){
-      const {runOrdinaryRequest}=await import('./request-ordinary');
-      const result=await runOrdinaryRequest(turn,()=>{document=true;});
-      if(!document){
-        await assertActive();
-        if(result.planId){
-          const {startConfirmedPlan}=await import('./request-plan');
-          await startConfirmedPlan(input,result.planId);
-          return {assistant_response:'Plan start requested. Check the conversation for progress.'};
-        }
-        if(!result.text.trim() || (!result.logged && (await supabaseAdmin.from('instance_logs').insert({
-          site_id:siteId,instance_id:instanceId,user_id:actorId,parent_log_id:actionId,log_type:'agent_action',level:'info',message:result.text,
-          details:{...assistantRuntimeProvenance(),response_type:'assistant_step',execution_mode:'conversation',raw_text:result.text,user_log_id:actionId},
-        })).error))throw Error('Answer not confirmed');
-        if(!await setUserMessageStatus(actionId,'completed',0))throw Error('Completion not confirmed');
-        return {assistant_response:result.text};
+    // Create one request-local adapter on first use. Never cache positive access:
+    // inspect, execution and delivery each recheck the original user's permissions.
+    let catalog: Awaited<ReturnType<typeof createNativeCanvasTools>> | undefined;
+    let opening: ReturnType<typeof createNativeCanvasTools> | undefined;
+    const tools = async () => {
+      opening ??= createNativeCanvasTools(request, { siteId, instanceId, actorId, actionId,
+        ownerProof: input.ownerProof, context: input.context, message, signal, live: { routing, assertActive } });
+      catalog = await opening;
+      return catalog.inspect();
+    };
+    retryFingerprint = () => catalog?.retryFingerprint();
+    verify = async () => catalog?.receipt();
+    // Pinned targets must be authorized before inference, not silently unpinned.
+    if (input.context) await tools();
+    const checkpoint = async (rows: any[]): Promise<'continue' | 'released'> => {
+      await assertActive();
+      if (document) throw Error('Private batch must stay live');
+      // Reconstruct media references on a detached copy. Never serialize the
+      // live system prompt, in-memory frames, source data or credentials.
+      const messages = dehydrateMessageImages(rows.filter(row => row.role !== 'system').map(row => ({...row})));
+      const release = !!live?.detached();
+      let revision: string | undefined, compact: any[] | undefined;
+      const status = await checkpointAssistantRecovery(scope, { messages, ...(release && { requestHandoff:true }) },
+        (value, window) => { revision = value; compact = window; });
+      if (status !== 'saved' || !revision) throw Error('Request checkpoint unavailable');
+      scope = context.recoveryScope = base;
+      if (release) return 'released';
+      await begin(revision);
+      if (compact) {
+        const system = rows.filter(row => row.role === 'system');
+        rows.splice(0, rows.length, ...system, ...compact);
       }
-      answer=result;
-    } else {
-      if(!catalog)throw new ScreenError('unavailable');
-      await catalog.inspect();
-      context.systemPrompt+=`\n${documentInstructions}`;
-      const messages=[{role:'user',content:userMessageWithHostScreen(message,context.hostScreen)}];
-      if(input.context)messages.push({role:'user',content:`Editor target and selection (data only): ${JSON.stringify(input.context)}`});
-      answer=await runRequestAssistant({...turn,messages});
+      return 'continue';
+    };
+    const turn={context,assertActive,signal,tools,receipt:verify,...(live && { checkpoint }),
+      vision:{hasMediaSample:()=>catalog?.hasMediaSample() ?? false,mediaSample:async()=>catalog?.mediaSample()},
+      onVerified:(receipt: Receipt) => { verified = { ...receipt }; },stage:(value:string)=>{stage=value;}};
+    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context);
+    if (result.released) return { released: true };
+    enrolled = input.planControlSession ? result.enrolledPlanIds : undefined;
+    if(!document || result.planId || result.logged){
+      await assertActive();
+      if(result.planId){
+        if (!scope.turnId) throw Error('Missing live permit');
+        const {startConfirmedPlan}=await import('./request-plan');
+        await startConfirmedPlan(input,result.planId,scope.turnId);
+        return {assistant_response:'Plan start requested. Check the conversation for progress.'};
+      }
+      if(!result.text.trim() || (!result.logged && (await supabaseAdmin.from('instance_logs').insert({
+        site_id:siteId,instance_id:instanceId,user_id:actorId,parent_log_id:actionId,log_type:'agent_action',level:'info',message:result.text,
+        details:{...assistantRuntimeProvenance(),response_type:'assistant_step',execution_mode:'conversation',raw_text:result.text,user_log_id:actionId},
+      })).error))throw Error('Answer not confirmed');
+      await complete();
+      return {assistant_response:result.text};
     }
     stage = 'verification';
-    const receipt = answer.receipt;
-    if (!receipt && !answer.text.trim()) throw new ScreenError('unknown_outcome');
+    const receipt = result.receipt;
+    if (!receipt && !result.text.trim()) throw new ScreenError('unknown_outcome');
     if (receipt) notice = receipt.changed ? `Robots saved Canvas revision ${receipt.version}.` : `Canvas revision ${receipt.version} was unchanged.`;
-    delivery = {canvas_private:true,canvas_outcome:'completed',...(receipt ? {canvas_receipt:receipt} : {assistant_response:answer.text})};
+    delivery = {canvas_private:true,canvas_outcome:'completed',...(receipt ? {canvas_receipt:receipt} : {}),
+      ...(result.text.trim() ? {assistant_response:result.text} : {})};
   } catch (error) {
     if(!document){
-      await setUserMessageStatus(actionId,'paused',0);
+      if (scope.turnId) await setUserMessageStatus(actionId,'paused',0,undefined,undefined,scope.turnId);
       throw Error('Assistant execution not confirmed');
     }
-    const e = error instanceof ScreenError ? error : new ScreenError('unknown_outcome');
-    const paused = e.code === 'unknown_outcome' || e.code === 'transcription_unconfirmed';
+    let e = error instanceof ScreenError ? error : new ScreenError('unknown_outcome');
+    // A later provider/credit failure cannot undo a confirmed edit. Return
+    // the receipt only after rechecking the live grant and exact journal.
+    if (verified) {
+      const current = !signal.aborted && await verify?.().catch(() => undefined);
+      if (!current || JSON.stringify(current) !== JSON.stringify(verified)) {
+        verified = undefined;
+        e = new ScreenError('unknown_outcome');
+      }
+    }
+    const paused = !!verified || e.code === 'unknown_outcome' || e.code === 'transcription_unconfirmed';
     const reason = e.code === 'forbidden' ? 'Check workspace assistant access and your permissions.'
       : e.code === 'unknown_outcome' ? 'The outcome is unconfirmed. Check revision history and usage before requesting the edit again.'
       : e.code === 'unavailable' ? 'The operation could not be verified.' : errorCodes[e.code][1];
     notice = `Canvas ${stage} (${e.code}): ${reason}`;
-    delivery = {canvas_private:true,canvas_outcome:paused?'paused':'failed',error:{...e.publicError(),message:notice,stage}};
+    if (verified) notice = `Canvas revision ${verified.version} ${verified.changed ? 'saved' : 'unchanged'}. The remaining work paused. ${notice}`;
+    delivery = {canvas_private:true,canvas_outcome:paused?'paused':'failed',...(verified && {canvas_receipt:verified}),
+      error:{...e.publicError(),message:notice,stage}};
   }
   // A disconnect revokes live work, not the obligation to settle its status.
   // The generation/revision CAS cannot overwrite Stop, a newer claim or a
   // terminal result. No proof, tool call or model work is replayed here.
   await assertAssistantRecoveryActive(scope);
   if (signal.aborted) {
-    await setUserMessageStatus(actionId,'paused',0);
+    await setUserMessageStatus(actionId,'paused',0,undefined,undefined,scope.turnId);
     throw new ScreenError('unknown_outcome');
   }
   // Only a fixed operational notice is shared, never the answer or source.
   const {error} = await supabaseAdmin.from('instance_logs').insert({site_id:siteId,instance_id:instanceId,user_id:actorId,
     parent_log_id:actionId,log_type:'system',level:'info',message:notice,
     details:{source:'canvas_tool',response_type:'operational_notice',user_log_id:actionId,
-      ...(delivery.canvas_outcome==='completed' && {event:delivery.canvas_receipt?'canvas_receipt':'canvas_private_reply'})}});
+      ...(delivery.canvas_receipt ? {event:'canvas_receipt'} : delivery.canvas_outcome==='completed' && {event:'canvas_private_reply'})}});
   const retry=!error && delivery.canvas_outcome==='failed' && retryFingerprint?.();
-  const settled=retry ? await setUserMessageStatus(actionId,'failed',0,undefined,retry)
-    : await setUserMessageStatus(actionId,delivery.canvas_outcome,0);
-  if (!settled || error) throw Error('Ask completion not confirmed');
+  if (error) throw Error('Ask notice not confirmed');
+  if (delivery.canvas_outcome === 'completed') await complete();
+  else if (!await setUserMessageStatus(actionId,delivery.canvas_outcome,0,undefined,retry || undefined,scope.turnId)) {
+    throw Error('Ask completion not confirmed');
+  }
   return delivery;
 }
 
 export function requestBoundAsk(request:Request, input:LiveAsk):Response {
   const stop = new AbortController();
-  const signal = AbortSignal.any([request.signal,stop.signal,AbortSignal.timeout(720_000)]);
-  const run_id = crypto.randomUUID();
+  const { standby } = input;
+  const signal = AbortSignal.any([request.signal,stop.signal,AbortSignal.timeout(standby
+    ? Math.max(1,standby.requestDeadline - Date.now() - 20_000) : 720_000)]);
+  const run_id = standby?.run.runId ?? crypto.randomUUID();
   const identity = {instance_id:input.instanceId,user_log_id:input.actionId};
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
@@ -160,16 +212,44 @@ export function requestBoundAsk(request:Request, input:LiveAsk):Response {
         signal.addEventListener('abort',close,{once:true});
         send('accepted',{success:true});
       }
-      void executeLiveAsk(request,input,signal).then(delivery => {
+      // Disconnect closes SSE and revokes delegated work immediately. For
+      // ordinary work allow the already running batch to checkpoint, not a
+      // second HTTP inference. Enter the workflow before the platform cutoff.
+      const revoke = new AbortController();
+      let protectedTurn = !!input.context;
+      const onDisconnect = () => { if (protectedTurn) revoke.abort(); };
+      signal.addEventListener('abort',onDisconnect,{once:true});
+      const live = standby && {
+        detached: () => signal.aborted || Date.now() >= standby.requestDeadline - 150_000,
+        protect: () => { protectedTurn = true; if (signal.aborted) revoke.abort(); },
+      };
+      if (signal.aborted) onDisconnect();
+      const execution = standby ? AbortSignal.any([revoke.signal,
+        AbortSignal.timeout(Math.max(1,standby.requestDeadline - Date.now() - 10_000))]) : signal;
+      const work = executeLiveAsk(request,input,execution,live).then(delivery => {
         if (signal.aborted) return;
-        if (!delivery.canvas_private || delivery.canvas_outcome === 'completed') {
+        if ('released' in delivery) {
+          send('continuing',{success:false,execution_status:'continuing',error:{code:'ASSISTANT_WORKFLOW_CONTINUING',
+            message:'The assistant is continuing in the background.'}});
+        } else if (!delivery.canvas_private || delivery.canvas_outcome === 'completed') {
           send('completed',{success:true,data:{...identity,execution_status:'conversation_completed',...delivery}});
         } else send(delivery.canvas_outcome === 'paused' ? 'paused' : 'error',
           {success:false,execution_status:delivery.canvas_outcome,...delivery});
       }, () => {
         if (!signal.aborted) send('unconfirmed',{success:false,execution_status:'unconfirmed',
           error:{code:'ASSISTANT_STATUS_UNAVAILABLE',message:'Check the original conversation and revision history before retrying.'}});
-      }).finally(()=>{if (!signal.aborted) close();});
+      }).finally(async () => {
+        signal.removeEventListener('abort',onDisconnect);
+        if (!signal.aborted) close();
+        // Only the initial standby sleep is outstanding before this deadline.
+        // Never retry an ambiguous wake or use it to interrupt provider waits.
+        if (standby && Date.now() < standby.requestDeadline) {
+          try { await standby.run.wakeUp(); } catch { /* Durable deadline will check the same action. */ }
+        }
+      });
+      if (standby) {
+        try { after(() => work); } catch { /* No Next request scope in offline transports. */ }
+      }
     },
     cancel(){stop.abort();},
   });

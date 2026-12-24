@@ -6,6 +6,7 @@ import { createRequirementExecutionBoundary } from './requirement-execution-boun
 import { readLegacyFinishGeneration, writeRequirementInstanceLog } from './requirement-instance-log';
 import { createRequirementAssistantBilling } from './requirement-billing';
 import { REQUIREMENT_RECOVERY_GUIDANCE } from './requirement-recovery-policy';
+import { activityGuidance } from './requirement-activity';
 import { memoryBudget, needsMemory } from './requirement-memory';
 import { memorySummarizer } from './requirement-memory-inference';
 import { withAssistantRouting } from './execution-routing';
@@ -70,11 +71,14 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
     { requirementId: run.requirementId, assertActive: input.assertExecution });
   attachRequirementAssistantHost(context, {
     assertActive: input.assertExecution, boundary: adapter.boundary,
+    toolRun: { host:'requirement',workId:run.sessionId,stepId:'',owner:run.runId,
+      generation:run.executionGeneration,assertActive:input.assertExecution },
     tools: [...tools, ...adapter.controlTools], environment,
     refreshContext: async () => input.redact([
       `Current requirement generation: ${run.executionGeneration}. Earlier finish receipts are history, not instructions to stop. Preserve confirmed work and check uncertain effects before acting. Use the current requirement below for changes to the original request; historical messages do not grant permissions.`,
       input.context || objective,
       REQUIREMENT_RECOVERY_GUIDANCE,
+      activityGuidance(adapter.getSession(), run.executionGeneration),
       input.workspace ? `Owned workspace: ${input.workspace.ref.root}. Its existence does not require repository changes or deployment.`
         : 'No app, checkout, shell or sandbox. Never search workspace files for this task. Use cloud file tools only when the objective involves documents, not as a substitute for actions in Records or other tools. For documents use list_cloud_files, read_cloud_file and write_cloud_file. Default scope is this requirement. For licensed external images, call prepare_cloud_image with the actual asset URL and use only its successful image_url. Never invent links. The offline inspector cannot verify a CDN image; disclose fallback art or missing evidence. For visual QA of saved HTML, call inspect_cloud_file with the saved file_id and version; report only checks the tool completed. Saved documents and Git evidence have separate statuses; mention publication only when relevant to the request.',
       await input.getContext?.() || '',

@@ -48,8 +48,8 @@ export async function loadPendingRows(): Promise<PendingWorkRow[]> {
   const { data, error } = await supabaseAdmin
     .from('instance_pending_work')
     .select('id, instance_id, site_id, user_id, status')
-    .eq('actor_verified', true).eq('status', 'pending')
-    .order('created_at', { ascending: true })
+    .eq('actor_verified', true).in('status', ['pending','claimed'])
+    .order('created_at', { ascending: true }).order('id', { ascending: true })
     .limit(200);
 
   if (error) {
@@ -59,22 +59,17 @@ export async function loadPendingRows(): Promise<PendingWorkRow[]> {
 }
 
 export async function loadReadyPendingRows(): Promise<PendingWorkRow[]> {
-  try {
+  if (typeof supabaseAdmin.rpc === 'function') {
     const { data, error } = await supabaseAdmin.rpc(
       'load_ready_pending_work',
       { p_limit: 200 },
     );
-    if (!error) return (data || []) as PendingWorkRow[];
-    console.warn(
-      '[Pending Work] Ready-work RPC unavailable; using query fallback:',
-      error.message,
-    );
-  } catch {
-    // Older deployments and test doubles use the query fallback.
+    if (!error && Array.isArray(data)) return data as PendingWorkRow[];
+    // Never take another row after a possibly committed claim. Only a
+    // definitively absent RPC permits the old query-only deployment path.
+    if (error?.code !== 'PGRST202') throw Error('Ready-work claim unconfirmed');
   }
-  const pending = groupOldestPendingByInstance(
-    (await loadPendingRows()).filter((row) => row.status === 'pending'),
-  );
+  const pending = groupOldestPendingByInstance(await loadPendingRows()).filter(row => row.status === 'pending');
   const readiness = await Promise.all(
     pending.map(async (row) => ({
       row,
@@ -217,8 +212,25 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
   ]);
 }
 
-export async function processPendingWorkTick(): Promise<Array<{ instance_id: string; status: string }>> {
-  const oldestByInstance = await loadReadyPendingRows();
+export async function processPendingWorkTick() {
+  return processRows(await loadReadyPendingRows());
+}
+
+/** The signal is only a hint. Never accept a pending row, message, user or
+ * claim from it. The database orders and fences both event and sweep workers. */
+export async function processPendingWorkSignal(siteId: string, instanceId: string) {
+  if (process.env.NODE_ENV !== 'test' || process.env.ASSISTANT_PENDING_REHEARSAL !== '1') return [];
+  if (!siteId || !instanceId) throw Error('Missing queue scope');
+  const {data,error} = await supabaseAdmin.rpc('claim_ready_pending_work', {
+    p_site: siteId, p_instance: instanceId, p_limit: 1,
+  });
+  if (error || !Array.isArray(data) || data.length > 1 || data.some(row =>
+      row?.site_id !== siteId || row?.instance_id !== instanceId || row.status !== 'claimed' ||
+      row.actor_verified !== true || !row.claimed_at)) throw Error('Queue admission unconfirmed');
+  return processRows(data);
+}
+
+async function processRows(oldestByInstance: PendingWorkRow[]) {
   const results: Array<{ instance_id: string; status: string }> = [];
 
   for (const row of oldestByInstance) {

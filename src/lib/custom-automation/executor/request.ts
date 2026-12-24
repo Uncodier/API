@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { resolveChatOutputTokens } from '@/lib/services/ai/openrouter-chat-request';
 import { estimateTokens, fitInstanceRequest, resolveModelContextCapacity } from '@/lib/services/robot-instance/instance-context-budget';
-import { fitPlanContext, fitPlanWindow } from '@/lib/services/robot-instance/plan-context-view';
+import { conversationWorkingView, fitPlanContext, fitPlanWindow } from '@/lib/services/robot-instance/plan-context-view';
 import { customerPlanInputLimit } from '@/lib/services/ai/customer-chat-client';
 import { observedToolName } from '@/lib/connectors/connector-observation';
 import { sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
@@ -166,7 +166,8 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
   openaiTools: ReturnType<typeof prepareConversation>['openaiTools'], iterations: number) {
   const { schema, system, enforceSingleTurn = false, temperature = 1, reasoningEffort = 'low', verbosity = 'low',
     enforceContextBudget, onContextUsage, executionBoundary } = options;
-  if (options.planContextView) {
+  if (options.conversationContextView) messages = conversationWorkingView(messages);
+  if (options.planContextView || options.conversationContextView) {
     // filterImages mutates message content/part slots. Isolate its working rows,
     // retaining the in-process source symbols used to identify hydrated images.
     messages = messages.map(m => ({ ...m, ...(Array.isArray(m.content) && { content: m.content.map((part: any) =>
@@ -277,21 +278,21 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
     };
   }
 
-  if (options.planContextView) {
+  if (options.planContextView || (options.conversationContextView && enforceContextBudget)) {
     const stream = !executionBoundary && options.stream && options.onStreamStart && options.onStreamChunk && !schema;
     const request = stream ? { ...completionOptions, stream: true, stream_options: { include_usage: true } } : completionOptions;
     const customer = await customerPlanInputLimit(request, siteId);
     if (customer) {
       capacityModel = customer.modelId;
       completionOptions.max_tokens = customer.outputTokens;
-      messages = fitPlanContext(messages, customer.budget, customer.measure, true);
+      messages = fitPlanContext(messages, customer.budget, customer.measure, true, options.conversationContextView);
     } else {
       const capacity = await resolveModelContextCapacity(provider, capacityModel);
       if (capacity) {
         // inputTokens overrides already specify usable input. On a
         // shared window also reserve the actual outgoing max_tokens if larger.
         const view = fitPlanWindow(messages, capacity, request.max_tokens,
-          output => estimateTokens({ ...request, messages: undefined, max_tokens: output }));
+          output => estimateTokens({ ...request, messages: undefined, max_tokens: output }), options.conversationContextView);
         messages = view.messages;
         completionOptions.max_tokens = view.maxTokens;
       }

@@ -439,15 +439,15 @@ describe('interactive plan checkpoints and safe continuation', () => {
     expect(h.updateInstancePlanCore).not.toHaveBeenCalled();
   });
 
-  it('passes the original user log to a background continuation without claiming completion', async () => {
+  it('keeps the original user log through long healthy work without a new background admission', async () => {
     const h = harness();
-    // The generic 20-turn conversation bound still applies before plan handoff.
-    for (let turn = 0; turn < 20; turn++) h.processAssistantTurn.mockResolvedValueOnce(h.result([], true, ''));
-    const response = await h.run({ userMessageLogId: 'route-user-log' });
-    expect(response).toMatchObject({ success: false, execution_status: 'continuing' });
-    expect(h.processAssistantTurn).toHaveBeenCalledTimes(20);
-    expect(h.spawnSilentContinueStep).toHaveBeenCalledWith(expect.objectContaining({ userMessageLogId: 'route-user-log' }));
-    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    for (let turn = 0; turn < 25; turn++) h.processAssistantTurn.mockImplementationOnce(h.doTurn);
+    h.processAssistantTurn.mockImplementationOnce(async (_,messages) => h.result(messages,true,'Done'));
+    const response = await h.run({ userMessageLogId: 'route-user-log', executionMode:'direct' });
+    expect(response.assistant_response).toBe('Done');
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(26);
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+    expect(h.completeUserMessageStep).toHaveBeenCalledWith('route-user-log',0);
   });
 
   it('workflow preserves successful completion and executes subsequent steps only after actual completion', async () => {

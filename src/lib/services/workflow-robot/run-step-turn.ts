@@ -71,7 +71,10 @@ export async function runStepTurn(plan: any, originalStep: any, steps: any[], pr
   const context = await prepareAssistantContext(plan.instance_id, `Execute step ${step.order}: ${step.title}`, plan.site_id, plan.user_id,
     [...(sandbox?.tools || []), capture.tool], false, system,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'harness', getExecutionRouting(plan.site_id));
-  attachAssistantStepResult(context, capture.getResult);
+  const checkpoint = /^([a-f0-9]{64}):([1-9]\d*)$/.exec(admissionId);
+  attachAssistantStepResult(context, capture.getResult, !dryRun && checkpoint ? {
+    host:'workflow',workId:plan.id,stepId:step.id,owner:checkpoint[1],generation:Number(checkpoint[2]),assertActive,
+  } : undefined);
   context.toolExecutionTracker = tracker;
 
   let providerAttempt = false;

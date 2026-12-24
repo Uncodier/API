@@ -27,7 +27,9 @@ export function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin
     dependencies[specifier] = exports;
   }
   dependencies['@/lib/services/tool-execution-context'] = contextModule;
-  // Catalog fragment factory, not a single tool; domain behavior has its own suite.
+  // Fragment factories return arrays. Use the native Canvas registration here:
+  // it performs no I/O and a plan identity alone must not grant any operations.
+  dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = jest.requireActual('@/app/api/agents/tools/canvas/assistantProtocol');
   dependencies['@/lib/procurement/tools'] = { createProcurementTools: () => [] };
   dependencies['@/lib/hr/tools'] = { createHrTools: () => [], hrAdminAssistantEnabled: () => false };
   dependencies['@/app/api/agents/tools/requirement_status/assistantProtocol'] = loadRuntimeModule(
@@ -52,7 +54,7 @@ export function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
       '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
       './tool-categories': loadRuntimeModule('src/app/api/agents/tools/router/tool-categories.ts', {}),
-      './tool-routing-policy': loadRuntimeModule('src/app/api/agents/tools/router/tool-routing-policy.ts', {}),
+      './tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
       '@/lib/services/embeddings-service': {},
       '../catalog_commerce/batch-admin-tool': { bindCatalogBatchActor: (tool: unknown) => tool },
       // Provenance is not authority. This suite isolates private context wiring;

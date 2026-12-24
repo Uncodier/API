@@ -5,12 +5,13 @@ import { mediaInput } from './media-reader';
 import { collectionWriterSchema } from './collection';
 import { readInput,listInput,writeInput,ScreenError,fail } from './contract';
 import type { ScreenSession } from './session';
+import { canvasEffects } from './operation';
 
 /** A separate registration boundary BEFORE constructing the router. Building a
  * general host and filtering its public names later would leave writes inside. */
 export async function getScreenAssistantTools(session:ScreenSession) {
   const define=(name:string,description:string,schema:z.ZodTypeAny,run:(a:unknown)=>Promise<unknown>):RoutedTool=>({
-    name,description,effect:name==='write_on_canvas'||name==='transcribe_canvas_video'?'write':'read',parameters:toolParameters(schema),execute:async args=>{
+    name,description,...canvasEffects(name),parameters:toolParameters(schema),execute:async args=>{
       try { if(!schema.safeParse(args).success) fail('invalid_input');return {ok:true,output:await run(args)}; }
       catch(e) {return {success:false,ok:false,error:(e instanceof ScreenError?e:new ScreenError('unavailable')).publicError()};}
     }});

@@ -29,7 +29,7 @@ it('admits native Canvas on an ordinary direct Ask, without passing credentials 
   jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
   const canvas_hint={canvas_id:LOG,version:3,read_only:true,selection:[{kind:'layer',id:'clip'}]};
   const receipt=await POST(request({...payload,canvas_hint}));await receipt.text();
-  expect(start).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledTimes(1);
   expect(requestBoundAsk).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({context:expect.objectContaining({readOnly:true})}));
   const details=jest.mocked(insertUserActionLog).mock.lastCall![0].details!;
   expect(details.native_canvas_owner_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -38,7 +38,14 @@ it('admits native Canvas on an ordinary direct Ask, without passing credentials 
   await (await POST(request({...payload,message:'Move it up',request_id:'new-key'}))).text();
   expect(requestBoundAsk).toHaveBeenCalledTimes(2);
   expect(jest.mocked(requestBoundAsk).mock.calls[1][1].context).toBeUndefined();
-  expect(start).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledTimes(2);
+  for (const [index,[,args]] of jest.mocked(start).mock.calls.entries()) {
+    const input = jest.mocked(requestBoundAsk).mock.calls[index][1];
+    expect(args).toEqual([INSTANCE,'',SITE,USER,[],false,undefined,undefined,undefined,undefined,
+      undefined,undefined,undefined,{userMessageLogId:input.actionId,requestDeadline:expect.any(Number)}]);
+    expect(JSON.stringify(args)).not.toContain(input.ownerProof);
+    expect(JSON.stringify(args)).not.toContain(LOG);
+  }
 });
 it('rejects a malformed Canvas selector or internal hint before recording an action',async()=>{
   const body={...payload,canvas_hint:{canvas_id:LOG,version:1,read_only:false,selection:[]}};

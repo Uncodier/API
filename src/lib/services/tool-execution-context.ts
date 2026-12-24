@@ -1,5 +1,16 @@
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 
+/** Current server-owned work, not part of the serializable provenance below.
+ * Resource adapters must still verify their own grants and the active owner. */
+export type ToolRun = {
+  host: 'gear' | 'workflow' | 'plan' | 'requirement';
+  workId: string;
+  stepId: string;
+  owner: string;
+  generation: number;
+  assertActive(): Promise<void>;
+};
+
 /** Private provenance, never tool arguments, model output, or lookup authority. */
 export type ToolExecutionContext = {
   version: 1;

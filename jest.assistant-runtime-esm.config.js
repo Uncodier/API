@@ -3,6 +3,11 @@ import base from './jest.config.js';
 export default {
   ...base,
   testMatch: [
+    '<rootDir>/src/app/api/workflow/webhook/__tests__/route.test.ts',
+    '<rootDir>/src/app/api/agents/gear/whatsapp/__tests__/independent-turns.test.ts',
+    '<rootDir>/src/app/api/agents/gear/whatsapp/__tests__/workflow-recovery.test.ts',
+    '<rootDir>/src/app/api/agents/gear/whatsapp/__tests__/response-delivery.test.ts',
+    '<rootDir>/src/app/api/agents/gear/email/__tests__/response-delivery.test.ts',
     '<rootDir>/src/app/api/cron/assistant-respawn/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/workflow-build.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/conversation-recovery-tools.test.ts',
@@ -16,6 +21,7 @@ export default {
     '<rootDir>/src/lib/services/robot-instance/__tests__/assistant-recovery.test.ts',
     '<rootDir>/src/lib/services/robot-instance/__tests__/assistant-stale-recovery.test.ts',
     '<rootDir>/src/lib/services/workflow-robot/__tests__/run-plan-relations.test.ts',
+    '<rootDir>/src/lib/services/workflow-robot/__tests__/mcp-catalog.test.ts',
     '<rootDir>/src/lib/services/workflow-robot/__tests__/trigger-sync.test.ts',
     '<rootDir>/src/lib/services/workflow-robot/__tests__/procurement-triggers.test.ts',
     '<rootDir>/src/lib/services/workflow-robot/__tests__/procurement-access.test.ts',

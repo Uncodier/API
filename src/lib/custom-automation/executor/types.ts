@@ -103,6 +103,8 @@ export interface ActOptions {
   enforceContextBudget?: boolean;
   /** Provider-only view of a scoped plan step or requirement. Never use it for receipts or continuation. */
   planContextView?: true;
+  /** Owned conversations: lossless deduplication of repeated catalog batches. */
+  conversationContextView?: true;
 }
 
 export interface ActResponse {

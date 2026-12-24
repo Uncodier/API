@@ -186,7 +186,8 @@ describe('node execution continuation workflow', () => {
   it('retains the last tool receipt and revokes the initial fallback on the next turn', async () => {
     const h = setup(); h.context.instanceNodeId = undefined; h.context.connectorAgentId = 'bound-agent';
     h.bindDirectPromptAgentStep.mockResolvedValue(true);
-    const checkpoint = [...h.transcript, { role: 'tool', content: 'Saved revision 2' }];
+    const checkpoint = [...h.transcript, { role:'assistant', tool_calls:[{id:'save',function:{name:'write'}}] },
+      { role: 'tool', tool_call_id:'save', content: 'Saved revision 2' }];
     h.processAssistantTurn.mockImplementationOnce(async ctx => {
       expect(ctx.initialPrivatePreflight).toBe(true);
       return h.result(checkpoint);
@@ -261,7 +262,7 @@ describe('node execution continuation workflow', () => {
       if (sends === 0) {
         sends++;
         expect(context.nodeContinuation).toBeUndefined();
-        return h.result([...messages, receipt]);
+        return h.result([...messages, {role:'assistant',tool_calls:[{id:'publish-call',function:{name:'publish'}}]},receipt]);
       }
       expect(context.nodeContinuation).toEqual({ responseNodeIds: ['response'] });
       expect(messages[messages.length - 1]).toEqual(receipt);
@@ -309,8 +310,11 @@ describe('node execution continuation workflow', () => {
 
   it('stops before the next model chunk when a user cancels, supersedes or changes the node', async () => {
     const h = setup(); h.beginRecoveryStep.mockResolvedValueOnce('saved').mockResolvedValue('superseded');
-    h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages));
+    const revision=randomUUID();
+    h.checkpointRecoveryStep.mockResolvedValue({status:'saved',revision});
+    h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result([...messages, {role:'assistant',content:'Verified'}]));
     expect(await h.run()).toMatchObject({ success: false, execution_status: 'superseded' });
+    expect(h.beginRecoveryStep.mock.calls[1].slice(2)).toEqual(['turn',revision]);
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
@@ -318,27 +322,49 @@ describe('node execution continuation workflow', () => {
 
   it('never retries a tool-effect chunk whose checkpoint failed', async () => {
     const h = setup(); h.checkpointRecoveryStep.mockResolvedValue('unconfirmed');
-    h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages));
+    h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result([...messages,
+      {role:'assistant',tool_calls:[{id:'send',function:{name:'publish'}}]},
+      {role:'tool',tool_call_id:'send',content:'Accepted'}]));
     await expect(h.run()).rejects.toThrow(/checkpoint could not be confirmed/i);
     expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
   });
 
-  it('claims a persisted continuation after the chunk budget instead of starting a general assistant', async () => {
-    const h = setup(); h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages));
-    expect((await h.run()).execution_status).toBe('continuing');
-    expect(h.processAssistantTurn).toHaveBeenCalledTimes(20);
-    expect(h.spawnSilentContinueStep).toHaveBeenCalledWith({ instanceId: 'instance', siteId: 'site', userId: 'user', userMessageLogId: 'user-log' });
-    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+  it('continues confirmed node work across 40 boundaries without consuming a recovery claim', async () => {
+    const h = setup();
+    for (let i=0;i<40;i++) h.processAssistantTurn.mockImplementationOnce(async (_,messages) => h.result([...messages,
+      {role:'assistant',tool_calls:[{id:`read${i}`,function:{name:'read'}}]},
+      {role:'tool',tool_call_id:`read${i}`,content:`Page ${i}`} ]));
+    h.processAssistantTurn.mockImplementationOnce(async (_,messages) => h.result(messages,'Delivered',true));
+    expect((await h.run()).assistant_response).toBe('Delivered');
+    expect(h.checkpointRecoveryStep).toHaveBeenCalledTimes(41);
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
+    expect(h.completeUserMessageStep).toHaveBeenCalledTimes(1);
   });
 
-  it('pauses honestly if durable respawn claims are exhausted', async () => {
+  it('pauses honestly on a recycled transcript instead of buying another identical call', async () => {
     const h = setup(); h.spawnSilentContinueStep.mockResolvedValue(false);
     h.processAssistantTurn.mockImplementation(async (_context, messages) => h.result(messages));
     const result = await h.run();
     expect(result).toMatchObject({ success: false, execution_status: 'exhausted' });
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(1);
+    expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
     expect(h.pauseUserMessageStep).toHaveBeenCalledWith('user-log', 0);
     expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+  });
+
+  it('rejects changed earlier evidence and dangling tool calls instead of admitting another paid step',async()=>{
+    for (const changed of [false,true]) {
+      const h=setup();
+      h.processAssistantTurn.mockImplementationOnce(async (_,messages)=>h.result([...messages,{role:'assistant',content:'Earlier receipt'}]))
+        .mockImplementationOnce(async (_,messages)=>h.result(changed
+          ? [...messages.slice(0,-1),{role:'assistant',content:'replacement'},{role:'assistant',content:'new'}]
+          : [...messages,{role:'assistant',tool_calls:[{id:'missing',function:{name:'send'}}]}]));
+      expect(await h.run()).toMatchObject({success:false,execution_status:'exhausted'});
+      expect(h.processAssistantTurn).toHaveBeenCalledTimes(2);
+      expect(h.checkpointRecoveryStep).toHaveBeenCalledTimes(1);
+      expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    }
   });
 
   it('never replays a partially completed multi-output fan-out', async () => {

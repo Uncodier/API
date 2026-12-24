@@ -2,6 +2,7 @@ import type { AssistantContext } from './types';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { DIRECT_CLOUD_FILE_TOOLS } from '@/app/api/agents/tools/router/tool-routing-policy';
+import type { ToolRun } from '@/lib/services/tool-execution-context';
 
 /** Process-local authority. JSON, model arguments and workflow inputs cannot forge it. */
 export interface RequirementAssistantHost {
@@ -9,14 +10,33 @@ export interface RequirementAssistantHost {
   boundary: AssistantExecutionBoundary;
   tools: any[];
   environment?: 'cloud' | 'workspace';
+  toolRun?: ToolRun;
   refreshContext(): Promise<string>;
 }
 const hosts = new WeakMap<AssistantContext, RequirementAssistantHost>();
 const stepResults = new WeakMap<AssistantContext, () => unknown>();
+const stepRuns = new WeakMap<AssistantContext, ToolRun>();
 
 /** In-process only: a host result must stop later tools in the same model batch. */
-export function attachAssistantStepResult(context: AssistantContext, getResult: () => unknown): void {
+export function attachAssistantStepResult(context: AssistantContext, getResult: () => unknown, run?: ToolRun): void {
   stepResults.set(context, getResult);
+  if (run) stepRuns.set(context, { ...run });
+  else stepRuns.delete(context);
+}
+
+/** Only an admitted host can identify the work. Never infer it from tool arguments. */
+export function readToolRun(context: AssistantContext,
+  assertRecovery: (scope: NonNullable<AssistantContext['recoveryScope']>) => Promise<unknown>): ToolRun | undefined {
+  const host = hosts.get(context);
+  if (host) return host.toolRun;
+  const { plan_id, step_id, site_id, instance_id, user_id } = context.executionOptions;
+  const step = stepRuns.get(context);
+  if (step) return step.workId === plan_id && step.stepId === step_id ? step : undefined;
+  const scope = context.recoveryScope;
+  if (plan_id || step_id || context.agentType !== 'gear' || !scope?.turnId || scope.siteId !== site_id ||
+      scope.instanceId !== instance_id || scope.userId !== user_id) return;
+  return { host: 'gear', workId: scope.userMessageLogId, stepId: '', owner: scope.turnId,
+    generation: scope.generation ?? 0, assertActive: async () => { await assertRecovery(scope); } };
 }
 
 export function readAssistantStepResult(context: AssistantContext): unknown {

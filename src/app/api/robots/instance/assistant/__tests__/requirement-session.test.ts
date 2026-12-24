@@ -64,7 +64,7 @@ test('cron uses canonical context and turns, durable logs and the same session; 
     expect(host).not.toHaveProperty('maxOutputTokens');
     expect(await host.refreshContext()).toContain('Current authorized requirement snapshot');
     await host.boundary.beforeModel({ system: context.systemPrompt, messages, tools: host.tools, maxOutputTokens: 4096 });
-    const args = { summary: 'No external publication performed.', outcome: 'partial', disposition: 'final' };
+    const args = { summary: 'No external publication performed.', outcome: 'partial' };
     await host.boundary.onModelMessage({ role: 'assistant', content: '', tool_calls: [
       { id: 'finish-once', type: 'function', function: { name: 'finish_task', arguments: JSON.stringify(args) } },
     ] });
@@ -118,14 +118,15 @@ test('a cloud reopen presents the amended objective, continues from 1/99 and del
     await host.boundary.afterTurn([]);
     return { isDone: true };
   };
-  processTurn.mockImplementationOnce(toolTurn('progress', 'finish_task', { ...old, disposition: 'continue' }))
+  processTurn.mockImplementationOnce(toolTurn('progress', 'requirement_progress', { target: 'message', message: old.summary }))
     .mockImplementationOnce(async (context, messages) => {
       const confirmed = JSON.parse(messages.find((row: any) => row.tool_call_id === 'first').content).output;
       return toolTurn('remaining', 'update_records', { ids: ids.filter(id => !confirmed.includes(id)) })(context, messages);
     })
     .mockImplementationOnce(toolTurn('answer', 'finish_task', { outcome: 'implemented', summary: 'New final answer' }));
   const slice = { ...input, currentObjective, session: saved,
-    tools: [{ name: 'update_records', effect: 'write' as const, parameters: {}, description: 'Offline records', execute: update }] };
+    tools: [{ name: 'requirement_progress', effect: 'write' as const, parameters: {}, description: 'Offline progress', execute: async () => ({ ok: true }) },
+      { name: 'update_records', effect: 'write' as const, parameters: {}, description: 'Offline records', execute: update }] };
   const result = await runRequirementAssistantSlice(slice);
   expect(prepare.mock.calls[0][1]).toBe(currentObjective);
   expect(result).toMatchObject({ status: 'completed', reason: 'implemented', turns: 3, request: { objective: original } });

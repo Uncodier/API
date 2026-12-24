@@ -1,4 +1,16 @@
-import { guardRequirementAssistantTools, attachRequirementAssistantHost, readRequirementAssistantHost, attachAssistantStepResult, readAssistantStepResult } from '../requirement-host';
+import { guardRequirementAssistantTools, attachRequirementAssistantHost, readRequirementAssistantHost, attachAssistantStepResult, readAssistantStepResult, readToolRun } from '../requirement-host';
+
+test('a step identity belongs to one active host and cannot be reconstructed from a checkpoint', () => {
+  const run = { host: 'workflow' as const, workId: 'plan', stepId: 'step', owner: 'worker', generation: 1, assertActive: jest.fn() };
+  const context = { executionOptions: { plan_id: run.workId, step_id: run.stepId }, toolRun: run } as any;
+  const check = jest.fn();
+  expect(readToolRun(context, check)).toBeUndefined();
+  attachAssistantStepResult(context, () => undefined, run);
+  expect(readToolRun(context, check)).toEqual(run);
+  expect(readToolRun(JSON.parse(JSON.stringify(context)), check)).toBeUndefined();
+  context.executionOptions.step_id = 'next';
+  expect(readToolRun(context, check)).toBeUndefined();
+});
 
 test('host authority cannot survive JSON serialization or be forged by context properties', () => {
   const context = {} as any;

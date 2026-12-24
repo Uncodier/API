@@ -1,4 +1,4 @@
-import { randomUUID, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import * as recordGrounding from '@/lib/services/robot-instance/ask-record-grounding';
 import { linkedAskRecordIds } from '@/lib/services/robot-instance/ask-record-links';
@@ -38,6 +38,7 @@ beforeEach(() => {
     return q;
   });
   const core = load<any>(base + 'assistant-turn-core.ts', {
+    './orphan-step-host': { orphanStepHost: () => undefined },
     'node:crypto': { createHash }, './execution-routing': routing,
     '@/lib/services/ai/customer-routing': { withCustomerOperation: (_id: unknown, fn: () => unknown) => fn() },
     '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError: () => false },
@@ -63,12 +64,13 @@ beforeEach(() => {
     '@/lib/services/robot-instance/assistant-respawn-policy': { SILENT_CONTINUE_PROMPT: 'silent' },
     './conversation-recovery-tools': {},
     './technical-support-tool': { TECHNICAL_SUPPORT_TOOL_NAME: 'request_technical_support' },
-    './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult: () => undefined,
+    './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult: () => undefined, readToolRun: () => undefined,
       filterRequirementEnvironmentTools: (_e: any, tools: any) => tools },
     './cloud-context': { resolveAssistantFileEnvironment: async () => ({ environment: 'cloud' }) },
     '@/lib/cloud-files/tools': { createCloudFileTools: () => [] },
   });
   run = load<any>(base + 'workflow.ts', {
+    './host-screen': jest.requireActual('@/app/api/robots/instance/assistant/host-screen'),
     workflow: {}, './interactive-assistant-turn': { processInteractiveAssistantTurn: core.processAssistantTurn },
     './interrupted-pause-step': {}, './interrupted-pause-policy': {},
     './private-ask-instruction': jest.requireActual('@/app/api/robots/instance/assistant/private-ask-instruction'),
@@ -94,6 +96,9 @@ beforeEach(() => {
 
 async function route(body: Record<string, unknown>) {
   const { POST } = load<any>(base + 'route.ts', {
+    'node:crypto': { randomBytes, createHash },
+    '@/lib/canvas/assistant/ask-hint': jest.requireActual('@/lib/canvas/assistant/ask-hint'),
+    './new-ask-title': { NEW_ASK_NAME: 'New Ask', scheduleNewAskTitle: jest.fn() },
     'next/server': { NextRequest, NextResponse }, zod: { z }, './execution-routing': routing,
     '@/lib/database/supabase-client': { supabaseAdmin },
     'workflow/api': { start: async (_fn: any, args: any[]) => ({ result: await run(...args) }) },

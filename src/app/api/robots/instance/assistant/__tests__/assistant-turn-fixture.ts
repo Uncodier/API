@@ -9,7 +9,7 @@ import * as contextModule from '@/lib/services/tool-execution-context';
 import { SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
 import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
-import { readAssistantStepResult } from '../requirement-host';
+import { readAssistantStepResult, readToolRun } from '../requirement-host';
 import { createAssistantWorkspaceTools } from '../workspace-tools';
 import { withAssistantRouting } from '../execution-routing';
 import * as ownerTranscript from '@/lib/services/robot-instance/owner-connector-transcript';
@@ -37,7 +37,7 @@ export function turn(creditExhausted = false, failure?: Error) {
     'node:crypto': { createHash },
       '@/lib/services/robot-instance/plan-turn-progress': turnProgress,
     '@/lib/services/ai/customer-routing': { withCustomerOperation },
-      './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult },
+      './requirement-host': { readRequirementAssistantHost: () => undefined, readAssistantStepResult, readToolRun },
       './execution-routing': { withAssistantRouting },
       './workspace-tools': { createAssistantWorkspaceTools },
       './deployment-tools': { createAssistantDeploymentTools: () => [] },

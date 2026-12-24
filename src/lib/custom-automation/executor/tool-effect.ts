@@ -2,9 +2,10 @@ import { observedToolName } from '@/lib/connectors/connector-observation';
 import type { Tool, ToolCall, ActOptions } from './types';
 import { runBoundaryHook } from './boundary';
 
-/** One admitted tool effect. Boundary/enforceSingleTurn calls must never be retried. */
+/** One invocation, including unhosted tools. Only the owner of an operation
+ * can prove that a retry is pre-dispatch or idempotent. */
 export async function invokeTool(tool: Tool, toolCall: ToolCall,
-  { enforceSingleTurn, executionBoundary, toolOverrides, preserveToolExecution }: ActOptions) {
+  { executionBoundary, toolOverrides, preserveToolExecution }: ActOptions) {
   const loggedName = observedToolName(toolCall.toolName);
   let result: any;
 
@@ -41,33 +42,13 @@ export async function invokeTool(tool: Tool, toolCall: ToolCall,
       }
     }
 
-    let executeAttempts = 0;
-    const maxExecuteAttempts = executionBoundary || enforceSingleTurn || preserveToolExecution ? 1 : 2;
-    while (executeAttempts < maxExecuteAttempts) {
-      try {
-        if (executionBoundary) {
-          // Even a wrapper invoking execute twice cannot repeat an effect.
-          let execution: Promise<any> | undefined;
-          result = await runBoundaryHook(() => executionBoundary.executeTool({
-            id: toolCall.toolCallId, name: toolCall.toolName, args: toolCall.args,
-          }, () => execution ??= Promise.resolve().then(() => tool.execute(toolCall.args))));
-        } else {
-          result = await tool.execute(toolCall.args);
-        }
-        break;
-      } catch (e: any) {
-        if (e?.name === 'OpenRouterBillingError') throw e;
-        if (e?.name === 'RecoveryError') throw e;
-        executeAttempts++;
-        const msg = e.message || '';
-        const isTransient = msg.includes('410') || msg.includes('422') || msg.includes('sandbox_stopping') || msg.includes('timeout') || msg.includes('socket');
-        if (isTransient && executeAttempts < maxExecuteAttempts) {
-          console.warn(`⚠️ [TOOL_RETRY] ${loggedName} transient error. Retrying (${executeAttempts}/${maxExecuteAttempts})...`);
-          await new Promise(res => setTimeout(res, 2000 * executeAttempts));
-        } else {
-          throw e;
-        }
-      }
+    if (executionBoundary) {
+      let execution: Promise<any> | undefined;
+      result = await runBoundaryHook(() => executionBoundary.executeTool({
+        id: toolCall.toolCallId, name: toolCall.toolName, args: toolCall.args,
+      }, () => execution ??= Promise.resolve().then(() => tool.execute(toolCall.args))));
+    } else {
+      result = await tool.execute(toolCall.args);
     }
 
     if (result === undefined || result === null) {

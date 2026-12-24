@@ -293,10 +293,16 @@ export async function POST(request: NextRequest) {
     });
     if (ownerProof && executionRouting && verifiedUserId) {
       const { requestBoundAsk } = await import('./request-bound-ask');
+      // Start only for the winning admission. The workflow receives an action
+      // pointer, never a bearer, owner proof, selector, prompt or live result.
+      const requestDeadline = Date.now() + 750_000;
+      const run = await start(runAssistantWorkflow, [instanceId, '', siteId, verifiedUserId, [], false,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        { userMessageLogId: userAction.id, requestDeadline }]);
       if (createdRevision) scheduleNewAskTitle(request,{instanceId,siteId,userId:verifiedUserId,createdRevision},message);
       return requestBoundAsk(request, {siteId, instanceId, actorId:verifiedUserId, actionId:userAction.id,
         ownerProof, message, context:canvasContext, routing:executionRouting, selectedSkills,
-        ordinary:!canvasContext, planControlSession,
+        planControlSession, standby: { run, requestDeadline },
         contextString:parsedBody.context, systemPrompt:system_prompt});
     }
     // Persisting a conversational turn must not implicitly resume plans or advance

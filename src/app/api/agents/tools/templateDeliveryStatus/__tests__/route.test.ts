@@ -8,15 +8,23 @@ const request = () => new Request(`https://api.example.test/api/agents/tools/tem
 let metadata: any;
 let dbError: boolean;
 let writes: number;
+let internalReview: boolean;
 beforeEach(() => {
-  jest.clearAllMocks(); dbError = false; writes = 0;
+  jest.clearAllMocks(); dbError = false; writes = 0; internalReview = false;
   metadata = { template_delivery: { state: 'pending', template_id: 'template' } };
   jest.mocked(canAccessSite).mockResolvedValue(true);
   jest.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
-    let update: any;
+    let update: any, customerOnly = false;
     const q: any = { select: () => q, eq: () => q, update: (value: any) => { update = value; return q; },
+      or: (filter:string) => {
+        expect(table).toBe('conversations');
+        expect(filter).toBe('channel.is.null,channel.neq.internal_review');
+        customerOnly = true;
+        return q;
+      },
       maybeSingle: async () => {
         if (dbError) return { error: {} };
+        if (customerOnly && internalReview) return { data: null };
         if (update) { writes++; metadata = update.custom_data; return { data: { id } }; }
         return { data: table === 'conversations' ? { id } : { role: 'team_member', custom_data: metadata } };
       } };
@@ -25,6 +33,13 @@ beforeEach(() => {
 });
 const markRequest = () => new Request('https://api.example.test/api/agents/tools/templateDeliveryStatus', {
   method: 'POST', body: JSON.stringify({ site_id: id, conversation_id: id, message_id: id, template_id: 'template', action: 'mark_reconciliation_required' }),
+});
+it('neither reads nor marks delivery for internal review conversations', async () => {
+  internalReview = true;
+  expect((await GET(request())).status).toBe(404);
+  expect((await POST(markRequest())).status).toBe(404);
+  expect(supabaseAdmin.from).not.toHaveBeenCalledWith('messages');
+  expect(writes).toBe(0);
 });
 it('persists a stopped poller as needing reconciliation without changing its receipt', async () => {
   const receipt = structuredClone(metadata.template_delivery);

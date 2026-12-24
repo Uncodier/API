@@ -73,6 +73,18 @@ describe('enforceSingleTurn is an actual execution boundary', () => {
     },
   );
 
+  it.each(['HTTP 422', 'socket timeout', '410'])('never retries an unhosted paid tool based on error text: %s', async reason => {
+    const agent = executor();
+    const create = jest.fn<() => Promise<any>>().mockResolvedValue(completion([call('search', 'webSearch', '{"query":"pricing"}')]));
+    (agent as any).client.chat.completions.create = create;
+    const charge = jest.fn();
+    const execute = jest.fn(async () => { charge(); throw Error(reason); });
+    const result = await agent.act({ tools: [{ name: 'webSearch', execute }], prompt: 'Research', maxIterations: 1 });
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.steps[0].toolResults?.[0].isError).toBe(true);
+  });
+
   it('consumes the attempt on transient failure, without tool retry or a second effect', async () => {
     const agent = executor();
     const create = jest.fn<() => Promise<any>>().mockResolvedValue(completion([call('first'), call('second')]));

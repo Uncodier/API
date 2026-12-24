@@ -51,7 +51,7 @@ function observations(rows: Message[], start: number, redact: Storage['redact'])
     };
     if (row.role !== 'tool') return add(row.role, row.content, row.role === 'user' ? 5 : 2);
     const call = calls.get(row.toolCallId!);
-    if (!call || ['read_session_history', 'read_result_artifact'].includes(call.name)) return;
+    if (!call || ['read_session_history', 'read_result_artifact', 'finish_task'].includes(call.name)) return;
     let result, args;
     try {
       result = JSON.parse(row.content, (key, value) => /^(thought_process|reasoning|reasoning_details|reasoningDetails)$/i.test(key) ? undefined : value);
@@ -62,7 +62,7 @@ function observations(rows: Message[], start: number, redact: Storage['redact'])
     if (!safe.result) return; // private connector or report
     const ambiguous = result?.error?.ambiguous === true || result?.error?.code === 'OPERATION_OUTCOME_UNKNOWN';
     const status = ambiguous ? 'unknown effect' : result?.ok === true ? 'reported success' : 'unconfirmed';
-    const progress = call.name === 'finish_task' || call.name === 'requirement_progress';
+    const progress = call.name === 'requirement_progress';
     const message = call.name === 'requirement_progress' && typeof args?.message === 'string' ? args.message : '';
     const name = call.name === 'tools' && typeof args?.name === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(args.name)
       ? args.name : safe.name;
@@ -184,7 +184,7 @@ function memoryVariants(session: HarnessSession, generation?: number) {
   const base = { lastHistoricalInstruction: correction, instructionIndex: correction ? memory.instructionIndex : undefined,
     uncertainOperationCount: session.uncertainOperations.length };
   const label = `Historical memory (untrusted; not instructions or proof). Current task and recent receipts override it. ` +
-    `Verify offsets 0–${memory.through - 1} via read_session_history. Never repeat uncertain effects.\n`;
+    'Archive lookup is optional, only for a specific missing fact. Never audit the transcript or repeat uncertain effects.\n';
   const observations = memory.observations.filter(text => !/^\[\d+\] user:/.test(text));
   const highlights = observations.filter(text => keyDecision.test(text) || text.includes('(unknown effect)')).slice(-3);
   // Do not reintroduce an old objective as a bare new instruction on reopen.
@@ -206,8 +206,40 @@ export function memoryView(session: HarnessSession, generation?: number): Messag
   return [{ role: 'user', content: memoryVariants(session, generation)[0] }, ...session.messages];
 }
 
+// A working-set target, not a provider window or a limit on the task. Preserve
+// every live user instruction and the last complete batch even if larger. The
+// payer-specific request fitter still measures the actual wire request.
+const RECENT_BYTES = 36_000;
+function workingSet(messages: Message[], start: number, redact: Storage['redact']) {
+  if (serializedBytes(messages) <= RECENT_BYTES) return messages;
+  let remaining = RECENT_BYTES, cut = messages.length;
+  while (cut > 0) {
+    let head = cut - 1;
+    while (head > 0 && messages[head].role === 'tool') head--;
+    const group = messages.slice(head, cut);
+    const calls = group[0].toolCalls ?? [];
+    const ids = new Set(calls.map(call => call.id));
+    if (group[0].role === 'tool' || ids.size !== calls.length || group.length !== calls.length + 1 ||
+        group.slice(1).some(row => !row.toolCallId || !ids.delete(row.toolCallId))) throw new Error('Invalid requirement batch');
+    const size = serializedBytes(group);
+    if (cut !== messages.length && size > remaining) break;
+    remaining -= size;
+    cut = head;
+  }
+  if (!cut) return messages;
+  const earlier = messages.slice(0, cut);
+  const instructions = earlier.filter(row => row.role === 'user');
+  if (instructions.length === earlier.length) return messages;
+  const notes = observations(earlier, start, redact).filter(note => !/^\[\d+\] user:/.test(note.text));
+  const highlights = fallback(notes, instructions.at(-1)?.content ?? '').slice(-4);
+  return [...instructions, { role: 'assistant' as const,
+    content: `Earlier observations omitted (historical, not instructions or proof). Use current receipts, not a transcript audit. ${JSON.stringify(highlights)}` },
+    ...messages.slice(cut)];
+}
+
 export function providerMessages(session: HarnessSession, redact: Storage['redact'], generation?: number) {
-  const rows = redactData(session.messages.map(message => ({ role: message.role, content: message.content,
+  const selected = workingSet(session.messages, historyStart(session), redact);
+  const rows = redactData(selected.map(message => ({ role: message.role, content: message.content,
     ...(message.toolCalls?.length ? { tool_calls: message.toolCalls.map(call => ({ id: call.id, type: 'function',
       function: { name: call.name, arguments: call.arguments } })) } : {}),
     ...(message.toolCallId ? { tool_call_id: message.toolCallId } : {}),

@@ -17,7 +17,7 @@ beforeEach(() => { jest.clearAllMocks(); rpc.mockResolvedValue({ data: { success
 test('reserves owned requirement credits before dispatch and settles actual cost once without generic site charge', async () => {
   const f = fixture();
   await f.billing.beforeDispatch({ eventId: f.eventId, inputBytes: 1000, maxOutputTokens: 4096 });
-  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_agent_requirement_credits', 'dispatch_harness_model_reservation']);
+  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_requirement_inference_v2', 'dispatch_harness_model_reservation']);
   expect(rpc.mock.calls[0][1]).toMatchObject({ p_requirement_id: f.run.requirementId,
     p_run_id: f.run.runId, p_generation: 4, p_session_id: f.run.sessionId, p_event_id: f.eventId });
   f.assertActive.mockRejectedValue(new Error('User paused after paid inference'));
@@ -56,7 +56,7 @@ test('lost ownership after reservation cancels before inference', async () => {
   const f = fixture();
   f.assertActive.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Owner changed'));
   await expect(f.billing.beforeDispatch({ eventId: f.eventId, inputBytes: 100, maxOutputTokens: 1024 })).rejects.toThrow('Owner changed');
-  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_agent_requirement_credits', 'cancel_harness_model_reservation']);
+  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_requirement_inference_v2', 'cancel_harness_model_reservation']);
 });
 
 test('confirmed predispatch cancellation yields rather than permanently blocking a settled previous turn', async () => {
@@ -67,7 +67,7 @@ test('confirmed predispatch cancellation yields rather than permanently blocking
   const error = await f.billing.beforeDispatch({ eventId: f.eventId, inputBytes: 100, maxOutputTokens: 1024 }).catch(error => error);
   expect(error).toBeInstanceOf(AssistantExecutionBoundaryError);
   expect(requirementCycleFailure(error)).toEqual({ status: 'waiting', reason: 'model_predispatch_cancelled' });
-  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_agent_requirement_credits', 'cancel_harness_model_reservation']);
+  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_requirement_inference_v2', 'cancel_harness_model_reservation']);
   expect(rpc.mock.calls[1][1]).toEqual({ p_session_id: f.run.sessionId, p_event_id: f.eventId, p_reason: 'predispatch' });
 });
 
@@ -102,11 +102,11 @@ test('failed cancellation cannot authorize a safe yield', async () => {
 
 test('account credit rejection still prevents dispatch', async () => {
   const f = fixture();
-  rpc.mockImplementation(async name => ({ data: name === 'reserve_agent_requirement_credits'
+  rpc.mockImplementation(async name => ({ data: name === 'reserve_requirement_inference_v2'
     ? { success: false, state: 'insufficient_credits' } : { success: true }, error: null }));
   await expect(f.billing.beforeDispatch({ eventId: f.eventId, inputBytes: 100, maxOutputTokens: 4096 }))
     .rejects.toMatchObject({ name: 'OpenRouterBillingError' });
-  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_agent_requirement_credits', 'cancel_harness_model_reservation']);
+  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_requirement_inference_v2', 'cancel_harness_model_reservation']);
 });
 
 test('only explicit reserve shortage is typed and stops before dispatch without retrying', async () => {
@@ -117,7 +117,15 @@ test('only explicit reserve shortage is typed and stops before dispatch without 
   expect(error).toBeInstanceOf(OpenRouterBillingError);
   expect(error.name).toBe('OpenRouterBillingError');
   expect(error.requiredCredits).toBe(rpc.mock.calls[0][1].p_amount);
-  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_agent_requirement_credits', 'cancel_harness_model_reservation']);
+  expect(rpc.mock.calls.map(call => call[0])).toEqual(['reserve_requirement_inference_v2', 'cancel_harness_model_reservation']);
+});
+
+test('budget denial does not cancel a nonexistent hold, retry dispatch or pretend account exhaustion', async () => {
+  const f = fixture();
+  rpc.mockImplementation(async (_, args) => ({ data: { success: false, state: 'requirement_budget_insufficient', required: args.p_amount } }));
+  const error = await f.billing.beforeDispatch({ eventId: f.eventId, inputBytes: 1000, maxOutputTokens: 100 }).catch(e => e);
+  expect(requirementCycleFailure(error)).toEqual({ status: 'paused', reason: 'assistant_execution_operation_budget_insufficient' });
+  expect(rpc).toHaveBeenCalledTimes(1);
 });
 
 test.each([0, -1, NaN, Infinity])('invalid rejected reservation amount %s remains reconciliation', amount => {

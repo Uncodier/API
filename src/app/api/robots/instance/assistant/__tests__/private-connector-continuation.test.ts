@@ -3,6 +3,22 @@ import { turn, instanceId, siteId } from './assistant-turn-fixture';
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
 
 describe('private connector continuations', () => {
+  it('A1: continues beyond 20 private reads without exposing the transcript or skipping reauthorization',async()=>{
+    const f=turn(), text=randomUUID();
+    const scope={siteId,instanceId,userId:randomUUID(),userMessageLogId:randomUUID()};
+    Object.assign(f.context,{instanceNodeId:undefined,callerSource:'interactive',catalogUserSession:true,recoveryScope:scope});
+    const prior={source_id:randomUUID(),answer:text,tool_context:[],connector_ids:[randomUUID()]};
+    f.ownerAnswers.loadOwnerConnectorFollowup.mockResolvedValue(prior);
+    for(let i=0;i<24;i++)f.executor.mockImplementationOnce(async input=>({isDone:false,text:'',messages:[...input,
+      {role:'assistant',tool_calls:[{id:`read${i}`,function:{name:'tools',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:`read${i}`,content:`${text}:${i}`}]}));
+    f.executor.mockImplementationOnce(async input=>({messages:input,text,isDone:true}));
+    const result=await f.run(f.context,[{role:'user',content:'Compare reports.'}]);
+    expect(result).toMatchObject({isDone:true,text:'Open your owner answer'});
+    expect(f.executor).toHaveBeenCalledTimes(25);
+    expect(f.ownerAnswers.loadOwnerConnectorFollowup.mock.calls.length).toBeGreaterThanOrEqual(25);
+    expect(JSON.stringify(result)).not.toContain(text);
+  });
   it('lets the next model step analyze the live result but publishes only the owner answer link', async () => {
     const f = turn(), connector = randomUUID(), claim = randomUUID(), actionId = randomUUID();
     const scope = {siteId,instanceId,userId:randomUUID(),userMessageLogId:actionId};

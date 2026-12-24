@@ -1,11 +1,6 @@
-// Private screen turns build this disjoint actor-bound catalog before routeTools.
-export async function getScreenAssistantTools(session:import('@/lib/canvas/assistant/session').ScreenSession) {
-  const { getScreenAssistantTools: build } = await import('@/lib/canvas/assistant/registry');
-  return build(session);
-}
 import { normalizePhoneForStorage } from '@/lib/utils/phone-normalizer';
 import { assistantConnectorContext, type ConnectorContextResolver } from '@/lib/connectors/host-context';
-import { readToolExecutionContext, type ToolExecutionContext } from '@/lib/services/tool-execution-context';
+import { readToolExecutionContext, type ToolExecutionContext, type ToolRun } from '@/lib/services/tool-execution-context';
 import { hasInstanceHistoryScope } from '@/lib/services/robot-instance/instance-history-reader';
 
 // Tool imports
@@ -17,6 +12,7 @@ import { updateSiteSettingsTool } from '@/app/api/agents/tools/updateSiteSetting
 import { webSearchTool } from '@/app/api/agents/tools/webSearch/assistantProtocol';
 import {
   routeTools,
+  type NativeTool,
   type RoutedTool,
 } from '@/app/api/agents/tools/router/assistantProtocol';
 import { skillLookupTool } from '@/app/api/agents/tools/sandbox/skill-lookup-tool';
@@ -68,6 +64,8 @@ import { assetsTool } from '@/app/api/agents/tools/assets/assistantProtocol';
 import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistantProtocol';
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
 import { recordTool, type PlanRecordWriter } from '@/app/api/agents/tools/record/assistantProtocol';
+import { createCanvasTools } from '@/app/api/agents/tools/canvas/assistantProtocol';
+import type { ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
 import { guardToolScreen } from '@/app/api/agents/tools/router/screen-access';
 import { workflowsTool } from '@/app/api/agents/tools/workflows/assistantProtocol';
 import { copywritingTool } from '@/app/api/agents/tools/copywriting/assistantProtocol';
@@ -143,7 +141,7 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => !isChannelSetupName(tool?.name) && tool?.name !== 'canvas' && tool?.name !== 'record' && !(beforeEffect && tool?.name === 'webSearch') && tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool?.name) &&
+  const filteredCustomTools = customTools.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && tool.name !== 'canvas' && tool.name !== 'record' && tool.name !== 'webSearch' && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool.name) &&
     !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
@@ -324,10 +322,10 @@ export const getAssistantTools = (
 const isChannelSetupName = (name: unknown) => name === 'configure_email' || name === 'configure_whatsapp';
 
 function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
-  decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: RoutedTool[] = []) {
+  decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: NativeTool[] = []) {
   const decorated = decorate ? decorate(definitions) : definitions;
-  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => !isChannelSetupName(tool?.name) && !isPlanControlName(tool?.name) &&
-    tool?.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool?.name !== 'canvas'), ...nativeTools], scope));
+  return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && !isPlanControlName(tool.name) &&
+    tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas'), ...nativeTools], scope));
 }
 
 /**
@@ -355,9 +353,10 @@ export async function getInstanceAssistantTools(
   catalogUserSession?: true,
   beforePrivateRead?: () => Promise<void>,
   freshHrUserSession?: true,
-  directAsk?: { planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void } },
+  directAsk?: { live?: ToolRequest; planControl?: { context: AssistantContext; onStartRequested: (planId: string) => void; onQueued?: (id:string)=>void } },
   technicalSupport?: TechnicalSupportAdmission,
   planRecordWrite?: PlanRecordWriter,
+  toolRun?: ToolRun,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -392,7 +391,7 @@ export async function getInstanceAssistantTools(
     const plan = definitions.find(tool => tool?.name === 'instance_plan');
     if (plan && commandSource) {
       plan.description += ` ${native!.PLAN_CONTROL_INSTRUCTION}`;
-      offerOrphanPlanEnrollment(plan, { ...commandSource });
+      offerOrphanPlanEnrollment(plan, { ...commandSource }, planControl?.onQueued);
     }
   }
   const supportScope = technicalSupport?.scope;
@@ -405,5 +404,10 @@ export async function getInstanceAssistantTools(
   // Never grant project provisioning from a background actor, Gear, or tool-supplied IDs.
   const channelSetup = interactiveAction && !connectorIdHint && !agentType && !uiMediaOutputType && !requirementId && !decorateHostTools
     ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools, [...controls, ...support, ...channelSetup]);
+  const live = interactiveAction && !agentType ? directAsk?.live : undefined;
+  const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;
+  const canvas = userId && !connectorIdHint && !approvedImport && (live || run)
+    ? createCanvasTools({ siteId, userId, instanceId, actionId: interactiveAction?.actionId }, live, run) : [];
+  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools,
+    [...controls, ...support, ...channelSetup, ...canvas]);
 }

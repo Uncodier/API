@@ -13,11 +13,13 @@ export async function pauseInterruptedAssistantStep(
     if (!isInterruptedPauseReason(reason)) return 'unconfirmed';
     // Project only the observed revision. Never move (potentially private) tool
     // evidence through this step, its public notice, or its workflow return value.
-    const { data: action, error } = await supabaseAdmin.from('instance_logs')
+    let query = supabaseAdmin.from('instance_logs')
       .select('revision:details->assistant_recovery->>revision')
       .eq('id', scope.userMessageLogId).eq('instance_id', scope.instanceId)
       .eq('site_id', scope.siteId).eq('user_id', scope.userId)
-      .eq('log_type', 'user_action').eq('trusted_user_action', true).maybeSingle();
+      .eq('log_type', 'user_action').eq('trusted_user_action', true);
+    if (scope.turnId) query = query.eq('details->assistant_recovery->>turnId', scope.turnId);
+    const { data: action, error } = await query.maybeSingle();
     if (error) return 'unconfirmed';
     if (!action) return 'superseded';
     if (!action.revision) return 'unconfirmed';

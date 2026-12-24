@@ -24,7 +24,7 @@ let pg: ReturnType<typeof freshPostgres>;
 beforeAll(() => {
   pg = freshPostgres();
   pg.query(`CREATE TABLE conversations(id integer PRIMARY KEY, site_id integer NOT NULL);
-    CREATE TABLE messages(id integer PRIMARY KEY, conversation_id integer REFERENCES conversations, custom_data jsonb);
+    CREATE TABLE messages(id integer PRIMARY KEY, conversation_id integer REFERENCES conversations, custom_data jsonb, role text DEFAULT 'assistant');
     CREATE INDEX ON messages(conversation_id);
     CREATE INDEX ON conversations(site_id);
     INSERT INTO conversations SELECT i, (i % 2) + 1 FROM generate_series(1,200) i;
@@ -44,6 +44,22 @@ beforeAll(() => {
     ANALYZE messages; ANALYZE conversations;`);
 }, 30000);
 afterAll(() => pg?.stop());
+
+test('waiting receipts use the partial index for both delivery paths without crossing sites', () => {
+  pg.migrate('20261223220000_zavu_waiting_receipts.sql');
+  for (const [i, field] of ['pinned_text_delivery', 'native_media_delivery'].entries()) {
+    const id = 51000 + 2 * i;
+    pg.query(`INSERT INTO messages (id, conversation_id, custom_data)
+      SELECT ${id} + n, 2 - n, '{"status":"reconciliation_required","${field}":{"state":"attempting","channel":"email"}}'::jsonb
+      FROM generate_series(0,1) n`);
+    const sql = `SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      WHERE c.site_id = 1 AND m.role = 'assistant' AND custom_data->>'status' = 'reconciliation_required'
+        AND custom_data->>'provider_message_id' IS NULL AND custom_data->'${field}'->>'state' = 'attempting'
+        AND custom_data->'${field}'->>'channel' = 'email' LIMIT 1`;
+    expect(pg.query(sql)).toBe(String(id));
+    expect(pg.query(`EXPLAIN ${sql}`)).toContain('messages_zavu_waiting_idx');
+  }
+});
 
 test('same candidate rows before and after indexing, including cross-path and cross-site collisions', () => {
   const cases: [string, number[]][] = [

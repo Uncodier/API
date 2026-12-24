@@ -13,13 +13,17 @@ export function createRequirementAssistantBilling(run: RequirementRun, assertAct
       try {
         const { data, error } = await supabaseAdmin.rpc(name, args);
         if (!error && data?.success === true) return data;
-        if (!error && name === 'reserve_agent_requirement_credits' &&
+        if (!error && name === 'reserve_requirement_inference_v2' && data?.success === false &&
+            data.state === 'requirement_budget_insufficient' && data.required === args.p_amount) {
+          throw new AssistantExecutionBoundaryError('operation_budget_insufficient');
+        }
+        if (!error && name === 'reserve_requirement_inference_v2' &&
           data?.success === false && data.error === 'Insufficient credits') {
           throw new RequirementCreditsExhaustedError(args.p_amount as number);
         }
         if (!error && data) throw new OpenRouterBillingError();
       } catch (error) {
-        if (error instanceof OpenRouterBillingError) throw error;
+        if (error instanceof OpenRouterBillingError || error instanceof AssistantExecutionBoundaryError) throw error;
       }
     }
     throw new OpenRouterBillingError();
@@ -47,7 +51,7 @@ export function createRequirementAssistantBilling(run: RequirementRun, assertAct
       // Ownership/cancellation checks above remain mandatory; only monetary holds are exempt.
       if (!requiresPlatformInferenceCredits(run.siteId)) return;
       try {
-        const reservation = await ledger('reserve_agent_requirement_credits', {
+        const reservation = await ledger('reserve_requirement_inference_v2', {
           p_requirement_id: run.requirementId, p_run_id: run.runId, p_generation: run.executionGeneration,
           ...identity(eventId), p_amount: (inputBytes + maxOutputTokens * 20) / 1000000 * OPENROUTER_COST_MULTIPLIER,
         });
@@ -55,6 +59,8 @@ export function createRequirementAssistantBilling(run: RequirementRun, assertAct
         await assertActive();
         await ledger('dispatch_harness_model_reservation', identity(eventId));
       } catch (error) {
+        // Exact SQL denial: no hold was made. Never convert this to an automatic yield.
+        if (error instanceof AssistantExecutionBoundaryError && error.code === 'operation_budget_insufficient') throw error;
         // The caller has not invoked the provider. Never rerun inference to recover a hold.
         const cancellation = await cancel(eventId, 'predispatch').catch(() => undefined);
         // A confirmed cancellation is positive evidence, not an inference from

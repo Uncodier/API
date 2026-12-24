@@ -1,5 +1,9 @@
 # Standalone plan controls in Robots Ask
 
+> [AA-1.0 — Shared autonomy contract](AGENT_AUTONOMY_CONTRACT.md) preserves plan ownership, step results and explicit controls during convergence.
+
+**Local enrollment rehearsal.** Only `NODE_ENV=test` together with `ASSISTANT_ENROLLMENT_REHEARSAL=1` enables a notification after successful creator completion. IDs come from the acknowledged enrollment RPC, not a proposed ID or transcript. A live Ask settles its in-flight marker and creator status in one revision- and turn-fenced update, even after private work or loss of the enrollment acknowledgement. This preserves uncertainty markers. Notification never implies a start: the existing orphan lock and SQL claim revalidate ownership. A missed notification leaves the durable enrollment for the existing scan. Do not remove or slow the scan based on this rehearsal.
+
 In a fresh, signed-in Ask turn on their own existing instance, the owner can ask the assistant to start or resume a particular plan, pause it, or cancel it. There is no special command spelling or language. Asking about a plan's status is **not** an instruction to run it. If the target or intent is unclear, the assistant should list plans or ask which one the user means.
 
 | Native tool | Behavior |

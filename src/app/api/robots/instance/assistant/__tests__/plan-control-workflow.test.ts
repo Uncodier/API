@@ -4,6 +4,21 @@ import { harness } from './helpers/plan-exhaustion-runtime';
 const options = { executionMode: 'direct', planControlSession: true, catalogUserSession: true,
   callerSource: 'interactive', userMessageLogId: 'this-action' } as const;
 
+it('A8: carries the trusted enrollment over checkpoints and signals only with creator completion',async()=>{
+  const h=harness(), id=randomUUID();
+  h.context.instance={id:'instance',site_id:'site',user_id:'user',status:'running'};
+  h.processAssistantTurn.mockImplementationOnce(async (ctx, messages)=>({
+    ...h.toolTurn(ctx,messages,[{id:'create',name:'instance_plan',args:{action:'create'},reply:{success:true}}]),
+    enrolledPlanIds:[id,id],
+  })).mockImplementationOnce(async (_,messages)=>{
+    expect(h.completeUserMessageStep).not.toHaveBeenCalled();
+    return h.result(messages,true,'Queued');
+  });
+  expect((await h.run(options)).assistant_response).toBe('Queued');
+  expect(h.completeUserMessageStep.mock.calls).toEqual([['this-action',0,undefined,undefined,[id]]]);
+  expect(h.redis.set).not.toHaveBeenCalled();
+});
+
 function fixture() {
   const h = harness();
   const id = randomUUID();

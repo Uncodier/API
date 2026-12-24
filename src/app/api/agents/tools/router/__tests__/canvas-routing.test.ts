@@ -10,6 +10,8 @@ import { publicInputSchema } from '@/lib/tools/public-input-schema';
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { routeTools, withToolsRouter, TOOL_CATEGORIES } from '../assistantProtocol';
 import { guardFinalToolCatalog, loadToolScreenAccess } from '../screen-access';
+import { createCanvasTools } from '../../canvas/assistantProtocol';
+import { BoundToolSet } from '../tool-routing-policy';
 
 jest.mock('@/lib/services/embeddings-service', () => ({ EmbeddingsService: { generateEmbeddings: jest.fn() } }));
 jest.mock('../screen-access', () => ({ ...jest.requireActual('../screen-access'), loadToolScreenAccess: jest.fn() }));
@@ -50,6 +52,94 @@ function setup(screen: 'canvases' | 'assets' | 'contentCreator' = 'canvases') {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(loadToolScreenAccess).mockResolvedValue({ isAdmin: true, isSiteOwner: true, blockedScreens: [] });
+});
+
+it('A6: one live router rechecks only the delegated target and never accepts a custom replacement', async () => {
+  const record = definition('record');
+  const delegated = definition('list_canvases');
+  const spoof = definition('list_canvases');
+  const inspect = jest.fn(async () => [delegated]);
+  let restricted = false;
+  const action = { ...scope, instanceId: randomUUID(), actionId: randomUUID() };
+  const grant = createCanvasTools(action, { ...action, inspect, restricted: () => restricted });
+  const [router] = routeTools([record, spoof, ...grant], scope);
+  const read = (name:string) => router.execute({action:'call',name,args:'{}'});
+  expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['list_canvases','record']);
+  for (const name of ['record','list_canvases','record']) expect(await read(name)).toMatchObject({success:true,name});
+  expect(inspect).toHaveBeenCalledTimes(2);
+  restricted = true;
+  const query = randomUUID();
+  expect(await router.execute({action:'search',query})).toMatchObject({tools:[]});
+  expect(EmbeddingsService.generateEmbeddings).not.toHaveBeenCalled();
+  restricted = false;
+  inspect.mockRejectedValue(new Error('private detail'));
+  expect(await read(delegated.name)).toMatchObject(denied);
+  expect(await read('record')).toMatchObject({success:true});
+  expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['record']);
+  for (const wrong of [{siteId:randomUUID()},{userId:randomUUID()}]) {
+    inspect.mockClear();
+    const [other] = routeTools([record, spoof, ...grant], {...scope,...wrong});
+    expect(await other.execute({action:'call',name:delegated.name})).toMatchObject(denied);
+    expect(inspect).not.toHaveBeenCalled();
+  }
+  expect(record.execute).toHaveBeenCalledTimes(3);
+  expect(delegated.execute).toHaveBeenCalledTimes(1);
+  expect(spoof.execute).not.toHaveBeenCalled();
+});
+
+it('uses ordinary permissions before discovery and execution, including revocation between describe and call', async () => {
+  const action = { ...scope, instanceId: randomUUID(), actionId: randomUUID() };
+  const write = definition('write_on_canvas');
+  const sales = definition('sales');
+  const inspect = jest.fn(async () => [write, definition('sales'), definition('verify_canvas_revision')]);
+  const request = { ...action, inspect, restricted: () => false };
+  const [router] = routeTools([sales, ...createCanvasTools(action, request)], scope);
+  const name = write.name;
+  expect(await router.execute({ action: 'describe', name })).toMatchObject({ success: true, name });
+  expect(inspect).toHaveBeenCalledTimes(1);
+  jest.mocked(loadToolScreenAccess).mockResolvedValue({ isAdmin: false, blockedScreens: ['robots'] });
+  for (const action of ['list', 'search']) {
+    expect((await router.execute({ action, query: name })).tools.map((t: any) => t.name)).not.toContain(name);
+  }
+  for (const action of ['describe', 'call']) expect(await router.execute({ action, name, args: '{}' })).toMatchObject(denied);
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(write.execute).not.toHaveBeenCalled();
+  expect(await router.execute({ action: 'call', name: sales.name, args: '{}' })).toMatchObject({ success: true });
+  expect(sales.execute).toHaveBeenCalledTimes(1);
+  jest.mocked(loadToolScreenAccess).mockResolvedValue({ isAdmin: false, blockedScreens: [] });
+  const listed = await router.execute({ action: 'list', screen: 'robots' });
+  expect(listed.tools.map((t: any) => t.name)).toContain(name);
+  expect(listed.tools.map((t: any) => t.name)).not.toContain('verify_canvas_revision');
+  expect(await router.execute({ action: 'call', name, args: '{}' })).toMatchObject({ success: true, name });
+  expect(write.execute).toHaveBeenCalledTimes(1);
+});
+
+it('never converts JSON, custom definitions or another action into host authority', async () => {
+  const action = { ...scope, instanceId: randomUUID(), actionId: randomUUID() };
+  const tool = definition('read_canvas');
+  const inspect = jest.fn(async () => [tool]);
+  const request = { ...action, inspect, restricted: () => false };
+  for (const field of ['instanceId', 'actionId', 'userId', 'siteId']) {
+    expect(createCanvasTools(action, { ...request, [field]: randomUUID() })).toEqual([]);
+  }
+  const [set] = createCanvasTools(action, request);
+  const spoof = { ...JSON.parse(JSON.stringify(set)), ...tool, inspect };
+  const [router] = routeTools([spoof, definition('verify_canvas_revision')], scope);
+  expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [] });
+  for (const name of ['read_canvas', 'verify_canvas_revision']) {
+    expect(await router.execute({ action: 'call', name, args: '{}' })).toMatchObject(denied);
+  }
+  expect(inspect).not.toHaveBeenCalled();
+  expect(tool.execute).not.toHaveBeenCalled();
+});
+
+it('never routes a write under a read-only binding and keeps receipts on the ordinary path', async () => {
+  const name = 'verify_canvas_revision';
+  const write = { ...definition(name), effect: 'write' as const };
+  const [router] = routeTools([new BoundToolSet('canvasRevision', scope, async () => [write])], scope);
+  expect(router.requestLocal).toBeUndefined();
+  expect(await router.execute({ action: 'call', name, args: '{}' })).toMatchObject(denied);
+  expect(write.execute).not.toHaveBeenCalled();
 });
 
 it('discovers and calls each concrete operation with its exact arguments and private result, never a proxy', async () => {

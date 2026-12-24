@@ -218,6 +218,33 @@ describe('withRetries', () => {
 describe('setUserMessageStatus', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  it('settles a live enrolled Ask and its in-flight marker in the same fenced completion without losing effect restrictions',async()=>{
+    const revision=randomUUID();
+    const snapshot={respawnCount:0,revision,inFlight:true,inFlightKind:'turn',turnId:randomUUID(),inFlightSince:new Date().toISOString(),
+      execution:{executionMode:'direct',callerSource:'interactive'},uncertainToolEffect:true,toolObservations:[{outcome:'unknown'}]};
+    const details={status:'running',plan_control_session:true,assistant_recovery:snapshot};
+    const update=createChain({data:{id:'log'}});
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(update);
+    expect(await setUserMessageStatus('log','completed',0,undefined,undefined,snapshot.turnId)).toBe(true);
+    const saved=update.update.mock.calls[0][0].details;
+    expect(saved).toMatchObject({status:'completed',assistant_recovery:{inFlight:false,uncertainToolEffect:true,toolObservations:snapshot.toolObservations}});
+    expect(saved.assistant_recovery).not.toHaveProperty('inFlightKind');
+    expect(saved.assistant_recovery).not.toHaveProperty('inFlightSince');
+    expect(saved.assistant_recovery).not.toHaveProperty('turnId');
+    expect(saved.assistant_recovery.revision).not.toBe(revision);
+    expect(update.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
+  });
+
+  it('refuses an older live completion after a different turn acquired the same generation', async () => {
+    const snapshot = {respawnCount:0,revision:randomUUID(),inFlight:true,inFlightKind:'turn',turnId:randomUUID(),
+      execution:{executionMode:'direct',callerSource:'interactive'}};
+    const lookup = createChain({data:{details:{status:'running',assistant_recovery:snapshot}}});
+    (supabaseAdmin.from as jest.Mock).mockReturnValue(lookup);
+    expect(await setUserMessageStatus('log','completed',0,undefined,undefined,randomUUID())).toBe(false);
+    expect(await setUserMessageStatus('log','completed',0)).toBe(false);
+    expect(lookup.update).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 0])('rejects late completion after a recovery pause (generation %s)', async generation => {
     const lookup = createChain({ data: { details: { status: 'paused', recovery_pause_reason: 'session_required',
       assistant_recovery: { respawnCount: 0 } } }, error: null });

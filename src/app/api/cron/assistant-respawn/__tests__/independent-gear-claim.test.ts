@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, it, jest } from '@jest/globals';
-import { recoveryDatabase, execution, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
+import { beginTestTurn, recoveryDatabase, execution, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 import { projectRow } from '../test-support/project-row';
 
 let database: ReturnType<typeof recoveryDatabase>;
+let turn: typeof scope;
 let scan = false;
 let afterSelection: (() => Promise<void>) | undefined;
 const start = jest.fn(async () => ({}));
@@ -39,7 +40,7 @@ beforeEach(async () => {
   jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network'));
   database.action().details.gear_independent_turn = true;
   await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
-  await recovery.markAssistantRecoveryInFlight(scope, messages);
+  turn = await beginTestTurn(recovery,database,messages);
   database.tables.instance_logs.push({ ...structuredClone(database.action()), id: 'sibling', created_at: new Date(now).toISOString() });
   jest.setSystemTime(now);
   scan = true;
@@ -59,7 +60,7 @@ it('cron claims its original Gear/direct conversation without any shared plan or
 
 it('cannot claim a newer fresh checkpoint saved between scan and claim, even after its turn ended', async () => {
   const observed = database.snapshot().revision;
-  afterSelection = async () => { expect(await recovery.checkpointAssistantRecovery(scope, { messages })).toBe('saved'); };
+  afterSelection = async () => { expect(await recovery.checkpointAssistantRecovery(turn, { messages })).toBe('saved'); };
   expect(await recover(now)).toEqual([{ instance_id: scope.instanceId, user_message_log_id: scope.userMessageLogId,
     status: 'skipped_unsafe_checkpoint' }]);
   expect(database.snapshot().revision).not.toBe(observed);

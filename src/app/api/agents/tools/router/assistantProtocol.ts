@@ -17,7 +17,7 @@ import {
   acceptedArgumentConstraints, argumentCorrectionOutcome, argumentFailure, confirmsArgumentCorrection, findToolArgumentIssue, prepareToolArguments,
   withActionRequirements, type ActionRequirements, type NativeArgumentPolicy, type ToolArgumentIssue,
 } from '@/lib/tools/argument-contract';
-import { screenToolNames, matchesScreenHost, routerContract, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
+import { BoundToolSet, toolBinding, isBoundRead, screenToolNames, matchesScreenHost, routerContract, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
 export { screenToolNames, DEFAULT_ALWAYS_ON_TOOL_NAMES, isAlwaysOnToolName } from './tool-routing-policy';
 
 import { shareQueryVector, withSearchContext } from './search-context';
@@ -29,10 +29,16 @@ import {
   ToolScreenAccessDenied, ToolScreenAccessUnavailable, type ToolScreenAccess, type ToolScreenScope,
 } from './screen-access';
 
+/** In-process declarations, not model flags. These never replace execution-time
+ * authorization, argument validation or the actual routed handler. */
+export type RequestOperation = 'independent-read' | 'read' | 'audio' | 'write';
+export type NativeTool = RoutedTool | BoundToolSet;
 export type RoutedTool = {
   name: string;
   description: string;
   effect?: 'read' | 'write';
+  requestOperation?: (args: any) => RequestOperation | undefined;
+  requestLocal?: (args: any) => 'target' | 'discovery' | undefined;
   parameters: Record<string, any>;
   argumentPolicy?: NativeArgumentPolicy;
   requiredByAction?: ActionRequirements;
@@ -139,39 +145,65 @@ function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAccessUna
 /**
  * Builds the single `tools` tool that proxies to a set of routed tools.
  *
- * @param routedTools Array of tools (same `{name, description, parameters,
- *                    execute}` shape as every other assistant tool) that
- *                    should be hidden behind the router.
+ * @param definitions Native tools and lazy resource definitions for this host.
  */
-export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenScope) {
+export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenScope) {
   scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
   const host = scope?.screenHost;
-  routedTools = routedTools.filter(t => host ? matchesScreenHost(t.name, host.screen) : !screenToolNames.has(t.name));
-  routedTools = routedTools.filter(tool => tool.name !== 'use_composio_tools' ||
+  const sets = new Map<string, BoundToolSet>();
+  const routedTools = definitions.filter((tool): tool is RoutedTool => {
+    if (!(tool instanceof BoundToolSet)) return host ? matchesScreenHost(tool.name, host.screen) : !screenToolNames.has(tool.name);
+    if (!host && scope?.userId && tool.userId === scope.userId && tool.siteId === scope.siteId) {
+      if (sets.has(tool.binding)) throw new Error('Duplicate tool binding');
+      sets.set(tool.binding, tool);
+    }
+    return false;
+  }).filter(tool => tool.name !== 'use_composio_tools' ||
     (tool as any)[Symbol.for('makinari.connector-gateway')] === true).map(tool => bindCatalogBatchActor(tool, scope));
+  // There is one isolated data view per request. Do not mix destinations.
+  const localSets = [...sets.values()].filter(set => set.local);
+  if (localSets.length > 1) throw new Error('Conflicting request-local destinations');
+  const localSet = localSets[0];
+  const requestLocal: NonNullable<RoutedTool['requestLocal']> = args => {
+    if (!localSet || !args || args.tool_origin !== undefined || args.connector_id !== undefined) return;
+    if (['call','describe'].includes(args.action) && toolBinding(args.name) === localSet.binding) return 'target';
+    if (['list','search'].includes(args.action) && localSet.local?.restricted()) return 'discovery';
+  };
   // Catalog-local cache: one user's filtered catalog must not poison another's
   // semantic search. Only permitted toolIndex entries are returned below.
   const nativeEmbeddings = new Map<string, Promise<{ model: string; vector: number[] }>>();
-  const byName = new Map<string, RoutedTool>(routedTools.map((t) => [t.name, t]));
+  const native = new Map<string, RoutedTool>(routedTools.map((t) => [t.name, t]));
   const screenName = (name: string) => name === 'use_composio_tools' &&
-    (byName.get(name) as any)?.[Symbol.for('makinari.connector-gateway')] === true ? 'connector_gateway' : name;
+    (native.get(name) as any)?.[Symbol.for('makinari.connector-gateway')] === true ? 'connector_gateway' : name;
 
-  const unfilteredToolIndex = routedTools.map((t) => ({
+  const summary = (t: RoutedTool) => ({
     name: t.name,
     description: shortDescription(t.description),
     category: categoryOf(t.name),
-  }));
+  });
+  const nativeIndex = routedTools.map(summary);
 
   const nativeRouter = {
     ...routerContract(TOOL_SCHEMA_GUIDANCE, host?.screen),
+    ...(localSet && { requestLocal }),
+    requestOperation(args: any) {
+      if (args?.action !== 'call' || args.tool_origin !== undefined || args.connector_id !== undefined) return;
+      const binding = toolBinding(args.name);
+      if (binding && !host) return sets.get(binding)?.local?.operation(args.name);
+      const operation = native.get(args.name)?.requestOperation;
+      const inner = parseCallArgs(args.args);
+      return typeof operation === 'function' && inner ? operation(inner) : undefined;
+    },
     execute: async (args: { action: 'list' | 'search' | 'describe' | 'call'; name?: string; args?: any; category?: string; query?: string; screen?: string;
       domain?: string; connector_id?: string; connector_cursor?: string; catalog_query?: string; tool_origin?: unknown }) => {
       const { action } = args;
       const denied = () => screenAccessFailure(new ToolScreenAccessDenied(), true);
-      if (!host && args.name && screenToolNames.has(args.name)) return denied();
-      const target = (action === 'describe' || action === 'call') && args.name ? byName.get(args.name) : undefined;
+      const local = requestLocal(args);
+      const target = (action === 'describe' || action === 'call') ? args.name : undefined;
+      const binding = target && !host ? toolBinding(target) : undefined;
+      if (binding && (!sets.has(binding) || args.tool_origin !== undefined || args.connector_id !== undefined)) return denied();
       // Unmapped tools cannot be allowed even for admins, regardless of DB health.
-      if (target && !canUseToolScreen(screenName(target.name), { isAdmin: true, isSiteOwner: true, blockedScreens: [] })) return denied();
+      if (target && (native.has(target) || binding) && !canUseToolScreen(screenName(target), { isAdmin: true, isSiteOwner: true, blockedScreens: [] })) return denied();
       let access: ToolScreenAccess | null;
       let hosted: ReadonlySet<string> | undefined;
       try {
@@ -181,20 +213,44 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
           // No service-client permission approximation or unscoped reader.
           if (!scope?.siteId || !scope.userId) return denied();
           hosted = await host.authorize();
-          if (!hosted || typeof hosted.has !== 'function' || (target && !hosted.has(target.name))) return denied();
+          if (!hosted || typeof hosted.has !== 'function' || (target && !hosted.has(target))) return denied();
           access = null;
-        } else access = target && canUseToolScreen(screenName(target.name), null) ? null : await loadToolScreenAccess(scope);
+        } else access = target && canUseToolScreen(screenName(target), null) ? null : await loadToolScreenAccess(scope);
       } catch (error) {
         if (host) return denied();
         if (error instanceof ToolScreenAccessUnavailable) return screenAccessFailure(error, true);
         throw error;
       }
-      const permitted = (name:string) => hosted ? hosted.has(name) : canUseToolScreen(screenName(name), access);
+      const permitted = (name: string) => hosted ? hosted.has(name) : canUseToolScreen(screenName(name), access);
+      const relevant = (name: string) => args.screen === undefined || relevantScreensForTool(name).includes(args.screen);
+      // One permission policy, including dynamic resources. Resolve only the requested
+      // family, after screen admission. A denied resource never disables its peers.
+      let byName = native, unfilteredToolIndex = nativeIndex;
+      if (sets.size && (binding || action === 'list' || action === 'search')) {
+        byName = new Map(local ? [] : native);
+        const resolved: RoutedTool[] = [];
+        for (const set of sets.values()) {
+          if (local && !set.local) continue;
+          const eligible = (name: string) => toolBinding(name) === set.binding && permitted(name) &&
+            (target ? target === name : relevant(name) && (!args.category || categoryOf(name) === args.category));
+          if (![...screenToolNames].some(eligible)) continue;
+          try {
+            const tools = (await set.inspect()).filter(t => eligible(t.name) && (!isBoundRead(t.name) || t.effect === 'read'));
+            for (const tool of tools) byName.set(tool.name, tool);
+            resolved.push(...tools);
+          } catch (error) {
+            if (error instanceof Error && ['RecoveryError', 'OpenRouterBillingError'].includes(error.name)) throw error;
+            if (target) return denied();
+          }
+        }
+        if (binding && !byName.has(target!)) return denied();
+        unfilteredToolIndex = [...resolved.map(summary), ...(local ? [] : nativeIndex)];
+      }
       const discoveryIndex = () => {
         const authorized = unfilteredToolIndex.filter(tool => permitted(tool.name));
-        if (host) return authorized;
+        if (host || local) return authorized;
         return authorized.map(tool => ({ ...tool, relevantScreens: relevantScreensForTool(tool.name) }))
-          .filter(tool => args.screen === undefined || tool.relevantScreens.includes(args.screen));
+          .filter(tool => relevant(tool.name));
       };
 
       if (action === 'list') {
@@ -218,7 +274,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
         }
 
         const toolIndex = discoveryIndex();
-        if (host) {
+        if (host || local) {
           // Never send a private search phrase to a second inference provider.
           const tools = toolIndex.filter(t => (!args.category || t.category === args.category) &&
             (t.name + ' ' + t.description).toLowerCase().includes(q.toLowerCase()));
@@ -382,6 +438,7 @@ export function toolsRouterTool(routedTools: RoutedTool[], scope?: ToolScreenSco
   }
   const resolved = withConnectorResolver(nativeRouter, routedTools, scope);
   return { ...resolved, execute: (args: Parameters<typeof nativeRouter.execute>[0]) => {
+    if (requestLocal(args)) return nativeRouter.execute(args);
     const run = async () => resolved.execute(args);
     return args.action === 'search' && typeof args.query === 'string' ? withSearchContext(args.query, run) : run();
   } };
@@ -399,13 +456,17 @@ export function withToolsRouter(allTools: RoutedTool[], alwaysOnNames: ReadonlyS
   return partitionTools(allTools, name => alwaysOnNames.has(name), scope);
 }
 
-function partitionTools(allTools: RoutedTool[], alwaysOn: (name: string) => boolean, scope?: ToolScreenScope): RoutedTool[] {
+function partitionTools(allTools: NativeTool[], alwaysOn: (name: string) => boolean, scope?: ToolScreenScope): RoutedTool[] {
   scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
   const direct: RoutedTool[] = [];
-  if (scope?.screenHost) allTools = allTools.filter(t => t && screenToolNames.has(t.name));
-  const routed: RoutedTool[] = [];
+  const routed: NativeTool[] = [];
   for (const tool of allTools) {
+    if (tool instanceof BoundToolSet) {
+      if (!scope?.screenHost) routed.push(tool);
+      continue;
+    }
     if (!tool || typeof tool.name !== 'string') continue;
+    if (scope?.screenHost && !screenToolNames.has(tool.name)) continue;
     if (!screenToolNames.has(tool.name) && alwaysOn(tool.name)) {
       // The screen/scope guard is outermost. Do not catch dispatch here: host-owned
       // results, context arguments, and control-flow exceptions keep their direct contract.
@@ -453,6 +514,6 @@ export function hoistRoutedToolResult(result: unknown): { results?: unknown; ans
  * Convenience: same as `withToolsRouter` but uses the default always-on policy
  * (explicit set + the "sandbox_" and "qa_" name prefixes).
  */
-export function routeTools(allTools: RoutedTool[], scope?: ToolScreenScope): RoutedTool[] {
+export function routeTools(allTools: NativeTool[], scope?: ToolScreenScope): RoutedTool[] {
   return partitionTools(allTools, isAlwaysOnToolName, scope);
 }

@@ -35,6 +35,7 @@ jest.unstable_mockModule('../conversation-recovery-tools', () => ({
   getConversationRecoveryTools: () => [{ name: 'conversation_status', execute: statusRead }],
 }));
 jest.unstable_mockModule('@/lib/services/robot-instance/assistant-recovery', () => ({
+  claimAssistantTurnDispatch: jest.fn(),
   assertAssistantRecoveryActive: assertActive, runAssistantRecoveryTool: observeTool,
   releaseFailedAssistantTurn: releaseFailedTurn,
   permitAssistantStepRetry: permitRetry, consumeAssistantStepRetry: consumeRetry,

@@ -67,7 +67,7 @@ const actions: Record<string, string[]> = { record: ['list', 'create', 'update']
  * Preserve the canonical screen/actor guards and reject ambiguous writes or charges
  * even if the generic router turns an exception into a model-visible error.
  */
-export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any[] = [], retry = false) {
+export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any[] = [], _retry = false) {
   let effectUnconfirmed = false;
   let callId: string | undefined;
   type Pending = { name: OrphanEffect; action?: string; operation?: string; recordId?: string; reused?: any };
@@ -95,7 +95,7 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
         throw ambiguousPrior;
       }
       if (pending.reused) throw reusePrior;
-    } else if (retry) {
+    } else {
       const matches = history.map(m => observedEffect(m, name)).filter(r => r?.operation === operation);
       if (matches.length) {
         if (!matches.every(r => r?.outcome === matches[0]!.outcome)) throw new Error('Conflicting confirmed orphan outcomes');

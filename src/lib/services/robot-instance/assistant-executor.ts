@@ -244,6 +244,8 @@ export async function executeAssistantStep(
                 onReasoningTokensUsed: thinkingStreamCallbacks?.onReasoningTokensUsed,
                 preserveToolExecution: options.ownerConnectorContext || options.standalonePlanStep,
                 privateToolContext: options.ownerConnectorContext,
+                ...(options.conversationContextView && !run && !options.plan_id &&
+                  !options.step_id && !options.checkpointMediaOnly && expectedResults===1 && {conversationContextView:true as const}),
                 ...(instance_id && site_id && scopedHistory && !instance_node_id && expectedResults === 1 &&
                   !options.ownerConnectorContext && !options.checkpointMediaOnly &&
                   { planContextView: true as const }),

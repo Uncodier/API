@@ -18,6 +18,7 @@ export interface RecordCategoryToolParams {
 export function recordCategoryTool(site_id: string) {
   return {
     name: "record_category",
+    requestOperation: (args: RecordCategoryToolParams) => args.action === 'list' ? 'independent-read' as const : undefined,
     requiredByAction: { create: ['name'], update: ['category_id'], delete: ['category_id'] },
     description:
       'Find active Record categories with list and a partial name. Use the matching id as category_id for record.create. Also manage dynamic schemas (template_fields). To read records use record.list or record.search with category_name or category_id.',

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
+import { beginTestTurn, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 
 let db: ReturnType<typeof recoveryDatabase>;
 let resumedToken = '';
@@ -67,7 +67,7 @@ beforeEach(() => {
 afterEach(() => { jest.restoreAllMocks(); });
 
 describe('bound recovery using real checkpoint and content selection code', () => {
-  it('retains the exact video, destination, private option, transcript and response across a background restart', async () => {
+  it.each([false,true])('retains video, destination, privacy and response across long work (real checkpoint restart: %s)', async restart => {
     const receipt = { role: 'tool', tool_call_id: 'publish-1', content: '{"post_id":"sent-once","retry_safe":false}' };
     model.mockImplementation(async (context, messages) => {
       runCount++;
@@ -76,24 +76,38 @@ describe('bound recovery using real checkpoint and content selection code', () =
       expect(binding?.toolOverrides.publish).toMatchObject({
         social_accounts: ['tiktok'], media_urls: [video], tiktok: { privacyLevel: 'SELF_ONLY' },
       });
-      if (runCount === 1) { sent++; messages = [...messages, receipt]; }
+      if (runCount === 1 && !restart) { sent++; messages = [...messages,
+        {role:'assistant',tool_calls:[{id:'publish-1',function:{name:'publish',arguments:'{}'}}]},receipt]; }
       else expect(messages).toContainEqual(receipt);
-      const done = runCount === 21;
+      if ((restart || runCount > 1) && runCount <= 21) messages = [...messages,{role:'assistant',content:`Evidence ${runCount}`}];
+      const done = runCount === 22;
       if (done) expect(context.nodeContinuation).toEqual({ responseNodeIds: ['same-response'] });
       return { messages, text: done ? 'Accepted; do not resend' : '', isDone: done,
         continuation: { responseNodeIds: ['same-response'] }, steps: [], usage: {} };
     });
     const options = { userMessageLogId: scope.userMessageLogId };
-    const first = await run(scope.instanceId, 'Publish the video', scope.siteId, scope.userId, [], false,
+    if (restart) {
+      const recovery = await import('@/lib/services/robot-instance/assistant-recovery');
+      await recovery.initializeAssistantRecovery(scope,{customTools:[], useSdkTools:false, systemPrompt:'Only use Content',
+        instanceNodeId:'publish-node',expectedResultsAmount:1,contextString:'{"publish_destinations":["tiktok"]}',
+        toolOverrides:{publish:{tiktok:{privacyLevel:'SELF_ONLY'}}}});
+      const initial=[{role:'user',content:'Publish the video'}];
+      const permit = await beginTestTurn(recovery,db,initial);
+      sent++;
+      await recovery.checkpointAssistantRecovery(permit,{messages:[...initial,
+        {role:'assistant',tool_calls:[{id:'publish-1',function:{name:'publish',arguments:'{}'}}]},receipt],
+        continuation:{responseNodeIds:['same-response']}});
+      resumedToken=(await claimRecovery(scope)).resumeToken;
+    }
+    const first = restart ? await run(scope.instanceId,'Continue',scope.siteId,scope.userId,[],false,
+      undefined,undefined,undefined,undefined,undefined,undefined,undefined,
+      {...options,silentContinue:true,resumeToken:resumedToken}) : await run(scope.instanceId, 'Publish the video', scope.siteId, scope.userId, [], false,
       'Only use Content', undefined, undefined, 'publish-node', 1, '{"publish_destinations":["tiktok"]}',
       { publish: { tiktok: { privacyLevel: 'SELF_ONLY' } } }, options);
-    expect(first).toMatchObject({ success: false, execution_status: 'continuing' });
-    expect(db.snapshot().respawnCount).toBe(1);
-    const resumed = await run(scope.instanceId, 'Continue', scope.siteId, scope.userId, [], false,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      { ...options, silentContinue: true, resumeToken: resumedToken });
-    expect(resumed.assistant_response).toBe('Accepted; do not resend');
-    expect(resumed.instance_node_id).toBe('publish-node');
+    expect(first.assistant_response).toBe('Accepted; do not resend');
+    expect(first.instance_node_id).toBe('publish-node');
+    expect(db.snapshot().respawnCount).toBe(restart ? 1 : 0);
+    expect(runCount).toBe(22);
     expect(db.action().details.status).toBe('completed');
     expect(sent).toBe(1);
     expect(db.snapshot().messages).toContainEqual(receipt);

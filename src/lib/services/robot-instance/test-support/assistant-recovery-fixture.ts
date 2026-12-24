@@ -5,6 +5,16 @@ export const scope: AssistantRecoveryScope = {
   instanceId: 'instance-1', siteId: 'site-1', userId: 'user-1', userMessageLogId: 'action-1',
 };
 export const execution: AssistantRecoveryExecution = { customTools: [], useSdkTools: false };
+
+/** Carry the permit returned to this worker, never a turnId read back from
+ * storage. Keep the action-only scope unchanged for external observers. */
+export async function beginTestTurn(recovery: typeof import('../assistant-recovery'), database: ReturnType<typeof recoveryDatabase>,
+  messages?: unknown[], action: AssistantRecoveryScope = scope) {
+  const row = database.tables.instance_logs.find(row => row.id === action.userMessageLogId);
+  const permit = await recovery.markAssistantRecoveryInFlight(action, messages, 'turn', row?.details.assistant_recovery?.revision);
+  if (typeof permit !== 'object') throw Error('Missing turn permit');
+  return { ...action, turnId:permit.turnId };
+}
 type Row = Record<string, any>;
 type Filter = { column: string; value: unknown; operator: 'eq' | 'is' | 'in' | 'gte' };
 export type Query = { table: string; filters: Filter[]; update?: Row; orders: string[]; columns?: string };

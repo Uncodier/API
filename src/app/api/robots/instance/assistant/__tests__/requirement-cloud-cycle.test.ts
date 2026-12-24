@@ -50,6 +50,19 @@ function fixture() {
 
 beforeEach(() => jest.clearAllMocks());
 
+test('R7: only an acknowledged running session can transfer; losing the reply never triggers a second finish', async () => {
+  const f = fixture();
+  const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
+  const handoff = jest.fn(async (version: number) => {
+    expect(f.store.release).toHaveBeenCalled();
+    expect(version).toBe((await f.store.load(f.run.sessionId, f.run.siteId))?.version);
+    throw new Error('Lost transfer acknowledgement');
+  });
+  await expect(runtime.run(f.run, handoff)).rejects.toThrow('Lost transfer acknowledgement');
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(runtime.finish).not.toHaveBeenCalled();
+});
+
 test('a completed Records task projects the inferred summary without a second Git or system reply', async () => {
   const f = fixture();
   const args = { summary: 'No pude verificar referencias de mercado para esos módulos.', outcome: 'unable' };
@@ -390,7 +403,7 @@ test('direct cloud catalog descriptors dispatch through the canonical boundary e
       './search-context': jest.requireActual('@/app/api/agents/tools/router/search-context'),
       '@/lib/connectors/tool-resolver': jest.requireActual('@/lib/connectors/tool-resolver'),
       './tool-categories': loadRuntimeModule('src/app/api/agents/tools/router/tool-categories.ts', {}),
-      './tool-routing-policy': loadRuntimeModule('src/app/api/agents/tools/router/tool-routing-policy.ts', {}),
+      './tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
       '@/lib/services/embeddings-service': {},
       '../catalog_commerce/batch-admin-tool': { bindCatalogBatchActor: (tool: unknown) => tool },
       './screen-access': { loadToolScreenAccess: async () => ({ isAdmin: true, blockedScreens: [] }),

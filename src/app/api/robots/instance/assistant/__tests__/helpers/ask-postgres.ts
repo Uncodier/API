@@ -41,12 +41,16 @@ export function askPostgres() {
   db.query(migration.slice(guardStart, guardEnd));
   let loseInsertAck = false;
   const from = (table: string) => {
-    let columns = '*', inserted: Record<string, unknown> | undefined;
+    let columns = '*', inserted: Record<string, unknown> | undefined, patch: Record<string, unknown> | undefined;
     const conditions: string[] = [];
     const read = async () => {
-      const statement = inserted
+      const where = conditions.join(' AND ');
+      const statement = patch && where
+        ? `UPDATE ${ident(table)} SET ${Object.entries(patch).map(([key,value])=>`${ident(key)}=${value===null?'NULL':quote(value)}`).join(',')}
+          WHERE ${where} RETURNING ${columns}`
+        : inserted
         ? `INSERT INTO ${ident(table)} (${Object.keys(inserted).map(ident)}) VALUES (${Object.values(inserted).map(quote)}) RETURNING ${columns}`
-        : `SELECT ${columns} FROM ${ident(table)} WHERE ${conditions.join(' AND ')}`;
+        : `SELECT ${columns} FROM ${ident(table)} WHERE ${where}`;
       try {
         const { stdout } = await execute(psql, ['-XqwAt', '-h', socket, '-U', 'postgres', '-d', 'postgres',
           '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-c', `WITH r AS (${statement}) SELECT row_to_json(r) FROM r`],
@@ -74,6 +78,7 @@ export function askPostgres() {
       },
       abortSignal: () => q,
       eq: (name: string, value: unknown) => { conditions.push(`${field(name)}=${quote(value)}`); return q; },
+      update: (value: Record<string, unknown>) => { patch = value; return q; },
       insert: (value: Record<string, unknown>) => { inserted = value; return q; }, single: read, maybeSingle: read,
     };
     return q;

@@ -228,6 +228,33 @@ test('real cycle budget SQL sums attributed charges without holds/refund duplica
       await charge(-0.1,'web_search',{requirement_id:other,session_id:sid});
       await charge(-100,'web_search',{session_id:'not-a-uuid'});
       assert.equal((await check()).spent_usd,11.2,'explicit foreign requirement is not charged again via session');
+      await db.exec(` + '`' + `ALTER TABLE harness_sessions ADD COLUMN lease_owner text DEFAULT 'worker', ADD COLUMN lease_expires_at timestamptz DEFAULT now()+interval '1 hour';
+        UPDATE harness_sessions SET snapshot=snapshot||'{"status":"running"}'::jsonb;
+        ALTER TABLE harness_model_credit_reservations ADD COLUMN session_id uuid, ADD COLUMN event_id uuid, ADD COLUMN amount numeric;
+        CREATE FUNCTION reserve_agent_requirement_credits(uuid,text,integer,uuid,uuid,numeric) RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+          INSERT INTO public.harness_model_credit_reservations SELECT $1,site_id,'reserved',NULL,$4,$5,$6 FROM public.requirements WHERE id=$1;
+          RETURN '{"success":true,"state":"reserved"}'::jsonb; END $$;
+        CREATE FUNCTION deduct_credits(uuid,numeric,text,text,jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+          INSERT INTO public.credit_transactions VALUES($1,-$2,$3,$5); RETURN '{"success":true}'::jsonb; END $$;` + '`' + `);
+      await db.exec(readFileSync('supabase/migrations/20261223210000_requirement_operation_budget.sql','utf8'));
+      const paid=async(amount,tenant=site)=> (await db.query("SELECT deduct_requirement_tool_credits($1,'owned',2,$2,$3,$4,'web_search','test','{}') value",[rid,sid,tenant,amount])).rows[0].value;
+      const event=randomUUID();
+      const hold=async(amount,owner='owned')=>(await db.query('SELECT reserve_requirement_inference_v2($1,$2,2,$3,$4,$5) value',[rid,owner,sid,event,amount])).rows[0].value;
+      assert.equal((await paid(0.1)).state,'billing_unconfirmed');
+      await db.exec("DELETE FROM harness_model_credit_reservations WHERE state='pending'");
+      await assert.rejects(paid(0.1,randomUUID()));
+      await assert.rejects(hold(0.1,'stale'));
+      assert.equal((await paid(0.81)).state,'requirement_budget_insufficient');
+      assert.equal((await hold(0.81)).state,'requirement_budget_insufficient');
+      assert.equal((await paid(0.1)).success,true);
+      assert.equal((await check()).spent_usd,11.3);
+      assert.equal((await hold(0.71)).state,'requirement_budget_insufficient');
+      assert.equal((await hold(0.70)).state,'reserved');
+      assert.equal((await hold(0.70)).state,'reserved');
+      assert.equal((await check()).pending_model_reservations,1);
+      assert.equal((await paid(0.1)).state,'billing_unconfirmed');
+      const grants=await db.query("SELECT proname FROM pg_proc WHERE proname IN ('requirement_operation_admission','reserve_requirement_inference_v2','deduct_requirement_tool_credits') AND has_function_privilege('anon',oid,'execute')");
+      assert.equal(grants.rows.length,0);
       console.log(JSON.stringify({ fixture:{ledger:50000,models:50000,sessions:10000,resources:10000},
         before_ms:before.map(p=>p['Execution Time']),after_ms:after.map(p=>p['Execution Time']) }));
     } finally { await db.close(); }

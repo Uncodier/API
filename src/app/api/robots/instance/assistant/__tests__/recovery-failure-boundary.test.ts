@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { FatalError, RetryableError } from '@workflow/errors';
 import { APIError } from 'openai/error';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
-import { execution, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
+import { beginTestTurn, execution, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 import { MAX_RECOVERY_MESSAGES_BYTES, PROVIDER_RETRY_OFFSETS_MS, RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
 import { settledTurnRetry, classifySettledTurnFailure, nextProviderRetry, TransientBindingPreflightError } from '../assistant-turn-retry';
 
@@ -56,6 +57,8 @@ jest.unstable_mockModule('workflow', () => ({ sleep: async (until: Date) => {
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
   supabaseAdmin: { from: (table: string) => db.from(table) },
 }));
+const access = jest.fn<() => Promise<boolean>>();
+jest.unstable_mockModule('@/lib/security/tool-request-principal', () => ({canToolPrincipalAccessSite: access}));
 jest.unstable_mockModule('../interactive-assistant-turn', () => ({ processInteractiveAssistantTurn: durableTurn }));
 jest.unstable_mockModule('../interrupted-pause-step', () => ({ pauseInterruptedAssistantStep: interruptedPause }));
 jest.unstable_mockModule('../steps', () => ({ bindDirectPromptAgentStep: async () => { throw new Error('Not an interactive turn'); }, prepareAssistantContext: async (_id: string, initialMessage: string) => ({
@@ -90,7 +93,7 @@ beforeAll(async () => {
       '@/lib/services/robot-instance/assistant-recovery': recovery,
       '@/lib/services/robot-instance/assistant-recovery-schema': { RecoveryError },
       './assistant-turn-retry': { settledTurnRetry },
-      './requirement-host': { readRequirementAssistantHost: () => undefined },
+      './requirement-host': { readRequirementAssistantHost: () => undefined, readToolRun: () => undefined },
     },
   );
   ({ runAssistantWorkflow: run } = await import('../workflow'));
@@ -142,6 +145,94 @@ function expectNoFurtherWork(completedTurns = 1) {
 }
 
 describe('recovery failure across the durable assistant boundary', () => {
+  it.each(['deadline','duplicate','lost access','changed owner','cancelled','in flight'])(
+    'A1: consumes the authorized live checkpoint once, without a new action, private capability or recovery: %s', async mode => {
+      access.mockResolvedValue(mode !== 'lost access');
+      db.tables.remote_instances = [{id:scope.instanceId,site_id:scope.siteId,
+        user_id:mode==='changed owner'?'someone else':scope.userId,is_archived:false}];
+      db.action().message = request;
+      Object.assign(db.action().details, {prompt_source:'assistant_route',ask_request_sha256:randomBytes(32).toString('hex'),
+        native_canvas_owner_hash:randomBytes(32).toString('hex'),plan_control_session:true});
+      const revision = await recovery.initializeAssistantRecovery(scope, {...execution,executionMode:'direct',callerSource:'interactive',
+        catalogUserSession:true,leadBulkUserSession:true,executionRouting:{payer:'platform',siteId:scope.siteId}});
+      const permit = await recovery.markAssistantRecoveryInFlight(scope, undefined, 'turn', revision);
+      if (typeof permit !== 'object') throw Error('Missing permit');
+      const { turnId } = permit;
+      const messages = [{role:'user',content:request},{role:'assistant',tool_calls:[{id:'first',function:{name:'read',arguments:'{}'}}]},
+        {role:'tool',tool_call_id:'first',content:'Useful result'}];
+      const requestDeadline=Date.now()+750_000;
+      if (mode !== 'in flight') {
+        expect(await recovery.checkpointAssistantRecovery({...scope,turnId},{messages,requestHandoff:true})).toBe('saved');
+        await expect(recovery.claimAssistantRecovery(scope)).rejects.toMatchObject({code:'in_flight'});
+      }
+      core.mockImplementation(async(ctx,prior) => {
+        expect(ctx.initialMessage).toBe(request);
+        expect(ctx.catalogUserSession).toBeUndefined();
+        expect(ctx.leadBulkUserSession).toBeUndefined();
+        expect(ctx.planControlSession).toBeUndefined();
+        expect(prior).toEqual(messages);
+        return {isDone:true,text:'Done',messages:[...prior,{role:'assistant',content:'Done'}]};
+      });
+      if (mode === 'cancelled') db.action().details.status='cancelled';
+      const resume=()=>run(scope.instanceId,'',scope.siteId,scope.userId,[],false,undefined,undefined,undefined,undefined,
+        undefined,undefined,undefined,{requestDeadline,userMessageLogId:scope.userMessageLogId});
+      const results=await Promise.all(mode==='duplicate'?[resume(),resume()]:[resume()]);
+      const expected=mode==='deadline'||mode==='duplicate'?1:0;
+      expect(results.filter(r=>r.assistant_response==='Done')).toHaveLength(expected);
+      expect(core).toHaveBeenCalledTimes(expected);
+      expect(complete).toHaveBeenCalledTimes(expected);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(db.snapshot().respawnCount).toBe(0);
+      if (expected) expect(db.snapshot().requestHandoff).toBeUndefined();
+      if (mode==='lost access' || mode==='changed owner') expect(db.action().details.status).toBe('paused');
+    });
+
+  it('rejects a late checkpoint and late effects from A after B has begun and rotated its revision', async () => {
+    const { beginRecoveryStep, checkpointRecoveryStep, recoverSettledTurnStep } = await import('../assistant-recovery-steps');
+    const revision = await recovery.initializeAssistantRecovery(scope, execution);
+    const initial = [{ role: 'user', content: request }];
+    const first = await beginRecoveryStep(scope, initial, 'turn', revision);
+    if (typeof first !== 'object') throw Error('Missing first permit');
+    const a = { ...scope, turnId: first.turnId };
+    const rows = [...initial, { role: 'assistant', content: 'First batch' }];
+    const ack = await checkpointRecoveryStep(a, rows);
+    if (typeof ack !== 'object') throw Error('Missing revision');
+    const second = await beginRecoveryStep(scope, rows, 'turn', ack.revision);
+    if (typeof second !== 'object') throw Error('Missing second permit');
+    const b = { ...scope, turnId: second.turnId };
+    expect(a.turnId).not.toBe(b.turnId);
+    await recovery.runAssistantRecoveryTool(b, 'read', {}, async () => ({ success: true }));
+    const before = structuredClone(db.snapshot());
+    const dispatch = jest.fn(async () => ({}));
+    await expect(recovery.runAssistantRecoveryTool(a, 'send', {}, dispatch)).rejects.toMatchObject({ code: 'superseded' });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await checkpointRecoveryStep(a, rows)).toBe('superseded');
+    expect(await checkpointRecoveryStep(scope, rows)).toBe('superseded');
+    expect(await recoverSettledTurnStep(a)).toEqual({ status: 'superseded' });
+    expect(db.snapshot()).toEqual(before);
+    expect(before.toolObservations).toHaveLength(1);
+    expect(await checkpointRecoveryStep(b, [...rows, { role: 'assistant', content: 'Done' }])).toMatchObject({ status: 'saved' });
+    expect(db.snapshot()).not.toHaveProperty('turnId');
+  });
+
+  it('admits only one concurrent delivery of attempt one for the same durable step', async () => {
+    const revision = await recovery.initializeAssistantRecovery(scope, execution);
+    const messages = [{role:'user',content:request}];
+    const permit = await recovery.markAssistantRecoveryInFlight(scope,messages,'turn',revision);
+    if (typeof permit !== 'object') throw Error('Missing permit');
+    attempt = 1;
+    const context = { recoveryScope:{...scope,turnId:permit.turnId}, executionOptions:{}, expectedResultsAmount:1 } as any;
+    core.mockResolvedValue({messages,isDone:true,text:'Only once'});
+    const deliver = () => interactive.processInteractiveAssistantTurn(context,messages);
+    const results = await Promise.all([deliver(),deliver()]);
+    expect(results.filter(result=>result.text==='Only once')).toHaveLength(1);
+    expect(results.filter(result=>result.recoveryUnavailable)).toHaveLength(1);
+    expect(core).toHaveBeenCalledTimes(1);
+    expect(db.snapshot().turnDispatched).toBe(true);
+    expect(await deliver()).toMatchObject({ recoveryUnavailable:true });
+    expect(core).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])('retries a rejected provider admission through minute five (recovers: %s)', async recovers => {
     const start = Date.now();
     const execute = toolTurn('Already published');
@@ -295,7 +386,7 @@ describe('recovery failure across the durable assistant boundary', () => {
   it.each(['lost acknowledgement', 'first write lost', 'persistent outage'])('legacy non-interactive step settles only the release write on %s', async fault => {
     const messages = [{ role: 'user', content: request }];
     await recovery.initializeAssistantRecovery(scope, execution);
-    await recovery.markAssistantRecoveryInFlight(scope, messages);
+    const turnScope = await beginTestTurn(recovery,db,messages);
     const original = db.snapshot();
     core.mockRejectedValueOnce(new TransientBindingPreflightError());
     let writes = 0;
@@ -306,7 +397,7 @@ describe('recovery failure across the durable assistant boundary', () => {
       if (fault === 'lost acknowledgement') db.afterUpdate = () => { throw new Error('response lost'); };
       else if (fault === 'persistent outage' || writes === 1) db.error = { message: 'unavailable' };
     };
-    const result = await legacyTurn({ recoveryScope: scope }, messages);
+    const result = await legacyTurn({ recoveryScope: turnScope }, messages);
     if (fault === 'persistent outage') {
       expect(result).toEqual({ recoveryUnavailable: true, recoveryCode: 'storage_unavailable', isDone: false, text: '' });
       expect(db.snapshot()).toEqual(original);
@@ -336,18 +427,18 @@ describe('recovery failure across the durable assistant boundary', () => {
   it('releases a transient preflight once, without serializing the transcript', async () => {
     const messages = [{role: 'user', content: 'Original question'}];
     await recovery.initializeAssistantRecovery(scope, execution);
-    await recovery.markAssistantRecoveryInFlight(scope, messages);
+    const turnScope = await beginTestTurn(recovery,db,messages);
     core.mockRejectedValueOnce(new TransientBindingPreflightError());
-    const result = await legacyTurn({ recoveryScope: scope }, messages);
+    const result = await legacyTurn({ recoveryScope: turnScope }, messages);
     expect(result).toEqual({ recoverableFailure: true, retryNotBefore: Date.now() + 1000, isDone: false, text: '' });
     expect(db.snapshot()).toMatchObject({ inFlight: false, messages });
     jest.spyOn(Date, 'now').mockReturnValue(result.retryNotBefore);
     const claim = await recovery.claimAssistantRecovery({ ...scope, generation: 0 });
     await recovery.loadAssistantRecovery(scope, claim.resumeToken);
     const owner = { ...scope, generation: claim.snapshot.respawnCount };
-    await recovery.markAssistantRecoveryInFlight(owner, messages);
+    const resumed = await beginTestTurn(recovery,db,messages,owner);
     core.mockRejectedValueOnce(new TransientBindingPreflightError());
-    await expect(legacyTurn({ recoveryScope: owner }, messages)).rejects.toThrow();
+    await expect(legacyTurn({ recoveryScope: resumed }, messages)).rejects.toThrow();
     expect(db.snapshot()).toMatchObject({ inFlight: true, respawnCount: 1 });
   });
 

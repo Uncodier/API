@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { execution, recoveryDatabase, scope, seedRecoveryNodes } from '../test-support/assistant-recovery-fixture';
+import { beginTestTurn, execution, recoveryDatabase, scope, seedRecoveryNodes } from '../test-support/assistant-recovery-fixture';
 import { IN_FLIGHT_STALL_MS } from '../assistant-respawn-policy';
 import { MAX_RECOVERY_RESPAWNS } from '../assistant-recovery-schema';
 
@@ -21,7 +21,7 @@ afterEach(() => { jest.restoreAllMocks(); });
 
 async function ready() {
   await recovery.initializeAssistantRecovery(scope, execution);
-  await recovery.markAssistantRecoveryInFlight(scope, messages);
+  return beginTestTurn(recovery,database,messages);
 }
 function expire(age = IN_FLIGHT_STALL_MS) {
   database.snapshot().inFlightSince = new Date(now - age).toISOString();
@@ -66,9 +66,9 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     const loaded = await recovery.loadAssistantRecovery(scope, resumeToken);
     expect(loaded).toMatchObject({ settledRecovery: 'evidence_only', uncertainToolEffect: true });
     const owner = { ...scope, generation: loaded.respawnCount };
-    await recovery.markAssistantRecoveryInFlight(owner, loaded.messages);
+    const permit = await beginTestTurn(recovery,database,loaded.messages,owner);
     const publish = jest.fn(async () => 'sent');
-    await expect(recovery.runAssistantRecoveryTool(owner, 'publish', {}, publish)).rejects.toMatchObject({ code: 'inactive' });
+    await expect(recovery.runAssistantRecoveryTool(permit, 'publish', {}, publish)).rejects.toMatchObject({ code: 'inactive' });
     expect(publish).not.toHaveBeenCalled();
   });
 
@@ -112,9 +112,9 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
   it('requires a pinned stale revision even after the Gear worker clears inFlight', async () => {
     database.action().details.gear_independent_turn = true;
     await recovery.initializeAssistantRecovery(scope, { ...execution, agentType: 'gear', executionMode: 'direct' });
-    await recovery.markAssistantRecoveryInFlight(scope, messages); expire();
+    const permit = await beginTestTurn(recovery,database,messages); expire();
     const earlier = database.snapshot().revision;
-    await recovery.checkpointAssistantRecovery(scope, { messages });
+    await recovery.checkpointAssistantRecovery(permit, { messages });
     database.snapshot().lastActivityAt = new Date(now - 1000).toISOString();
     const pinned = { ...staleOptions, expectedRevision: database.snapshot().revision };
     await expect(recovery.claimAssistantRecovery(scope, { ...pinned, expectedRevision: earlier })).rejects.toMatchObject({ code: 'conflict' });
@@ -183,7 +183,7 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
   });
 
   it('does not bypass leases, respawn caps or plan-owned execution', async () => {
-    await ready(); expire(); database.snapshot().inFlightKind = 'plan';
+    await ready(); expire(); delete database.snapshot().turnId; database.snapshot().inFlightKind = 'plan';
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'in_flight' });
     database.snapshot().inFlightKind = 'turn'; database.snapshot().respawnCount = MAX_RECOVERY_RESPAWNS;
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'limit' });
@@ -206,7 +206,7 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
   });
 
   it('does not guess whether a legacy in-flight checkpoint belonged to an active plan', async () => {
-    await ready(); expire(); delete database.snapshot().inFlightKind;
+    await ready(); expire(); delete database.snapshot().turnId; delete database.snapshot().inFlightKind;
     database.tables.instance_plans.push({ id: 'plan', instance_id: scope.instanceId, site_id: scope.siteId, status: 'in_progress' });
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'in_flight' });
   });
@@ -221,8 +221,8 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     const loaded = await recovery.loadAssistantRecovery(scope, claimed.resumeToken);
     const owner = { ...scope, generation: loaded.respawnCount };
     await expect(recovery.markAssistantRecoveryInFlight(owner, undefined, 'plan')).rejects.toMatchObject({ code: 'inactive' });
-    await recovery.markAssistantRecoveryInFlight(owner, messages);
-    await recovery.checkpointAssistantRecovery(owner, { messages });
+    const permit = await beginTestTurn(recovery,database,messages,owner);
+    await recovery.checkpointAssistantRecovery(permit, { messages });
     const next = await recovery.claimAssistantRecovery(scope);
     expect(next.snapshot.conversationOnly).toBe(true);
     expect(database.tables.instance_plans).toEqual([plan]);
@@ -258,10 +258,10 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     const first = await recovery.claimAssistantRecovery(scope, staleOptions);
     await recovery.loadAssistantRecovery(scope, first.resumeToken);
     const resumedScope = { ...scope, generation: 1 };
-    await recovery.markAssistantRecoveryInFlight(resumedScope, messages);
-    await recovery.checkpointAssistantRecovery(resumedScope, { messages: [...messages, { role: 'assistant', content: 'Checking current state' }] });
+    const permit = await beginTestTurn(recovery,database,messages,resumedScope);
+    await recovery.checkpointAssistantRecovery(permit, { messages: [...messages, { role: 'assistant', content: 'Checking current state' }] });
     expect(database.snapshot().interruptionContext).toContain('draft-1');
-    await recovery.markAssistantRecoveryInFlight(resumedScope, database.snapshot().messages);
+    await beginTestTurn(recovery,database,database.snapshot().messages,resumedScope);
     expire(); database.tables.instance_logs = [database.action()];
     const second = await recovery.claimAssistantRecovery(scope, staleOptions);
     expect(second.snapshot.interruptionContext).toContain('draft-1');
@@ -272,7 +272,7 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     seedRecoveryNodes(database);
     await recovery.initializeAssistantRecovery(scope, { ...execution, instanceNodeId: 'target-1' });
     await recovery.checkpointAssistantRecovery(scope, { messages, continuation: { responseNodeIds: ['same-response'] } });
-    await recovery.markAssistantRecoveryInFlight(scope, messages); expire();
+    await beginTestTurn(recovery,database,messages); expire();
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'in_flight' });
   });
 
@@ -280,7 +280,7 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
     seedRecoveryNodes(database);
     await recovery.initializeAssistantRecovery(scope, { ...execution, instanceNodeId: 'target-1' });
     await recovery.checkpointAssistantRecovery(scope, { messages, continuation: { responseNodeIds: ['same-response'] } });
-    await recovery.markAssistantRecoveryInFlight(scope, messages); expire();
+    await beginTestTurn(recovery,database,messages); expire();
     database.tables.instance_nodes[0].prompt = { text: 'Different request' };
     await expect(recovery.claimAssistantRecovery(scope, staleOptions)).rejects.toMatchObject({ code: 'context_changed' });
   });
@@ -288,12 +288,12 @@ describe('expired in-flight turns resume the agent, not the tool', () => {
 
 describe('per-tool recovery evidence', () => {
   it('records start before executing and returned result before the turn checkpoint', async () => {
-    await ready();
+    const turn = await ready();
     const execute = jest.fn(async () => {
       expect(database.snapshot().toolObservations.at(-1).outcome).toBe('unknown');
       return { success: true, content_id: 'draft-1', status: 'archived' };
     });
-    const result = await recovery.runAssistantRecoveryTool(scope, 'content', { content_id: 'draft-1' }, execute);
+    const result = await recovery.runAssistantRecoveryTool(turn, 'content', { content_id: 'draft-1' }, execute);
     expect(result.success).toBe(true);
     expect(execute).toHaveBeenCalledTimes(1);
     expect(database.snapshot().inFlight).toBe(true);
@@ -306,21 +306,21 @@ describe('per-tool recovery evidence', () => {
   });
 
   it('records a thrown operation as uncertain and preserves the original exception', async () => {
-    await ready(); const error = new Error('Connection lost after provider accepted');
-    await expect(recovery.runAssistantRecoveryTool(scope, 'send', {}, async () => { throw error; })).rejects.toBe(error);
+    const turn = await ready(); const error = new Error('Connection lost after provider accepted');
+    await expect(recovery.runAssistantRecoveryTool(turn, 'send', {}, async () => { throw error; })).rejects.toBe(error);
     expect(database.snapshot().toolObservations[0].outcome).toBe('threw');
   });
 
   it('does not run a tool if recording its start fails', async () => {
-    await ready(); const execute = jest.fn(async () => 'sent');
+    const turn = await ready(); const execute = jest.fn(async () => 'sent');
     database.beforeUpdate = () => { database.action().details.status = 'cancelled'; };
-    await expect(recovery.runAssistantRecoveryTool(scope, 'send', {}, execute)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(recovery.runAssistantRecoveryTool(turn, 'send', {}, execute)).rejects.toMatchObject({ code: 'conflict' });
     expect(execute).not.toHaveBeenCalled();
   });
 
   it('keeps the unknown evidence when a successful effect cannot persist its returned result', async () => {
-    await ready(); let effects = 0;
-    await expect(recovery.runAssistantRecoveryTool(scope, 'send', {}, async () => {
+    const turn = await ready(); let effects = 0;
+    await expect(recovery.runAssistantRecoveryTool(turn, 'send', {}, async () => {
       effects++;
       database.error = { message: 'Temporary database outage after provider accepted' };
       return { accepted: true };
@@ -336,8 +336,8 @@ describe('per-tool recovery evidence', () => {
   });
 
   it('retains an unknown result if the worker dies or loses ownership during the effect', async () => {
-    await ready();
-    await expect(recovery.runAssistantRecoveryTool(scope, 'send', {}, async () => {
+    const turn = await ready();
+    await expect(recovery.runAssistantRecoveryTool(turn, 'send', {}, async () => {
       expire(); await recovery.claimAssistantRecovery(scope, staleOptions);
       return 'accepted';
     })).rejects.toMatchObject({ code: 'conflict' });
@@ -346,10 +346,10 @@ describe('per-tool recovery evidence', () => {
   });
 
   it('bounds observations and clears them only when a complete turn checkpoint is saved', async () => {
-    await ready();
-    for (let i = 0; i < 10; i++) await recovery.runAssistantRecoveryTool(scope, 'content', { index: i }, async () => i);
+    const turn = await ready();
+    for (let i = 0; i < 10; i++) await recovery.runAssistantRecoveryTool(turn, 'content', { index: i }, async () => i);
     expect(database.snapshot().toolObservations).toHaveLength(8);
-    await recovery.checkpointAssistantRecovery(scope, { messages });
+    await recovery.checkpointAssistantRecovery(turn, { messages });
     expect(database.snapshot().toolObservations).toBeUndefined();
     expect(database.snapshot().inFlight).toBe(false);
   });

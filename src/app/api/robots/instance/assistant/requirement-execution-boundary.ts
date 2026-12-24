@@ -10,7 +10,10 @@ import { isCompletedLocalCommand, isRequirementDiagnosticRead, requirementOperat
 import { HISTORY_RECEIPT_BUDGET, historySchema, artifactSchema } from './requirement-history';
 import { compactRequirement, historyLength, historyStart, providerMessages, readSessionPage, type Summarize } from './requirement-memory';
 import { withRequirementChargeContext } from '@/lib/services/billing/requirement-charge-context';
+import { withSearchCharge } from '@/lib/services/billing/search-charge-context';
 import { requirementRecoveryPolicy } from './requirement-recovery-policy';
+import { recordEvidence, verifyRecordUpdates } from './requirement-record-evidence';
+import { activityKind, recordProtocolResult, rememberSearch, searchKey } from './requirement-activity';
 
 type LogEvent = { key: string; log_type: string; message: string; tool_name?: string; tool_call_id?: string;
   tool_args?: any; tool_result?: any; is_error?: boolean; details?: Record<string, unknown> };
@@ -45,13 +48,14 @@ export function createRequirementExecutionBoundary(input: Input): {
   // Sanitized first boundary outcome, never arbitrary adapter error payloads.
   let firstBoundaryFailure: Error | undefined;
   let awaitingModel = false;
+  let contextBytes: { instructions: number; tools: number; messages: number } | undefined;
   let executing: { call: ToolCall; args: Record<string, unknown>; adapterUsed: boolean } | undefined;
   let acceptedFinish: { id: string; answer: z.infer<typeof finishSchema> } | undefined;
   const generation = input.run.executionGeneration;
   let checkpointAttempted = false;
   const tools = new Map(input.tools.map(tool => [tool.name, tool]));
   // Retired name stays reserved only to absorb historical calls without dispatch.
-  const controlNames = new Set(['finish_task', 'read_session_history', 'read_result_artifact', 'reconcile_operation']);
+  const controlNames = new Set(['finish_task', 'read_session_history', 'read_result_artifact', 'reconcile_operation', verifyRecordUpdates.name]);
   const fatal = (): never => { throw new AssistantExecutionBoundaryError(); };
   // Once a persistence/ownership boundary fails, this instance cannot dispatch again.
   const guard = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -174,8 +178,9 @@ export function createRequirementExecutionBoundary(input: Input): {
     // to invent a batch or dispatch an operation.
     if (pending && !session.messages.some(message => message.toolCalls?.some(call => sameJson(call, pending.call)))) return fatal();
     if (pending?.effect === 'write') {
-      for (const identity of [pending.fingerprint, requirementOperationFingerprint(pending.call.name, argsFor(pending.call))]) {
-        if (!session.uncertainOperations.includes(identity)) session.uncertainOperations.push(identity);
+      const pendingArgs = argsFor(pending.call);
+      for (const identity of [pending.fingerprint, requirementOperationFingerprint(pending.call.name, pendingArgs), searchKey(pending.call.name, pendingArgs)]) {
+        if (identity && !session.uncertainOperations.includes(identity)) session.uncertainOperations.push(identity);
       }
       await save(); // Fence survives even if artifact/log/receipt persistence fails.
     }
@@ -235,12 +240,14 @@ export function createRequirementExecutionBoundary(input: Input): {
     // Upgrade old transport fingerprints without removing their original fences.
     let upgradedFence = false;
     for (const message of session.messages) for (const call of message.toolCalls || []) {
-      if (call.name !== 'tools' || !session.uncertainOperations.length) continue;
+      if (!['tools', 'webSearch'].includes(call.name) || !session.uncertainOperations.length) continue;
       const args = argsFor(call);
       const oldIdentity = operationFingerprint(call.name, args);
-      if (session.uncertainOperations.includes(oldIdentity)) {
-        const identity = requirementOperationFingerprint(call.name, args);
-        if (!session.uncertainOperations.includes(identity)) { session.uncertainOperations.push(identity); upgradedFence = true; }
+      const identity = requirementOperationFingerprint(call.name, args);
+      if (session.uncertainOperations.includes(oldIdentity) || session.uncertainOperations.includes(identity)) {
+        for (const value of [identity, searchKey(call.name, args)]) {
+          if (value && !session.uncertainOperations.includes(value)) { session.uncertainOperations.push(value); upgradedFence = true; }
+        }
       }
     }
     if (upgradedFence && session.status === 'running') await save();
@@ -258,6 +265,9 @@ export function createRequirementExecutionBoundary(input: Input): {
           // A wrapper's generic success is not an accepted finish_task result.
           if (!sameJson(receipt.output, answer)) return fatal();
           const finish = finishSchema.parse(answer);
+          // Only the receipt, not an upgrade on another turn, selects recovery semantics.
+          if (last!.finishProtocol !== undefined && (last!.finishProtocol !== 2 || finish.disposition !== undefined ||
+              last!.requirementGeneration === undefined)) return fatal();
           const index = historyStart(session) + session.messages.findIndex(message => message.toolCalls?.some(call => call.id === finishCall.id));
           const origin = last!.requirementGeneration === undefined
             ? await input.readLegacyFinishGeneration?.(key('tool-result', index, finishCall.id), finishCall.id)
@@ -295,19 +305,27 @@ export function createRequirementExecutionBoundary(input: Input): {
     args = effectArgs(args);
     if (name === 'finish_task') {
       const finish = finishSchema.parse(args);
-      if (outstanding().length !== 1) {
+      const batch = session.messages.findLast(row => row.toolCalls?.some(call => call.id === executing!.call.id));
+      if (outstanding().length !== 1 || batch?.toolCalls?.length !== 1) {
         return { ok: false, error: { code: 'OUTSTANDING_OPERATIONS', message: 'Finish only after outstanding operations are resolved.' } };
       }
-      if (finish.outcome === 'partial' && !finish.disposition) {
-        return { ok: false, error: { code: 'PARTIAL_DECISION_REQUIRED', effectStarted: false,
-          message: 'No final answer sent. Continue authorized work with tools, or choose disposition=continue for progress. Choose disposition=final only if this is your final limited delivery; explain why and any input needed.' } };
-      }
-      if (finish.disposition === 'continue' && finish.outcome !== 'partial') {
+      if (finish.disposition !== undefined) {
         return { ok: false, error: { code: 'INVALID_DISPOSITION', effectStarted: false,
-          message: 'Only partial progress supports continue. No final answer sent.' } };
+          message: 'No final answer sent. Omit disposition. Keep working directly with tools; use finish_task alone only for a final delivery.' } };
       }
       acceptedFinish = { id: executing.call.id, answer: finish };
       return { ok: true, output: finish };
+    }
+    if (name === verifyRecordUpdates.name) {
+      const { assertToolScreenAccess } = await import('@/app/api/agents/tools/router/screen-access');
+      await assertToolScreenAccess('record', { siteId: input.run.siteId, userId: input.run.userId });
+      return recordEvidence(session, input, args, () => guard(active), async category_id => {
+        const { getRecordsCore } = await import('@/app/api/agents/tools/record/get/core');
+        await assertToolScreenAccess('record', { siteId: input.run.siteId, userId: input.run.userId });
+        await guard(active);
+        const result = await getRecordsCore(input.run.siteId, { action: 'list', category_id, limit: 100 });
+        return result.success ? result.data : null;
+      });
     }
     if (name === 'read_session_history') {
       const page = historySchema.parse(args);
@@ -324,10 +342,10 @@ export function createRequirementExecutionBoundary(input: Input): {
   };
 
   const controlTools = [
-    { name: 'finish_task', description: 'After all operations return, choose whether to end the current requirement. Use the user’s language. implemented and unable are final. For partial you must choose a disposition. Prose alone does not complete the task.',
-      parameters: { type: 'object', properties: { summary: { type: 'string', minLength: 1, maxLength: 24000, description: 'Progress or final answer: distinguish confirmed results, limitations and any indispensable input.' },
-        outcome: { type: 'string', enum: ['implemented', 'partial', 'unable'] },
-        disposition: { type: 'string', enum: ['continue', 'final'], description: 'Required for partial. continue retains progress and returns control to you. final ends execution for review; explain why no more authorized work is possible or appropriate.' } },
+    verifyRecordUpdates,
+    { name: 'finish_task', description: 'Terminal delivery only. Call alone after operations settle. implemented = scope satisfied with evidence; partial = useful but incomplete final delivery; unable = no useful delivery possible. Do not end while viable work remains.',
+      parameters: { type: 'object', properties: { summary: { type: 'string', minLength: 1, maxLength: 24000, description: 'Final answer in the user’s language: confirmed results and evidence, gaps, limitations, why work must end and any indispensable input.' },
+        outcome: { type: 'string', enum: ['implemented', 'partial', 'unable'] } },
         required: ['summary', 'outcome'], additionalProperties: false } },
     { name: 'read_session_history', description: 'Read bounded durable history by zero-based message offset. No raw reasoning; tool calls show identity only. History results are messages-index references, never expanded. Oversized content is an excerpt: nextOffset advances messages; to continue content use the same index as offset, limit 1 and nextContentOffset as contentOffset (UTF-16 units of redacted content). Artifact references still use read_result_artifact.',
       parameters: { type: 'object', properties: { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 10 },
@@ -351,6 +369,8 @@ export function createRequirementExecutionBoundary(input: Input): {
       const allocation = Buffer.byteLength(JSON.stringify(request)) + request.maxOutputTokens;
       if (!Number.isSafeInteger(session.turns + 1) || !Number.isSafeInteger(allocation + session.allocatedTokens)) return fatal();
       session.assistantExecutionVersion = 1;
+      contextBytes = { instructions: Buffer.byteLength(request.system), tools: serializedBytes(request.tools),
+        messages: serializedBytes(request.messages) };
       session.turns++; session.allocatedTokens += allocation;
       await save();
       await active();
@@ -371,10 +391,13 @@ export function createRequirementExecutionBoundary(input: Input): {
       const message: Message = { role: 'assistant', content: input.redact(typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content ?? '')),
         ...(calls.length ? { toolCalls: calls } : {}), ...(raw.reasoning_details ? { reasoningDetails: raw.reasoning_details } : {}) };
       session.messages.push(message);
+      if (!calls.length) recordProtocolResult(session, generation, 'missing_action');
+      else if (calls.some(call => call.name !== 'finish_task')) recordProtocolResult(session, generation);
       delete session.cloudFailure;
       await save();
       await log({ key: key('assistant', historyLength(session) - 1), log_type: 'agent_action', message: message.content.slice(0, 6000),
-        details: { message_index: historyLength(session) - 1, tool_calls: calls.map(call => ({ id: call.id, name: call.name })) } });
+        details: { message_index: historyLength(session) - 1, tool_calls: calls.map(call => ({ id: call.id, name: call.name })),
+          activity: activityKind(calls), estimated_context_bytes: contextBytes, turn: session.turns } });
       session.assistantAuditCursor = historyLength(session);
       await save();
       awaitingModel = false;
@@ -385,6 +408,9 @@ export function createRequirementExecutionBoundary(input: Input): {
       const call = outstanding()[0];
       if (!call || incoming.id !== call.id || incoming.name !== call.name || !sameJson(incoming.args, JSON.parse(call.arguments))) return fatal();
       const args = argsFor(call);
+      const search = searchKey(call.name, args);
+      const previousSearch = search && session.searchReceipts?.generation === generation
+        ? session.searchReceipts.entries.findLast(entry => entry.key === search) : undefined;
       const diagnosticRead = isRequirementDiagnosticRead(call.name, args);
       const policy = controlNames.has(call.name) ? 'read' : requirementRecoveryPolicy(call.name, args, tools);
       const effect: HarnessTool['effect'] = policy === 'read' ? 'read' : 'write';
@@ -408,15 +434,42 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (call.name === 'reconcile_operation') {
         output = { ok: false, error: { code: 'TOOL_RETIRED', effectStarted: false,
           message: 'Reconciliation is retired. Inspect history/current state and continue under the operation recovery policy.' } };
-      } else if (policy === 'verify_external' && session.uncertainOperations.includes(fingerprint)) {
+      } else if ((policy === 'verify_external' && session.uncertainOperations.includes(fingerprint)) ||
+          (search && session.uncertainOperations.includes(search))) {
         output = { ok: false, error: { code: 'OPERATION_RETRY_UNSAFE', effectStarted: false,
           message: 'This external or unclassified write has an unknown outcome and no safe retry contract. Inspect provider/process state, continue independent work, and report unresolved effects. Do not change arguments to bypass duplicate-effect protection.' } };
+      } else if (previousSearch) {
+        output = { ok: false, error: { code: 'SEARCH_ALREADY_CONFIRMED', effectStarted: false,
+          message: `This exact search already returned at receipt ${previousSearch.receiptIndex} in this generation. No repeat debit. Reuse that evidence or investigate a different gap.` } };
       } else {
         executing = { call, args, adapterUsed: false };
         try {
           // Preserve the exact callback and attribute in-process tool charges to
           // this host-owned requirement, never to model-selected metadata.
-          output = await withRequirementChargeContext(input.run, execute);
+          let billingStop: AssistantExecutionBoundaryError | undefined;
+          try {
+            output = await withRequirementChargeContext({ ...input.run, operationId: call.id,
+              onBillingStop: error => { billingStop ??= error; } }, search && call.name === 'webSearch'
+                ? () => withSearchCharge({ ...input.run, generation }, search, execute) : execute);
+          } finally {
+            // Native web search pays before dispatch. Only a denial from this
+            // host's debit hook proves that nothing ran. For arbitrary adapters
+            // an earlier effect may already have happened, even on a denial.
+            if (billingStop?.code === 'operation_budget_insufficient' && search && call.name === 'webSearch' && !tools.has(call.name)) {
+              session.messages.push({ role: 'tool', toolCallId: call.id, requirementGeneration: generation,
+                content: JSON.stringify({ ok: false, error: { code: 'OPERATION_NOT_EXECUTED', effectStarted: false,
+                  message: 'Requirement budget refused this search before debit and dispatch.' } }) });
+              delete session.pending;
+              session.assistantAuditCursor = historyLength(session);
+              session.status = 'paused';
+              session.reason = 'assistant_execution_operation_budget_insufficient';
+              await save();
+              // The pause ends the running lease. Never renew it for a second
+              // timeline write; the receipt and reason are already durable.
+            }
+            // A wrapper can swallow a debit exception. Never accept its reply.
+            if (billingStop) throw billingStop;
+          }
         } catch (error: any) {
           if (error instanceof AssistantExecutionBoundaryError) throw error;
           if (input.signal.aborted && error === input.signal.reason) throw error;
@@ -436,27 +489,35 @@ export function createRequirementExecutionBoundary(input: Input): {
         result.error = { code: result.error?.code || 'TOOL_ERROR', message: result.error?.message || 'Tool reported failure; inspect its effects under the recovery policy.', ...result.error, ambiguous: true };
       }
       if (effect === 'write' && result.error?.ambiguous && !session.uncertainOperations.includes(fingerprint)) session.uncertainOperations.push(fingerprint);
+      if (search && result.error?.ambiguous && !session.uncertainOperations.includes(search)) session.uncertainOperations.push(search);
       const receipt: Message = inlineControl
         ? { role: 'tool', toolCallId: call.id, content: JSON.stringify(result),
-          ...(call.name === 'finish_task' && result.ok ? { requirementGeneration: generation } : {}) }
+          ...(call.name === 'finish_task' && result.ok ? { requirementGeneration: generation, finishProtocol: 2 as const } : {}) }
         : await persistResult({ artifacts: input.artifacts, sessionId: session.id, siteId: input.run.siteId,
+          requirementGeneration: call.name === 'record' || (call.name === 'tools' && args.name === 'record') ? generation : undefined,
           owner: input.owner, call, result, redact: input.redact });
+      if (search && !previousSearch) rememberSearch(session, generation, search, historyLength(session), result);
+      if (call.name === 'finish_task' && !result.ok) recordProtocolResult(session, generation, 'invalid_delivery');
       if (serializedBytes(receipt) > receiptBudget) return fatal();
       await log({ key: key('tool-result', index, call.id), log_type: 'tool_result', message: 'Durable tool result recorded.',
         tool_name: call.name, tool_call_id: call.id, tool_result: JSON.parse(receipt.content), is_error: !result.ok });
       session.messages.push(receipt);
       delete session.pending;
       session.assistantAuditCursor = historyLength(session);
-      if (call.name === 'finish_task' && (!result.ok || acceptedFinish?.answer.disposition === 'continue')) acceptedFinish = undefined;
+      if (call.name === 'finish_task' && !result.ok) acceptedFinish = undefined;
       await save();
       return diagnosticRead ? result : safeOutput;
     }),
     afterTurn: _messages => guard(async () => {
       if (!initialized || executing || session.pending || outstanding().length || awaitingModel) return fatal();
-      if (session.status === 'completed') return;
+      if (session.status === 'completed' || session.status === 'paused') return;
       // Incremental assistant batches and bounded durable receipts are authoritative.
       // Do not replace them with provider context compaction or unbounded wrapper output.
       if (acceptedFinish) return completeFinish(acceptedFinish.id, acceptedFinish.answer);
+      if (session.protocolFailure?.generation === generation && session.protocolFailure.attempts >= 3) {
+        session.status = 'paused';
+        session.reason = 'assistant_protocol_failure';
+      }
       await save();
     }),
     onStepError: error => guard(async () => {

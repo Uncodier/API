@@ -1,0 +1,36 @@
+import { randomUUID } from 'node:crypto';
+import { RequestDataView } from '@/lib/services/robot-instance/request-data-view';
+
+it.each(['private report','private video'])('A7: strips the whole tainted lineage of a %s, not only matching strings', label => {
+  const policy = new RequestDataView(), source = Symbol(label), other = Symbol(label);
+  const rows: any[] = [{role:'user',content:'Original user request'}];
+  const marker = randomUUID();
+  expect(policy.prepare(rows)).toBe(rows);
+  rows.push({role:'assistant',tool_calls:[{id:'one'}]});
+  policy.restrict(source);
+  rows.push({role:'tool',content:marker});
+  expect(policy.prepare(rows)).toBe(rows);
+  expect(policy.admit(source)).toBe(true);
+  expect(policy.admit(other)).toBe(false);
+  expect(policy.admit()).toBe(false);
+  const derivative = marker.toUpperCase();
+  rows.push({role:'assistant',reasoning_details:[derivative],tool_calls:[{id:derivative}]},{role:'tool',content:'rejected'});
+  const clean = policy.prepare(rows)!;
+  expect(clean).toHaveLength(2);
+  expect(clean[0]).toEqual(rows[0]);
+  expect(JSON.stringify(clean)).not.toContain(marker);
+  expect(JSON.stringify(clean)).not.toContain(derivative);
+  expect(policy.admit()).toBe(true);
+  expect(policy.canUse(source)).toBe(false);
+  rows.push({role:'assistant',content:'independent work'});
+  expect(policy.prepare(rows)).toEqual([...clean,rows.at(-1)]);
+  policy.restrict(other);
+  rows.push({role:'assistant',content:'new restricted scope'});
+  const second=policy.prepare(rows);
+  expect(second.at(-1).content).toBe('new restricted scope');
+  expect(JSON.stringify(second)).not.toContain(marker);
+  expect(JSON.stringify(second)).not.toContain(derivative);
+  expect(policy.admit(source)).toBe(false);
+  expect(JSON.stringify(policy.prepare(rows))).not.toContain('new restricted scope');
+  expect(rows[2].content).toBe(marker);
+});

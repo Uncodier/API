@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { RetryableError } from '@workflow/errors';
-import { recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
+import { beginTestTurn, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 let db: ReturnType<typeof recoveryDatabase>;
@@ -10,6 +10,8 @@ let email: typeof import('../../email/workflow').runGearEmailWorkflow;
 let continuation: typeof import('../../continuation-workflow').runGearContinuationWorkflow;
 const model = jest.fn<AsyncMock>();
 const effect = jest.fn<AsyncMock>();
+const debit = jest.fn<AsyncMock>();
+const search = jest.fn<AsyncMock>();
 const whatsappSend = jest.fn<AsyncMock>();
 const emailSend = jest.fn<AsyncMock>();
 const getPlan = jest.fn<AsyncMock>();
@@ -21,8 +23,13 @@ jest.unstable_mockModule('workflow', () => ({ getStepMetadata: () => ({ attempt:
 } }));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: (table: string) => db.from(table) } }));
 jest.unstable_mockModule('@/lib/services/robot-instance/assistant-executor', () => ({ executeAssistantStep: model }));
+jest.unstable_mockModule('scrapybara/tools', () => ({ tool: jest.fn() }));
+jest.unstable_mockModule('@/lib/services/billing/CreditService', () => ({ CreditService: {
+  PRICING:{ WEB_SEARCH:0.1 }, validateCredits:async()=>true, deductCredits:debit } }));
+jest.unstable_mockModule('@/lib/services/search/web-search',()=>({ getWebSearchConfig:jest.fn(), searchWeb:search }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/utils', () => ({
-  getInstanceAssistantTools: async () => [{ name: 'native_effect', execute: effect }],
+  getInstanceAssistantTools: async () => [{ name: 'native_effect', execute: effect },
+    (await import('@/app/api/agents/tools/webSearch/assistantProtocol')).webSearchTool(scope.siteId)],
 }));
 jest.unstable_mockModule('@/app/api/robots/instance/assistant/cloud-context', () => ({
   resolveAssistantFileEnvironment: async () => ({ environment: 'workspace' }),
@@ -56,7 +63,7 @@ jest.unstable_mockModule('@/lib/services/workflow-robot/execution-tracker', () =
 jest.unstable_mockModule('@/lib/services/robot-instance/vision-message-images', () => ({
   hydrateMessageImages: async (messages: unknown[]) => messages, dehydrateMessageImages: (messages: unknown[]) => messages,
 }));
-jest.unstable_mockModule('@/lib/services/whatsapp/WhatsAppSendService', () => ({ WhatsAppSendService: { sendMessage: whatsappSend } }));
+jest.unstable_mockModule('@/lib/services/whatsapp/WhatsAppSendService', () => ({ authenticatedGearReply: Symbol('reply'), WhatsAppSendService: { sendMessage: whatsappSend } }));
 jest.unstable_mockModule('@/lib/services/email/AgentMailSendService', () => ({ AgentMailSendService: { sendViaAgentMail: emailSend } }));
 jest.unstable_mockModule('@/lib/services/channels/long-reply-audio', () => ({ tryPrepareLongReplyAudio: async () => null }));
 jest.unstable_mockModule('@/lib/utils/whatsapp-formatter', () => ({ formatMarkdownForWhatsApp: (text: string) => text }));
@@ -102,6 +109,28 @@ const answer = (messages: any[], text: string) => ({
 });
 
 describe('real Gear workflows, turn guards and channel delivery (offline)', () => {
+  it.each(['whatsapp','email'] as const)('A9: one debit and search for 25 identical %s decisions', async channel => {
+    const run = channel === 'email' ? email : whatsapp;
+    debit.mockResolvedValue({success:true});
+    search.mockResolvedValue({success:true,data:{answer:'Relevant evidence',results:[]}});
+    const outcomes: any[] = [];
+    for (let i = 0; i < 25; i++) model.mockImplementationOnce(async (messages, _instance, options) => {
+      const id = `query-${i}`, args = {query: i % 2 ? ' Prices ' : 'Prices', thought_process:`Search ${i}`};
+      const result = await options.custom_tools.find((tool:any) => tool.name === 'webSearch').execute(args);
+      outcomes.push(result);
+      return {isDone:false,text:'',messages:[...messages,
+        {role:'assistant',tool_calls:[{id,type:'function',function:{name:'webSearch',arguments:JSON.stringify(args)}}]},
+        {role:'tool',name:'webSearch',tool_call_id:id,content:JSON.stringify(result)}]};
+    });
+    model.mockImplementationOnce(async messages => answer(messages,'Finished once'));
+    expect(await run(input)).toMatchObject({success:true,delivery_success:true});
+    expect(debit).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(outcomes[0]).toMatchObject({success:true});
+    expect(outcomes.slice(1).filter(o=>o.executed===false && o.code==='SEARCH_ALREADY_CONFIRMED')).toHaveLength(24);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it.each(['whatsapp', 'email'] as const)('newer %s admission does not stop the first native effect or either reply', async channel => {
     const run = channel === 'email' ? email : whatsapp;
     const provider = channel === 'email' ? emailSend : whatsappSend;
@@ -120,12 +149,28 @@ describe('real Gear workflows, turn guards and channel delivery (offline)', () =
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it.each(['whatsapp', 'email'] as const)('keeps healthy %s work on one action and delivers once beyond 20 windows', async channel => {
+    const run = channel === 'email' ? email : whatsapp;
+    const provider = channel === 'email' ? emailSend : whatsappSend;
+    for (let i=0; i<25; i++) model.mockImplementationOnce(async messages => ({
+      messages:[...messages,{role:'assistant',content:`Analysis ${i}`}],isDone:false,text:'',
+    }));
+    model.mockImplementationOnce(async messages => answer(messages,'Finished once'));
+    expect(await run(input)).toMatchObject({success:true,delivery_success:true});
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(db.snapshot().respawnCount).toBe(0);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it.each(['whatsapp', 'email'] as const)('only the claimed continuation delivers a recovered %s result', async channel => {
     const run = channel === 'email' ? email : whatsapp;
     const provider = channel === 'email' ? emailSend : whatsappSend;
-    // A clean checkpoint at the normal turn limit uses the channel-owned respawn.
-    for (let i=0; i<20; i++) model.mockImplementationOnce(async messages => ({ messages, isDone:false, text:'' }));
-    expect(await run(input)).toMatchObject({ success: false, execution_status: 'continuing', delivery_success: false });
+    // External recovery of an abandoned, already acknowledged checkpoint.
+    await recovery.initializeAssistantRecovery(scope, { agentType:'gear', executionMode:'direct',
+      userPhone:channel==='email'?input.userEmail:input.userPhone, customTools:[],useSdkTools:false });
+    const owner = await beginTestTurn(recovery,db,[{role:'user',content:input.message}]);
+    await recovery.checkpointAssistantRecovery(owner,{messages:[{role:'user',content:input.message},{role:'assistant',content:'Partial'}]});
+    await spawn(scope);
     expect(provider).not.toHaveBeenCalled();
     addNewerAction();
     model.mockImplementationOnce(async messages => answer(messages, 'Recovered answer'));

@@ -1,5 +1,7 @@
 # Ordinary workflow turn continuation
 
+> [AA-1.0 — Shared autonomy contract](AGENT_AUTONOMY_CONTRACT.md) adopts checkpoint-driven continuation without replacing this workflow's reporting and recovery semantics.
+
 **Rollout status: local implementation, not a database or application deployment.** This applies to materialized ordinary workflow runs. Robots Ask and the orphan scheduler retain their own checkpoints. Channel pre-response and connector runs retain their separate execution and authorization paths.
 
 The HTTP caller receives an admission receipt, not a terminal business result. The durable workflow carries the plan ID and public status, not a transcript, tool credentials or a database claim token. Each worker invocation claims the run, reloads its scoped plan revision and executes at most one model turn. Only a confirmed `checkpointed` result schedules the next invocation. There is no turn limit per step or per plan. A genuine new model message (or a tool-call batch and its correlated replies) is required; previous prose, a host reminder or a provider rejection is not progress.

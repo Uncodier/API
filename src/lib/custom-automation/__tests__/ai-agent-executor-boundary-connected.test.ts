@@ -121,9 +121,9 @@ it.each([false, true])('connects durable receipts and finishes on a fresh adapte
     call('history', 'read_session_history', { offset: '0', limit: '1' }),
     call('unknown', 'unavailable_tool', {}),
   ])).mockResolvedValueOnce(response([
-    call('ambiguous', 'finish_task', { summary: 'Offline checks completed', outcome: 'partial' }),
+    call('ambiguous', 'finish_task', { summary: 'Offline checks completed', outcome: 'partial', disposition: 'continue' }),
   ])).mockResolvedValueOnce(response([
-    call('finish', 'finish_task', { summary: 'Offline checks completed', outcome: 'partial', disposition: 'final' }),
+    call('finish', 'finish_task', { summary: 'Offline checks completed', outcome: 'partial' }),
   ]));
   (executor as any).client.chat.completions.create = create;
   const onStep = jest.fn(async (_step: any, _meta?: { streamingLogId?: string }) => {});
@@ -160,7 +160,7 @@ it.each([false, true])('connects durable receipts and finishes on a fresh adapte
     maxOutputTokens: 1000, maxIterations: 1, onStep });
   const undecided = await store.load(id, run.siteId);
   expect(undecided?.status).toBe('running');
-  expect(JSON.parse(undecided!.messages.at(-1)!.content)).toMatchObject({ ok: false, error: { code: 'PARTIAL_DECISION_REQUIRED' } });
+  expect(JSON.parse(undecided!.messages.at(-1)!.content)).toMatchObject({ ok: false, error: { code: 'INVALID_DISPOSITION' } });
   await executor.act({ tools: next.controlTools, messages: next.getMessages(), executionBoundary: next.boundary,
     maxOutputTokens: 1000, maxIterations: 1, onStep });
   await next.finish();

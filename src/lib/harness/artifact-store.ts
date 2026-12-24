@@ -39,6 +39,12 @@ function artifact(sessionId: string, operationId: string, text: string): ResultA
   return { id, bytes, chars: text.length };
 }
 
+/** Read the complete result only for its exact originating operation, never a private transcript. */
+function verifyResult(sessionId: string, operationId: string, id: string, text?: string | null) {
+  if (!text || text.startsWith(TRANSCRIPT_PREFIX) || artifact(sessionId, operationId, text).id !== id) return null;
+  return text;
+}
+
 function validatePage(id: string, offset: number, limit: number): void {
   if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(offset) || offset < 0 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > ARTIFACT_PAGE_MAX_CHARS) throw new ArtifactStoreError('invalid');
@@ -80,6 +86,10 @@ export function createArtifactStore(client?: Pick<SessionStoreClient, 'rpc'>): A
     return result.text;
   }
   return {
+    async readResult(sessionId, siteId, owner, operationId, id) {
+      validateScope(sessionId, siteId, owner); validatePage(id, 0, 1);
+      return verifyResult(sessionId, operationId, id, await load(sessionId, siteId, owner, id));
+    },
     async readTranscript(sessionId, siteId, owner, operationId, id) {
       return verifyTranscript(sessionId, operationId, id, await load(sessionId, siteId, owner, id));
     },
@@ -158,6 +168,12 @@ export function createMemoryArtifactStore(sessionStore: SessionStore): ArtifactS
       const row = storage.get(sessionId)?.artifacts.get(id);
       if (!row || row.siteId !== siteId || row.text.startsWith(TRANSCRIPT_PREFIX)) return null;
       return page(row.text, offset, limit);
+    },
+    async readResult(sessionId, siteId, owner, operationId, id) {
+      validateScope(sessionId, siteId, owner); validatePage(id, 0, 1);
+      await sessionStore.assertOwner(sessionId, siteId, owner, 180);
+      const row = storage.get(sessionId)?.artifacts.get(id);
+      return verifyResult(sessionId, operationId, id, row?.siteId === siteId ? row.text : null);
     },
     async readTranscript(sessionId, siteId, owner, operationId, id) {
       validateScope(sessionId, siteId, owner); validatePage(id, 0, 1);

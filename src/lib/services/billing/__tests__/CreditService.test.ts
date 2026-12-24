@@ -27,6 +27,8 @@ import { formatCreditExhaustionNotice, isInsufficientCreditsError } from '../cre
 import { resolveEmailLocale } from '@/lib/i18n/email-locale';
 import { platformT } from '@/lib/i18n/email-messages/platform';
 import { withRequirementChargeContext } from '../requirement-charge-context';
+import { withSearchCharge } from '../search-charge-context';
+import { searchKey } from '../../robot-instance/paid-search';
 
 const notifier = CreditService as unknown as {
   notifyInsufficientCredits(siteId: string, required: number, available: number): Promise<void>;
@@ -44,6 +46,54 @@ describe('CreditService classified balance checks', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it('binds the ledger key to the host and normalized search, never the call ID or reasoning', async () => {
+    const owner = {siteId:randomUUID(),userId:randomUUID(),instanceId:randomUUID(),actionId:randomUUID()};
+    const key = searchKey('webSearch',{query:'  Public research  '})!;
+    expect(key).toBe(searchKey('tools',{action:'call',name:'webSearch',args:'{"query":"Public research"}'}));
+    const pay = () => CreditService.deductCredits(owner.siteId,0.1,'web_search','Search',{query_sha256:key});
+    const simulate = new Set<string>();
+    mockRpc.mockImplementation(async (_name,{p_operation})=>{
+      const admitted = !simulate.has(p_operation);
+      simulate.add(p_operation);
+      return {data:{success:admitted,admitted,operation:p_operation,...(!admitted && {state:'already_debited'})}};
+    });
+    await withSearchCharge(owner,key,async()=>{
+      expect((await pay()).success).toBe(true);
+      await expect(pay()).rejects.toMatchObject({code:'tool_billing_unconfirmed'});
+    });
+    await expect(withSearchCharge({...owner,generation:1},key,pay)).rejects.toMatchObject({code:'tool_billing_unconfirmed'});
+    expect((await withSearchCharge({...owner,actionId:randomUUID()},key,pay)).success).toBe(true);
+    expect(mockRpc).toHaveBeenCalledTimes(3);
+    expect(mockRpc.mock.calls.every(([name])=>name==='admit_assistant_search_charge')).toBe(true);
+    expect(simulate.size).toBe(2);
+    expect(JSON.stringify(mockRpc.mock.calls)).not.toContain('Public research');
+    expect(notification).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing','lost','mismatched','denied'])('no fallback debit or dispatch on %s atomic search admission', async kind => {
+    const owner = {siteId:randomUUID(),instanceId:randomUUID(),userId:randomUUID(),requirementId:randomUUID(),
+      sessionId:randomUUID(),executionGeneration:3,runId:randomUUID(),onBillingStop:jest.fn()};
+    const key = searchKey('webSearch',{query:'Prices'})!;
+    mockRpc.mockImplementation(async (_name,args)=>{
+      if(kind==='lost') throw Error('Lost response');
+      if(kind==='missing') return {error:{code:'PGRST202'}};
+      return {data:{success:false,admitted:false,required:0.1,state:'requirement_budget_insufficient',
+        operation:kind==='mismatched'?randomUUID():args.p_operation}};
+    });
+    const dispatch=jest.fn();
+    const paid=withRequirementChargeContext(owner,()=>withSearchCharge({...owner,generation:3},key,async()=>{
+      await CreditService.deductCredits(owner.siteId,0.1,'web_search','Search',{query_sha256:key});
+      dispatch();
+    }));
+    await expect(paid).rejects.toMatchObject({code:kind==='denied'?'operation_budget_insufficient':'tool_billing_unconfirmed'});
+    expect(owner.onBillingStop).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledWith('admit_assistant_search_charge',expect.objectContaining({
+      p_requirement_id:owner.requirementId,p_run_id:owner.runId,p_session_id:owner.sessionId,p_generation:3,
+    }));
+  });
+
   it('attributes one existing tool debit to the host requirement without a second charge', async () => {
     const context = { siteId: randomUUID(), requirementId: randomUUID(), sessionId: randomUUID() };
     await withRequirementChargeContext(context, () => CreditService.deductCredits(context.siteId, 0.1,
@@ -55,6 +105,20 @@ describe('CreditService classified balance checks', () => {
     await expect(withRequirementChargeContext(context, () => CreditService.deductCredits(randomUUID(), 0.1,
       'web_search', 'Synthetic mismatch'))).rejects.toThrow('tenant mismatch');
     expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('routes owned tool charges through atomic admission without a site-debit fallback', async () => {
+    const scope = { siteId: randomUUID(), requirementId: randomUUID(), sessionId: randomUUID(),
+      runId: randomUUID(), executionGeneration: 2, operationId: randomUUID(), onBillingStop: jest.fn() };
+    const debit = () => withRequirementChargeContext(scope, () => CreditService.deductCredits(scope.siteId, 0.1, 'web_search', 'Offline'));
+    mockRpc.mockResolvedValueOnce({ data: { success: false, state: 'requirement_budget_insufficient', required: 0.1 } })
+      .mockRejectedValueOnce(new Error('Lost acknowledgement'));
+    await expect(debit()).rejects.toMatchObject({ code: 'operation_budget_insufficient' });
+    await expect(debit()).rejects.toMatchObject({ code: 'tool_billing_unconfirmed' });
+    expect(scope.onBillingStop).toHaveBeenCalledTimes(2);
+    expect(mockRpc).toHaveBeenCalledWith('deduct_requirement_tool_credits', expect.objectContaining({
+      p_requirement_id: scope.requirementId, p_session_id: scope.sessionId, p_run_id: scope.runId, p_generation: 2 }));
+    expect(mockRpc).toHaveBeenCalledTimes(2);
   });
 
   it('refreshes the included period before reading usable credits', async () => {
@@ -391,7 +455,7 @@ describe('CreditService insufficient-credit email admission (offline)', () => {
     await notifier.notifyInsufficientCredits(siteId, 0.1, 0);
     expect(mockRpc).toHaveBeenCalledWith('claim_insufficient_credit_email', {
       p_site_id: siteId, p_recipient_hash: createHash('sha256').update(ownerEmail).digest('hex'),
-      p_owner_id: 'synthetic-owner',
+      p_owner_id: 'synthetic-owner', p_required: 0.1,
     });
     expect(JSON.stringify(mockRpc.mock.calls)).not.toContain(ownerEmail);
     expect(mockRpc.mock.invocationCallOrder[0]).toBeLessThan(mockSendEmail.mock.invocationCallOrder[0]);
@@ -402,6 +466,17 @@ describe('CreditService insufficient-credit email admission (offline)', () => {
     }));
     expect(notificationQuery.insert).toHaveBeenCalledTimes(1);
     expect(JSON.stringify((console.log as jest.Mock).mock.calls)).not.toContain(ownerEmail);
+  });
+
+  it.each([['en', 'Review balance'], ['es', 'Ver saldo y recargar'], ['fr', 'Consulter le solde'],
+    ['de', 'Guthaben prüfen'], ['ja', '残高を確認する']])('renders the complete notice in %s', async (locale, cta) => {
+    (resolveEmailLocale as jest.Mock).mockResolvedValue(locale);
+    (platformT as jest.Mock).mockImplementation(jest.requireActual('@/lib/i18n/email-messages/platform').platformT);
+    await notifier.notifyInsufficientCredits(siteId, 0.1, 0.016609583333);
+    const { html } = mockSendEmail.mock.calls[0][0];
+    expect(html).toContain(cta);
+    expect(html).toContain(new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(0.0166));
+    expect(html).not.toMatch(/016609|billing\.insufficient|>Billing<|[{][{]/);
   });
 
   it('dispatches once for 30 simultaneous attempts even with different required amounts', async () => {

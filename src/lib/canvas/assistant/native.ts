@@ -10,6 +10,7 @@ import { collectionReceipt, collectionWriterSchema } from './collection';
 import { fail, listInput, readInput, savedReceipt, ScreenError, uuid, version, writeInput, type Receipt } from './contract';
 import { MediaEvidence, mediaInput } from './media-reader';
 import { NativeSources, titleInput } from './native-sources';
+import { canvasEffects } from './operation';
 import { delegatedStore, type ScreenStore } from './store';
 import type { AskCanvasContext } from './ask-hint';
 import type { LiveOptions } from './live-speech';
@@ -211,7 +212,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
           return write(a);
         }},
     ];
-    return defs.filter(d=>d.allowed(initial)).map(d=>({name:d.name,effect:d.name==='write_on_canvas'||d.name==='transcribe_canvas_video'?'write':'read',description:d.description,
+    return defs.filter(d=>d.allowed(initial)).map(d=>({name:d.name,...canvasEffects(d.name),description:d.description,
       parameters:toolParameters(d.schema),execute:async(raw:unknown)=>{
         if(dispatching)return privateError(new ScreenError('quota_exceeded'));dispatching=true;
         try{

@@ -86,10 +86,11 @@ describe('assistant workflow build boundary', () => {
       expect(inputs).not.toContain(serverModule);
     }
     // These calls must remain durable step references, not be removed with the
-    // server implementations. Recovery and respawn behavior is still present.
+    // server implementations. Volume-based respawn must not be bundled.
+    expect(code).not.toContain('//spawnSilentContinueStep");');
     for (const step of [
       'prepareRecoveryStep', 'beginRecoveryStep', 'guardRecoveryStep', 'checkpointRecoveryStep', 'bindDirectPromptAgentStep',
-      'processInteractiveAssistantTurn', 'recoverSettledTurnStep', 'pauseInterruptedAssistantStep', 'spawnSilentContinueStep',
+      'processInteractiveAssistantTurn', 'recoverSettledTurnStep', 'pauseInterruptedAssistantStep',
       'getAssistantPlanOwnershipStep',
       'getContinuedPlanStep', 'executePlanStep', 'acquirePlanExecutionLockStep',
     ]) {

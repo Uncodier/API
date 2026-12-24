@@ -53,6 +53,25 @@ export async function assertRequirementRun(run: RequirementRun, allowTerminal = 
   if (error || data !== true) throw new Error('Requirement execution ownership changed');
 }
 
+/** Exchange one exclusive permit. No automatic RPC retry or finish on ambiguous acknowledgement. */
+export async function transferRequirementCheckpoint(run: RequirementRun, mode: 'start' | 'offer' | 'consume',
+  version: number | undefined, capacity: number): Promise<RequirementRun | null> {
+  const { data, error } = await supabaseAdmin.rpc('transfer_requirement_checkpoint', {
+    p_requirement_id: run.requirementId, p_run_id: run.runId, p_generation: run.executionGeneration,
+    p_session_id: run.sessionId, p_site_id: run.siteId, p_user_id: run.userId, p_instance_id: run.instanceId,
+    p_mode: mode, p_version: version ?? null, p_capacity: capacity,
+  });
+  if (!error && (data?.state === 'denied' || data?.state === 'yielded')) return null;
+  const permit = typeof data?.run_id === 'string' &&
+    /^agent-(next|work)-(0|[1-9]\d*)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.exec(data.run_id);
+  if (error || data?.state !== (mode === 'offer' ? 'offered' : 'acquired') || !permit ||
+      permit[1] !== (mode === 'offer' ? 'next' : 'work') || !Number.isSafeInteger(Number(permit[2])) ||
+      (mode !== 'start' && Number(permit[2]) !== version) || data.run_id === run.runId) {
+    throw new Error('Unconfirmed requirement checkpoint transfer');
+  }
+  return { ...run, runId: data.run_id };
+}
+
 export async function finishRequirementCycle(run: RequirementRun, status: string, reason: string, summary: string, repoUrl?: string): Promise<void> {
   const { data, error } = await supabaseAdmin.rpc('finish_agent_requirement_cycle', {
     p_requirement_id: run.requirementId, p_run_id: run.runId, p_generation: run.executionGeneration,

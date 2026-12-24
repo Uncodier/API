@@ -14,7 +14,7 @@ export function askStorage(siteId: string, instanceId: string) {
   const history:string[]=[];
   const versions = [source], instance = {id:instanceId,site_id:siteId,user_id:actor,status:'running'};
   const auth = {getUser: jest.fn(async (bearer: string) => ({data:{user:bearer === token ? {id:actor,role:'authenticated',is_anonymous:false} : null},error:null}))};
-  const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, blockedScreens:[] as string[]};
+  const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, owner:false, blockedScreens:[] as string[]};
   const saved = {saved:true,changed:true,canvas_id:canvas,version:2,editor_path:`/canvas/${canvas}?version=2`};
   const published = jest.fn(async (_record: unknown) => ({error:null}));
   const insertAction = jest.fn(async (row: any) => {
@@ -32,6 +32,8 @@ export function askStorage(siteId: string, instanceId: string) {
   };
   // Only pre-existing ordinary auth/access reads and the shared safe notice. No Canvas access here.
   const ordinary = {auth, rpc:(name:string, args: any) => {
+    if(name==='assistant_read_records' && args.p_site_id===siteId && args.p_query_embedding===null)
+      return {data:{success:true,data:{total:0,records:[]}},error:null};
     if (name !== 'site_user_has_effective_access') throw Error(`Unexpected public RPC: ${name}`);
     return {abortSignal:async()=>({data:args.p_site_id===siteId && args.p_user_id===actor,error:null})};
   }, from:(table:string) => {
@@ -39,7 +41,7 @@ export function askStorage(siteId: string, instanceId: string) {
       case 'remote_instances': return query(instance);
       case 'instance_context_state': return query(null);
       case 'instance_plans': {const q=query([]);q.order=()=>q;q.limit=async()=>({data:[],error:null});return q;}
-      case 'sites': return query({user_id:instanceId});
+      case 'sites': return query({user_id:state.owner ? actor : instanceId});
       case 'site_ownership': return query(null);
       case 'site_members': return query({role:'collaborator',blocked_screens:state.blockedScreens});
       case 'instance_logs': {

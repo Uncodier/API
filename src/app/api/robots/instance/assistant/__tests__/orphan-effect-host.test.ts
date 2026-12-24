@@ -85,6 +85,15 @@ it.each(['record','webSearch'] as const)('reuses only a confirmed exact %s outco
   expect(dispatch).toHaveBeenCalledTimes(2);
 });
 
+it('reuses a confirmed search on a healthy continuation, not just during recovery', async () => {
+  const first = await fixture().call('webSearch', { query: 'Example' });
+  const next = fixture(jest.fn(ok), [first.request, first.msg]);
+  const {reply} = await next.call('webSearch', {query: ' Example '});
+  expect(reply.orphan_effect_receipt.reused).toBe(true);
+  expect(credit.deductCredits).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledTimes(1);
+});
+
 it('executes the last A transition after B on the same orphan row; a later A/A is a historical observation', async () => {
   const history: any[] = [];
   for (const [i,status] of ['active','draft','active','active'].entries()) {

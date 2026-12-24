@@ -299,7 +299,14 @@ async function executeRoutedPlanStep(context: AssistantContext, plan: any, step:
       cycle_baseline_at: cycleBaselineAt,
     },
   };
-  if (resultCapture) attachAssistantStepResult(modifiedContext, resultCapture.getResult);
+  const owner = orphan?.claim_id ?? controlActionId;
+  if (resultCapture) attachAssistantStepResult(modifiedContext, resultCapture.getResult, owner && cancelLock ? {
+    host:'plan',workId:plan.id,stepId:step.id,owner,generation:0,
+    assertActive: check ?? (async () => {
+      if (!controlActionId || !await renewPlanLock(plan.id,cancelLock) ||
+          !await confirmedStart(instance_id,site_id,user_id,plan.id,controlActionId)) throw Error('Plan ownership changed');
+    }),
+  } : undefined);
   const trace = cancellable ? (await import('./cancellation-trace')).attachCancellationTrace(modifiedContext) : undefined;
 
   const orphanHost = check && orphanTurn && (await import('./orphan-step-host')).attachOrphanStepHost(modifiedContext, check, orphanTurn.beforeWrite, currentMessages, Boolean(feedback) || resuming);

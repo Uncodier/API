@@ -1,5 +1,5 @@
 import { getStepMetadata, RetryableError } from 'workflow';
-import { consumeAssistantStepRetry, permitAssistantStepRetry } from '@/lib/services/robot-instance/assistant-recovery';
+import { claimAssistantTurnDispatch, consumeAssistantStepRetry, permitAssistantStepRetry } from '@/lib/services/robot-instance/assistant-recovery';
 import { PROVIDER_RETRY_OFFSETS_MS, RecoveryError, type AssistantProviderRetry, type RecoveryErrorCode } from '@/lib/services/robot-instance/assistant-recovery-schema';
 import { processAssistantTurn as processTurn } from './assistant-turn-core';
 import { classifySettledTurnFailure, nextProviderRetry } from './assistant-turn-retry';
@@ -36,6 +36,10 @@ export async function processInteractiveAssistantTurn(context: Parameters<typeof
   const ordinal = attempt - 1 + (deferredPermitStepId === undefined ? 0 : deferredAttempt);
   if (ordinal > PROVIDER_RETRY_OFFSETS_MS.length) return unavailable('in_flight');
   let previous: AssistantProviderRetry | undefined;
+  if (ordinal === 0 && scope.turnId) {
+    try { await claimAssistantTurnDispatch(scope); }
+    catch (error) { return permitFailure(error); }
+  }
   if (ordinal > 0) {
     // Only a confirmed, settled, pre-effect failure of THIS step can authorize
     // re-entry. Consume the one-shot permit before even rebuilding the router.

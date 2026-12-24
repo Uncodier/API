@@ -1,6 +1,15 @@
 import { requirementRecoveryPolicy, REQUIREMENT_RECOVERY_GUIDANCE } from '../requirement-recovery-policy';
 import type { HarnessTool } from '@/lib/harness/types';
 
+test('a declared native read does not make a provider call or a document write retryable', () => {
+  const native = { action: 'call', name: 'verify_canvas_revision', args: '{}' };
+  expect(requirementRecoveryPolicy('tools', native, new Map())).toBe('read');
+  for (const override of [{ name: 'write_on_canvas' }, { name: 'unknown', readOnly: true },
+    { tool_origin: 'provider' }, { connector_id: 'another-account' }]) {
+    expect(requirementRecoveryPolicy('tools', { ...native, ...override }, new Map())).toBe('verify_external');
+  }
+});
+
 test('action-specific host policy uses nested routed arguments, never model recovery claims', () => {
   const choose = jest.fn((args: Record<string, unknown>) => args.action === 'replace' ? 'inspect' as const : 'verify_external' as const);
   const tool: HarnessTool = { name: 'document', effect: 'write', description: '', parameters: {}, recoveryPolicy: choose,

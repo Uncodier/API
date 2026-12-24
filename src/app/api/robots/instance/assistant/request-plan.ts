@@ -5,9 +5,9 @@ import type { LiveAsk } from './request-bound-ask';
 
 // Only the plan-control tool's confirmed receipt can reach this boundary.
 // Neither the live catalog nor the model transcript goes to Workflow.
-export async function startConfirmedPlan(input:LiveAsk,planId:string) {
+export async function startConfirmedPlan(input:LiveAsk,planId:string,turnId:string) {
   const {instanceId,siteId,actorId,actionId,message,routing}=input;
-  const scope={instanceId,siteId,userId:actorId,userMessageLogId:actionId,generation:0};
+  const scope={instanceId,siteId,userId:actorId,userMessageLogId:actionId,generation:0,turnId};
   if(!input.planControlSession || await checkpointAssistantRecovery(scope,{messages:[{role:'user',content:message}]})!=='saved') {
     throw Error('Plan checkpoint unavailable');
   }

@@ -1,6 +1,7 @@
 # Requirement execution through the canonical assistant
 
 > **Change specification (not deployed):** [RA-1.0 — Requirement autonomy, quality and cost](REQUIREMENT_AUTONOMY_CONTRACT.md) defines the target behavior, release gates and compatibility rules. This page describes the existing path, not evidence that RA-1.0 has shipped.
+> **Local candidate:** [deployment prerequisites and rehearsal boundaries](REQUIREMENT_AUTONOMY_ROLLOUT.md). The new billing RPCs must be installed and verified before these workers can run. Fast continuation remains test-only.
 
 ## Active code path
 
@@ -141,13 +142,25 @@ deployment prerequisites, not evidence that a migration has run.
   the same editing/command tools. Narrative replies do not prematurely end a task.
 - Fresh context is attached to each cycle; it does not replace the transcript.
   `read_session_history` and `read_result_artifact` expose older/full evidence.
-- A cycle has a transport deadline, not a one-tool/five-turn product gate. The
-  next minute resumes the same session. There is no perpetual workflow loop.
+- A cycle has a transport deadline, not a one-tool/five-turn product gate. In
+  the default configuration cron resumes the same session. An isolated test
+  can chain durable steps only with a new exclusive, revision-bound permit.
 - Existing workspace adoption preserves dirty files and the branch. It verifies
   the repository and owner and never resets to origin or silently substitutes a
   clean VM when a snapshot is unavailable. A new clone uses the requirement branch.
 
 ### Autonomous working memory
+
+The RA-1 candidate omits the duplicate instance timeline for owned Requirements
+only. Authorized requirement context, tools, user instructions and the session
+journal remain. The provider view targets 36,000 bytes of recent transcript, not
+including mandatory instructions, the latest complete batch or advisory memory.
+This is not a total request cap or a token count. Earlier observations may be
+included as bounded historical data. Archive lookup is optional, not a work item.
+For a whole Records category, read the inventory before any update. The owned
+`verify_record_updates` tool checks unique IDs and protected fields against a
+single fresh category read and persisted receipts (including secured artifacts).
+It does not grant Records access, prove quality or treat `null` as verified.
 
 Requirement sessions (cloud and workspace) maintain their own working memory;
 they do not wait for an interactive Ask or move the chat summary cursor. The
@@ -212,11 +225,12 @@ remove editing tools. Historical technical blockers and attempt counters remain
 context, not authority. Ambiguous remote writes are different: they are not replayed
 without trusted reconciliation. Migration ownership/privilege safety still applies.
 
-`finish_task` separates result coverage from the model's decision to stop. `implemented`
-and `unable` are terminal. A new `partial` must specify `disposition`: `continue`
-keeps a progress receipt in history and returns control to the model; `final`
-delivers a limited result. Missing or contradictory decisions return a tool error,
-not a final reply. Use `requirement_progress` for visible intermediate updates.
+New `finish_task` calls are exclusively terminal. Supply `summary` and `outcome`
+(`implemented`, `partial` or `unable`), alone, after operations settle. A new
+disposition is invalid. Existing accepted `partial + continue` receipts remain
+nonterminal; accepted historical finals keep generation-bound recovery. New
+deliveries persist host-only `finishProtocol: 2`. Use `requirement_progress` for
+material intermediate changes. Normal tools continue without a heartbeat.
 No summary parsing, backlog counts, turn quotas or product-specific acceptance tests
 make this choice. Only a final summary is sent as the model's answer. The host projects
 completion to `on-review`, not automatic product acceptance or `done`. It does not
@@ -232,9 +246,9 @@ host tool-result event (session, runner, site, actor, requirement, event and cal
 An already accepted legacy final remains valid only within that generation. Missing
 or inconsistent provenance stops recovery rather than guessing from status text.
 
-Deployment: update the API and drain old requirement workers before reopening a
-stalled requirement through a fresh authorized command. No schema migration, direct
-status edits, automatic reactivation or reset of history, spend or effect fences.
+Drain old requirement workers before switching protocols. No direct status edits,
+automatic reactivation or reset of history, spend or effect fences. The finish
+receipt itself needs no schema migration; operation billing below does.
 
 ### Automatic source checkpoints (host infrastructure)
 
@@ -408,7 +422,10 @@ its budget/history. Local tests alone do not demonstrate a production repair.
   excluded from the tool sum to avoid double counting.
   If charged spend is at least the budget, the existing cycle-finishing RPC blocks
   the requirement with `token_budget_exhausted` and an explicitly monetary summary.
-  This is NOT a reservation or hard spending cap: a cycle can overshoot, pending
+  The RA-1 candidate additionally requires `20261223210000_requirement_operation_budget.sql`.
+  Its service-only wrappers check the known tool debit or required platform model
+  hold under the same requirement lock as the existing debit/reservation, without
+  finishing the claim inside a tool call. This is NOT a hard spending cap: pending
   model costs and not-yet-reconciled VM time are not settled spend. Existing account
   billing/uncertain-effect protections still apply. Raising the budget does not
   authorize clearing unrelated pauses or holds.

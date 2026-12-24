@@ -4,7 +4,7 @@ import type { RequirementCommandSource } from '@/lib/services/requirement-comman
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 
 /** Only the fresh standalone Ask catalog attaches this option. Enrollment does not start work. */
-export function offerOrphanPlanEnrollment(plan: RoutedTool, source: RequirementCommandSource) {
+export function offerOrphanPlanEnrollment(plan: RoutedTool, source: RequirementCommandSource, onQueued?: (id:string)=>void) {
   plan.description += ' For a new executable one-off plan requested by the user, set ready_for_execution: true on create to queue it for the standalone plan scheduler. Omit it for a draft, proposal, template, or future automation. Queued does not mean started; do not also call start_plan.';
   plan.parameters = { ...plan.parameters, properties: { ...plan.parameters.properties,
     ready_for_execution: { type: 'boolean', description: 'Create only: explicitly mark this new standalone plan ready for unattended execution. Default false.' },
@@ -26,7 +26,10 @@ export function offerOrphanPlanEnrollment(plan: RoutedTool, source: RequirementC
         p_plan_id: row.id, p_site_id: source.siteId, p_instance_id: source.instanceId,
         p_user_id: source.userId, p_action_id: source.actionId,
       }).abortSignal(AbortSignal.timeout(10_000));
-      if (!error && typeof data === 'boolean') return { ...saved, scheduling: data ? 'queued' : 'not_queued' };
+      if (!error && typeof data === 'boolean') {
+        if (data) onQueued?.(row.id);
+        return { ...saved, scheduling: data ? 'queued' : 'not_queued' };
+      }
     } catch { /* A missing acknowledgment is not permission to replay creation. */ }
     return { ...saved, scheduling: 'unconfirmed', message: 'Plan saved; scheduling could not be confirmed. Do not recreate or automatically start it.' };
   };

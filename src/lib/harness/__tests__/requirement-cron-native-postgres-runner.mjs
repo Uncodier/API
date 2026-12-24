@@ -169,10 +169,123 @@ try {
   const renewed=JSON.parse(sql(`SELECT renew_site_plan_credits('${site}')`));
   assert.equal(renewed.success,true);assert.ok(Number(renewed.credits_available)>0);
   const renewedBalance=sql('SELECT to_jsonb(b) FROM billing b');
-  assert.equal(claim().run.requirementId,requirement,'real monthly renewal restores admission');
+  const admitted=claim().run;
+  assert.equal(admitted.requirementId,requirement,'real monthly renewal restores admission');
   assert.equal(sql('SELECT to_jsonb(b) FROM billing b'),renewedBalance,'claim does not debit or alter billing');
-  console.log('PASS native PostgreSQL: admission, recharge/real renewal, pre-LIMIT filtering, locked rechecks, migration identity/ACLs');
+  sql(`ALTER TABLE harness_sessions ADD COLUMN sandbox_cleanup_token uuid;
+    ALTER TABLE requirements ADD COLUMN budget numeric;
+    CREATE TABLE sandbox_billing_resources(sandbox_name text,site_id uuid,owner_kind text,owner_id uuid);
+    CREATE TABLE sandbox_billing_sessions(sandbox_name text,credits_charged numeric);`);
+  load('20261014050000_agent_requirement_credit_reservation.sql');
+  load('20261014230000_openrouter_actual_cost_ledger.sql');
+  load('20261014230001_agent_actual_cost_settlement.sql');
+  const billingSql=name=>sql(readFileSync(join(root,'src/lib/services/billing/__tests__',name),'utf8'));
+  billingSql('image-trial-fixture.sql');
+  load('20261009040000_one_monthly_credit_per_addon.sql');
+  load('20261009070000_preserve_paid_addon_credit_windows.sql');
+  billingSql('wallet-reservation-model-trial-fixture.sql');
+  load('20261022000000_image_generation_credit_reservations.sql');
+  load('20261118230000_withdrawable_credit_consumption.sql');
+  load('20261118230001_withdrawable_credit_reservations.sql');
+  const recovery=readFileSync(join(root,'supabase/migrations/20261026020000_requirement_economic_recovery.sql'),'utf8');
+  sql(recovery.slice(recovery.indexOf('CREATE FUNCTION public.requirement_budget_observation('),
+    recovery.indexOf('CREATE OR REPLACE FUNCTION public.evaluate_requirement_cycle_budget(')));
+  // Exercise the preflight and all five candidates together, against the same
+  // real scheduler, account, ledger and session fixture. No outbound transport.
+  sql(`ALTER TABLE instance_logs ADD COLUMN user_id uuid;
+    CREATE TABLE instance_pending_work(id uuid PRIMARY KEY,instance_id uuid,site_id uuid,user_id uuid,
+      status text,created_at timestamptz,claimed_at timestamptz,actor_verified boolean);`);
+  load('20260921183000_load_ready_pending_work.sql');
+  const preflight=readFileSync(join(root,'supabase/tests/autonomy_preflight.sql'),'utf8');
+  sql(`INSERT INTO instance_pending_work(id,instance_id,site_id,user_id,status,created_at,claimed_at,actor_verified)
+    SELECT gen_random_uuid(),'${admitted.instanceId}','${site}','${user}','claimed',now(),now(),true FROM generate_series(1,2);`);
+  assert.throws(()=>sql(preflight),/Multiple pending claims/);
+  assert.equal(sql("SELECT count(*) FROM instance_pending_work WHERE status='claimed'"),'2');
+  sql('TRUNCATE instance_pending_work');
+  sql(preflight);
+  const candidates=['20261223210000_requirement_operation_budget.sql','20261223213000_requirement_checkpoint_handoff.sql',
+    '20261224001000_assistant_history_segments.sql','20261224002000_pending_work_signals.sql',
+    '20261224003000_assistant_search_receipts.sql'];
+  const beforeUpgrade=evidence();
+  for(const name of candidates) load(name);
+  assert.equal(evidence(),beforeUpgrade,'migration must preserve admitted work');
+  const transfer=(mode,runId,version='NULL',capacity=10)=>`SELECT transfer_requirement_checkpoint('${requirement}','${runId}',${admitted.executionGeneration},
+    '${admitted.sessionId}','${site}','${user}','${admitted.instanceId}','${mode}',${version},${capacity});`;
+  const started=JSON.parse(sql(transfer('start',admitted.runId)));
+  assert.equal(started.state,'acquired');
+  assert.equal(JSON.parse(sql(transfer('start',admitted.runId))).state,'denied');
+  const snapshot={id:admitted.sessionId,version:0,status:'queued',request:{objective:'Offline handoff',requirementId:requirement,
+    repository:{url:'https://example.test/repository'},limits:{maxTurns:10,maxOutputTokens:1024,maxTotalTokens:10000,maxActiveMs:30000}},
+    messages:[],turns:0,allocatedTokens:0,activeMs:0,uncertainOperations:[],createdAt:new Date(0).toISOString(),updatedAt:new Date(0).toISOString()};
+  sql(`INSERT INTO harness_sessions(id,site_id,user_id,snapshot) VALUES('${admitted.sessionId}','${site}','${user}','${JSON.stringify(snapshot)}');
+    SELECT claim_harness_session('${admitted.sessionId}','${site}','offline',300);`);
+  assert.throws(()=>sql(transfer('offer',started.run_id,1)),/Checkpoint not available/);
+  sql(`UPDATE requirements SET budget=0.10 WHERE id='${requirement}';`);
+  const debit=`SELECT deduct_requirement_tool_credits('${requirement}','${started.run_id}',${admitted.executionGeneration},
+    '${admitted.sessionId}','${site}',0.10,'web_search','offline','{}');`;
+  const debits=[0,1].map(()=>connection(debit+'\n'));
+  for(const client of debits) client.child.stdin.end();
+  const payments=await Promise.all(debits.map(async client=>JSON.parse(await client.result)));
+  assert.equal(payments.filter(result=>result.success).length,1);
+  assert.equal(payments.filter(result=>result.state==='requirement_budget_insufficient').length,1);
+  assert.equal(sql(`SELECT count(*) FROM credit_transactions WHERE metadata->>'requirement_id'='${requirement}'`),'1');
+  const reserve=`SELECT reserve_requirement_inference_v2('${requirement}','${started.run_id}',${admitted.executionGeneration},
+    '${admitted.sessionId}','${id(701)}',0.10);`;
+  assert.equal(JSON.parse(sql(reserve)).state,'requirement_budget_insufficient');
+  sql(`UPDATE requirements SET budget=0.20 WHERE id='${requirement}';`);
+  assert.equal(JSON.parse(sql(reserve)).state,'reserved');
+  assert.equal(JSON.parse(sql(reserve)).state,'reserved');
+  assert.equal(sql('SELECT count(*) FROM harness_model_credit_reservations'),'1');
+  sql(`SELECT cancel_harness_model_reservation('${admitted.sessionId}','${id(701)}','predispatch');`);
+  const ledger = () => sql(`SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM credit_transactions t
+    WHERE metadata->>'requirement_id'='${requirement}'`);
+  const beforeTransfer=ledger();
+  sql(`SELECT release_harness_session('${admitted.sessionId}','${site}','offline');`);
+  assert.throws(()=>sql(transfer('offer',started.run_id,2)),/Checkpoint not available/);
+  const offered=JSON.parse(sql(transfer('offer',started.run_id,1)));
+  assert.equal(offered.state,'offered'); assert.equal(claim(),null);
+  const racers=[0,1].map(()=>connection(transfer('consume',offered.run_id,1)+'\n'));
+  for(const racer of racers) racer.child.stdin.end();
+  const results=await Promise.all(racers.map(async racer=>JSON.parse(await racer.result)));
+  assert.deepEqual(results.map(result=>result.state).sort(),['acquired','denied']);
+  const next=results.find(result=>result.state==='acquired');
+  assert.equal(JSON.parse(sql(transfer('offer',next.run_id,1))).state,'denied','cannot recycle the consumed revision');
+  const advance = () => Number(sql(`SELECT claim_harness_session('${admitted.sessionId}','${site}','offline',300)->>'version';
+    DO $$ BEGIN PERFORM release_harness_session('${admitted.sessionId}','${site}','offline'); END $$;`));
+  const v=advance(); assert.equal(v,2);
+  // Competing admissions must yield the exact lease, not replace or undo the
+  // checkpoint. Roll back each isolated scenario to rehearse the next one.
+  const yielded = (setup,capacity) => {
+    const before=evidence();
+    const output=sql(`BEGIN; ${setup} ${transfer('offer',next.run_id,v,capacity)}
+      SELECT cron_lock_active FROM requirements WHERE id='${requirement}'; ROLLBACK;`).split('\n');
+    assert.equal(JSON.parse(output[0]).state,'yielded');
+    assert.equal(output[1],'f'); assert.equal(evidence(),before);
+  };
+  yielded(`INSERT INTO requirements(id,site_id,user_id,status,created_at,updated_at,metadata)
+    VALUES('${id(81)}','${site}','${user}','backlog','2026-09-01','2026-09-01','{}');`,1);
+  yielded(`UPDATE billing SET account_balance=-credits_available WHERE site_id='${site}';`,10);
+  // An in-progress action already blocks ownership. A completed command
+  // still awaits application and must yield via the command queue itself.
+  yielded(`INSERT INTO instance_logs(id,site_id,instance_id,log_type,trusted_user_action,details)
+    VALUES('${id(82)}','${site}','${admitted.instanceId}','user_action',true,'{"status":"completed"}');
+    INSERT INTO requirement_commands(requirement_id,action_id,patch,revision) VALUES('${requirement}','${id(82)}','{}',1);`,10);
+  const beforeLost=evidence();
+  assert.equal(JSON.parse(sql(`BEGIN; ${transfer('offer',next.run_id,v)} ROLLBACK;`)).state,'offered');
+  assert.equal(evidence(),beforeLost,'worker lost before commit');
+  const handoff=JSON.parse(sql(transfer('offer',next.run_id,v)));
+  assert.equal(handoff.state,'offered');
+  assert.equal(JSON.parse(sql(transfer('offer',next.run_id,v))).state,'denied','lost offer acknowledgement');
+  assert.equal(JSON.parse(sql(transfer('consume',handoff.run_id,v))).state,'acquired');
+  assert.equal(JSON.parse(sql(transfer('consume',handoff.run_id,v))).state,'denied','lost consume acknowledgement');
+  const currentRun=sql(`SELECT cron_lock_run_id FROM requirements WHERE id='${requirement}'`);
+  assert.equal(advance(),3);
+  sql(`UPDATE requirements SET metadata=metadata||'{"user_paused":true}' WHERE id='${requirement}';`);
+  assert.equal(JSON.parse(sql(transfer('offer',currentRun,3))).state,'denied');
+  assert.equal(ledger(),beforeTransfer,'no debits, refunds or new reservations during transfer');
+  assert.equal(sql(`SELECT count(*) FROM requirement_status WHERE requirement_id='${requirement}'`),'0');
+  console.log('PASS native PostgreSQL: admission, recharge/real renewal, pre-LIMIT filtering, locked rechecks, migration identity/ACLs, exclusive checkpoint transfer');
 } finally {
-  if(existsSync(join(directory,'data/postmaster.pid'))) run('pg_ctl',['-D',join(directory,'data'),'-m','immediate','-w','stop']);
+  if(existsSync(join(directory,'data/postmaster.pid'))) run('pg_ctl',['-D',join(directory,'data'),'-m','fast','-w','stop']);
   rmSync(directory,{recursive:true,force:true});
 }

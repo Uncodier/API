@@ -7,6 +7,7 @@ import {
   groupOldestPendingByInstance,
   isInstanceIdleFromLogs,
   processPendingWorkTick,
+  processPendingWorkSignal,
   startPendingAssistant,
   type PendingWorkRow,
 } from '../pending-work';
@@ -148,6 +149,42 @@ describe('processPendingWorkTick', () => {
     expect(await processPendingWorkTick()).toEqual([{ instance_id: pendingRow.instance_id, status: 'unconfirmed' }]);
     expect(await processPendingWorkTick()).toEqual([]);
     expect(start).toHaveBeenCalledTimes(1); expect(finish.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['event','sweep'] as const)('A8: dispatches one winning claim despite duplicate events and a lost notification (%s)', async winner => {
+    const original = process.env;
+    const rpc = jest.fn(async (name: string) => {
+      const signal = name === 'claim_ready_pending_work';
+      const granted = (winner === 'event' ? signal : !signal) && !issued;
+      if (granted) issued = true;
+      return { data: granted ? [claimedRow] : [], error: null };
+    });
+    let issued = false;
+    Object.assign(supabaseAdmin, { rpc });
+    const event = () => processPendingWorkSignal(pendingRow.site_id,pendingRow.instance_id);
+    try {
+      process.env = {...original, ASSISTANT_PENDING_REHEARSAL:'0'};
+      expect(await event()).toEqual([]); expect(rpc).not.toHaveBeenCalled();
+      process.env.ASSISTANT_PENDING_REHEARSAL = '1';
+      (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:admission}))
+        .mockReturnValueOnce(createChain({data:{site_id:pendingRow.site_id,user_id:pendingRow.user_id}}))
+        .mockReturnValueOnce(createChain({data:{id:pendingRow.id,status:'sent'}}));
+      (start as jest.Mock).mockResolvedValueOnce({runId:'run'});
+      const results = await Promise.all([event(),event(),processPendingWorkTick()]);
+      expect(results.flat()).toEqual([{instance_id: pendingRow.instance_id,status:'sent'}]);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(insertUserActionLog).toHaveBeenCalledWith(expect.objectContaining({actionId:pendingRow.id}));
+      expect(rpc).toHaveBeenCalledWith('claim_ready_pending_work',{p_site:pendingRow.site_id,p_instance:pendingRow.instance_id,p_limit:1});
+    } finally { process.env=original; Reflect.deleteProperty(supabaseAdmin,'rpc'); }
+  });
+
+  it('does not use fallback after a lost claim ACK', async () => {
+    Object.assign(supabaseAdmin, { rpc: jest.fn().mockRejectedValue(Error('lost reply')) });
+    try {
+      await expect(processPendingWorkTick()).rejects.toThrow();
+      expect(supabaseAdmin.from).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    } finally { Reflect.deleteProperty(supabaseAdmin,'rpc'); }
   });
 });
 
