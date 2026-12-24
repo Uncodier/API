@@ -19,7 +19,15 @@ TRANSACTIONAL_EMAIL_FROM_EMAIL=hi@makinari.email
 TRANSACTIONAL_EMAIL_FROM_NAME=Makinari
 ```
 
-Zavu also requires `ZAVUDEV_API_KEY`, plus `TRANSACTIONAL_EMAIL_ZAVU_SITE_ID` and
+Use a **live** `ZAVUDEV_API_KEY` for the project owning the verified email sender.
+[Sandbox keys](https://www.zavu.dev/docs/authentication) can read the sender and
+domain but cannot send email. `zavu_sandbox_email_unsupported` at `configuration`
+means a test key was detected; at `dispatch` it means Zavu explicitly reported
+sandbox mode. Other HTTP 400 responses do not establish sandbox mode.
+Update the server secret in the deployment environment
+and redeploy. The key is shared with other channels; confirm live traffic is intended.
+
+Zavu also requires `TRANSACTIONAL_EMAIL_ZAVU_SITE_ID` and
 `TRANSACTIONAL_EMAIL_ZAVU_CONNECTION_ID` pointing to the operator-owned site's
 existing email connection. `TRANSACTIONAL_EMAIL_ZAVU_SENDER_ID` is an optional
 additional pin against replacing that connection's sender. Keep credentials in

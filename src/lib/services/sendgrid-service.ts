@@ -571,6 +571,7 @@ export class SendGridService {
   public async healthCheck(): Promise<boolean> {
     try {
       if (getTransactionalEmailProvider() === 'zavu') {
+        if (getTransactionalEmailConfigurationDiagnostic()) return false;
         const { resolveZavuTransactionalSender } = await import('./email/ZavuTransactionalEmailService');
         await resolveZavuTransactionalSender(AbortSignal.timeout(4_000));
         return true;

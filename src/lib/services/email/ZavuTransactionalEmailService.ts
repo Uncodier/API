@@ -142,8 +142,12 @@ export async function sendZavuTransactionalEmail(params: SendEmailParams): Promi
         });
       } catch (error) {
         // Delivery may be uncertain. Never retry or switch providers implicitly.
+        const diagnostic = getTransactionalEmailFailureDiagnostic(error, 'dispatch');
+        if (diagnostic.httpStatus === 400 && (error as { code?: string })?.code === 'zavu_sandbox_email_unsupported') {
+          diagnostic.code = 'zavu_sandbox_email_unsupported';
+        }
         recipientResults.push({ to, success: false, status: 'unconfirmed', error: 'Zavu email send failed or is unconfirmed',
-          diagnostic: getTransactionalEmailFailureDiagnostic(error, 'dispatch') });
+          diagnostic });
       }
     }
     const success = recipientResults.every(result => result.success);

@@ -127,6 +127,40 @@ it('identifies an invalid provider without logging its raw value', async () => {
   expect(global.fetch).not.toHaveBeenCalled(); expect(sgMail.send).not.toHaveBeenCalled();
 });
 
+it('identifies WhatsApp-only Zavu sandbox mode before recovery dispatch without exposing credentials', async () => {
+  const sandbox = `zv_test_${randomBytes(32).toString('hex')}`;
+  process.env.ZAVUDEV_API_KEY = sandbox;
+  const response = await POST(recoveryRequest());
+  expect(response.status).toBe(500);
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(sgMail.send).not.toHaveBeenCalled();
+  expect(console.error).toHaveBeenCalledWith('[auth/send-email-hook] Transactional email send failed', {
+    provider: 'zavu', action: 'recovery', stage: 'configuration', code: 'zavu_sandbox_email_unsupported',
+  });
+  const output = JSON.stringify((console.error as jest.Mock).mock.calls) + await response.text();
+  for (const value of [sandbox, token, hash, address]) expect(output).not.toContain(value);
+});
+
+it.each(['direct', 'nested', 'other'])('distinguishes sandbox rejection from other dispatch 400s (%s)', async shape => {
+  const sandbox = shape !== 'other';
+  const request = recoveryRequest();
+  const original = (global.fetch as jest.Mock).getMockImplementation()!;
+  const message = sandbox ? "Sandbox mode only supports WhatsApp. Cannot use channel 'email' without a configured sender." : token;
+  const reason = { code: 'invalid_request', message, details: { hash } };
+  (global.fetch as jest.Mock).mockImplementation(async (url: string, init: RequestInit) => url.endsWith('/messages')
+    ? { ok: false, status: 400, text: async () => JSON.stringify(shape === 'nested' ? { error: reason } : reason) }
+    : original(url, init));
+  const response = await POST(request);
+  expect(response.status).toBe(500);
+  expect(console.error).toHaveBeenCalledWith('[auth/send-email-hook] Transactional email send failed', {
+    provider: 'zavu', action: 'recovery', stage: 'dispatch', httpStatus: 400,
+    code: sandbox ? 'zavu_sandbox_email_unsupported' : 'provider_rejected',
+  });
+  const output = JSON.stringify((console.error as jest.Mock).mock.calls) + await response.text();
+  for (const value of [message, token, hash, address]) expect(output).not.toContain(value);
+  expect(sgMail.send).not.toHaveBeenCalled();
+});
+
 it('reports rejected provider credentials without echoing the response or tokens', async () => {
   const sensitive = randomBytes(32).toString('hex');
   (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 401, text: async () => JSON.stringify({ message: sensitive }) });

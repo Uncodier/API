@@ -6,7 +6,7 @@ export interface TransactionalEmailDiagnostic {
     | 'unsupported_feature' | 'connection_lookup_failed' | 'connection_mismatch'
     | 'sender_not_verified' | 'provider_auth_failed' | 'provider_balance_exhausted'
     | 'provider_rate_limited' | 'provider_rejected' | 'deadline_exceeded'
-    | 'provider_unavailable' | 'message_not_accepted';
+    | 'provider_unavailable' | 'message_not_accepted' | 'zavu_sandbox_email_unsupported';
   httpStatus?: number;
   missingConfiguration?: string[];
 }
@@ -22,6 +22,10 @@ export function getTransactionalEmailConfigurationDiagnostic(): TransactionalEma
   ];
   const missingConfiguration = required.filter(name => !process.env[name]?.trim());
   if (missingConfiguration.length) return { stage: 'configuration', code: 'missing_configuration', missingConfiguration };
+  // Test keys can read verified senders, but Zavu only dispatches WhatsApp with them.
+  if (provider === 'zavu' && process.env.ZAVUDEV_API_KEY?.trim().startsWith('zv_test_')) {
+    return { stage: 'configuration', code: 'zavu_sandbox_email_unsupported' };
+  }
   if (provider === 'zavu' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(getTransactionalEmailFrom()!)) {
     return { stage: 'configuration', code: 'invalid_from_address' };
   }
@@ -62,5 +66,6 @@ export function getTransactionalEmailConfigurationError(): string | null {
   if (!diagnostic) return null;
   if (diagnostic.code === 'invalid_provider') return 'TRANSACTIONAL_EMAIL_PROVIDER must be sendgrid or zavu';
   if (diagnostic.code === 'invalid_from_address') return 'Configure a valid TRANSACTIONAL_EMAIL_FROM_EMAIL';
+  if (diagnostic.code === 'zavu_sandbox_email_unsupported') return 'Configure a live ZAVUDEV_API_KEY for email';
   return `Configure ${diagnostic.missingConfiguration!.join(', ')}`;
 }

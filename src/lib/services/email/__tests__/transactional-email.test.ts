@@ -3,7 +3,7 @@ jest.mock('@/lib/status/telemetry', () => ({ recordTelemetry: jest.fn().mockReso
 import sgMail from '@sendgrid/mail';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { SendGridService } from '@/lib/services/sendgrid-service';
-import { getTransactionalEmailProvider } from '../transactional-email-config';
+import { getTransactionalEmailConfigurationError, getTransactionalEmailProvider } from '../transactional-email-config';
 
 jest.mock('@sendgrid/mail', () => ({ __esModule: true, default: { setApiKey: jest.fn(), send: jest.fn() } }));
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn(), rpc: jest.fn() } }));
@@ -248,6 +248,17 @@ it('propagates a shared deadline and refuses an expired deadline', async () => {
   controller.abort();
   expect((await service.sendEmail({ to, subject: 'Notice', text: 'Body', signal: controller.signal })).success).toBe(false);
   expect(messagePosts()).toHaveLength(1);
+});
+
+it('does not report a sandbox sender as email-ready and accepts a live configuration', async () => {
+  process.env.ZAVUDEV_API_KEY = `zv_test_${randomBytes(32).toString('hex')}`;
+  expect(getTransactionalEmailConfigurationError()).toBe('Configure a live ZAVUDEV_API_KEY for email');
+  expect(await service.healthCheck()).toBe(false);
+  expect(global.fetch).not.toHaveBeenCalled();
+  process.env.ZAVUDEV_API_KEY = `zv_live_${randomBytes(32).toString('hex')}`;
+  expect(getTransactionalEmailConfigurationError()).toBeNull();
+  expect(await service.healthCheck()).toBe(true);
+  expect(messagePosts()).toHaveLength(0);
 });
 
 it('checks Zavu health without initializing SendGrid', async () => {

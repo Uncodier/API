@@ -127,6 +127,13 @@ export async function zavuFetch<T>(
       console.error(`[Zavu API Error] ${init.method || "GET"} ${path} failed with status ${response.status}`);
     }
     if (directMessageConflict && isWhatsAppDisconnection(payload)) throw new ZavuWhatsAppChannelNotConnected();
+    if (messagePost && response.status === 400) {
+      const reason = isRecord(payload?.error) ? payload.error : payload;
+      if (reason?.code === 'invalid_request'
+        && reason.message === "Sandbox mode only supports WhatsApp. Cannot use channel 'email' without a configured sender.") {
+        throw Object.assign(new Error('Zavu sandbox does not support email'), { status: 400, code: 'zavu_sandbox_email_unsupported' });
+      }
+    }
     const error = new Error(payload?.message || payload?.error || `Zavu API ${response.status}`);
     (error as any).status = response.status;
     (error as any).code = payload?.code || payload?.error?.code;
