@@ -52,7 +52,7 @@ test('A8: notification uses only the enrolled ID, no polling or fallback start o
     process.env={...env,ASSISTANT_ENROLLMENT_REHEARSAL:'0'};
     await notifyEnrolledPlans([row.id]);
     expect(start).not.toHaveBeenCalled();
-    process.env.ASSISTANT_ENROLLMENT_REHEARSAL='1';
+    process.env={...env,NODE_ENV:'production',VERCEL_ENV:'production',ASSISTANT_LIVE_FEATURES:'enrollment'};
     (start as jest.Mock).mockRejectedValueOnce(Error('Lost acknowledgement'));
     await notifyEnrolledPlans([row.id,'bad-id',row.id]);
     expect(start).toHaveBeenCalledTimes(1);

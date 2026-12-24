@@ -1,5 +1,7 @@
 # RA-1.0 — implementation and promotion record
 
+> **Production update (2026-12-24):** [Live switches and rollback](ASSISTANT_LIVE_FEATURES.md) supersede the historical test-only deployment status below. RA-18 evidence remains outstanding.
+
 Local candidate only. [Contract](REQUIREMENT_AUTONOMY_CONTRACT.md) controls promotion. No production migration, pilot or customer restart is authorized. Apply additive RPCs in the canonical schema repository and verify grants/definitions before deploying writers that use them. Do not allow an old worker to resume a v2 session. Drain existing workers at a confirmed boundary before switching writers.
 
 ## Claim transfer protocol (offline until RA-18)

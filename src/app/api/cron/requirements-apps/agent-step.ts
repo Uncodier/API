@@ -1,3 +1,4 @@
+import { assistantFeature } from '@/lib/harness/assistant-features';
 import { runRequirementCycle } from '@/app/api/robots/instance/assistant/requirement-runtime';
 import type { RequirementRun } from '@/lib/harness/requirement-types';
 import { transferRequirementCheckpoint } from '@/lib/harness/requirement-scheduler';
@@ -8,9 +9,7 @@ type Result = { reqId: string; sessionId: string; status: string; continuation?:
 
 export async function executeRequirementCycle(run: RequirementRun, version?: number): Promise<Result> {
   'use step';
-  // RA-18: no production opt-in before the real-model quality and cost gate.
-  const rehearsal = process.env.NODE_ENV === 'test' && process.env.REQUIREMENT_HANDOFF_REHEARSAL === '1';
-  if (!rehearsal) {
+  if (!assistantFeature('handoff', process.env)) {
     if (version !== undefined || /^agent-(next|work)-/.test(run.runId)) throw new Error('Continuation requires a compatible worker');
     return runRequirementCycle(run);
   }

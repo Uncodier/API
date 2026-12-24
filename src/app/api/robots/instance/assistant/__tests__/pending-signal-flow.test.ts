@@ -19,7 +19,7 @@ jest.mock('../execution-routing',()=>({admitAssistantRouting:async(siteId:string
 it('A8: trigger → webhook → workflow in FIFO order without cron; an ambiguous start stays claimed', async () => {
   const db=askPostgres(), original=process.env;
   try {
-    process.env={...original,ASSISTANT_PENDING_REHEARSAL:'1'};
+    process.env={...original,NODE_ENV:'production',VERCEL_ENV:'production',ASSISTANT_LIVE_FEATURES:'pending'};
     const [site,user,instance,first,second]=Array.from({length:5},()=>randomUUID());
     db.query(`INSERT INTO sites VALUES ('${site}','${user}');
       INSERT INTO remote_instances(id,site_id,user_id,status) VALUES ('${instance}','${site}','${user}','running');

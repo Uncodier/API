@@ -1,3 +1,4 @@
+import { assistantFeature } from '@/lib/harness/assistant-features';
 import { BoundToolSet, type ToolRequest } from '../router/tool-routing-policy';
 import type { ToolRun } from '@/lib/services/tool-execution-context';
 import { revisionTools } from '@/lib/canvas/assistant/revision-access';
@@ -14,8 +15,8 @@ export function createCanvasTools(scope: Scope, request?: ToolRequest, run?: Too
         request.instanceId !== instanceId || request.actionId !== actionId) return [];
     return [new BoundToolSet('canvas', scope, request.inspect, { restricted: request.restricted, operation: canvasOperation })];
   }
-  // No live request or private content in a durable run. This optional offline
+  // No live request or private content in a durable run. This explicitly delegated
   // check returns only a persistible status and reauthorizes at dispatch.
-  if (!run || process.env.NODE_ENV !== 'test' || process.env.ASSISTANT_REVISION_REHEARSAL !== '1') return [];
+  if (!run || !assistantFeature('revision', process.env)) return [];
   return [new BoundToolSet('canvasRevision', scope, revisionTools(scope, run))];
 }

@@ -1,3 +1,4 @@
+import { assistantFeature } from '@/lib/harness/assistant-features';
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { WorkflowService } from '@/lib/services/workflow-service';
@@ -58,9 +59,9 @@ export async function POST(request: NextRequest) {
     const body = (await request.json()) as DbChangePayload;
 
     // Internal wake-up only; never send queue data to subscriber webhooks or
-    // materialize a workflow occurrence from it. Production remains disabled.
+    // materialize a workflow occurrence from it. The sweep remains available.
     if (body?.table === 'assistant_pending_signal') {
-      if (process.env.NODE_ENV !== 'test' || process.env.ASSISTANT_PENDING_REHEARSAL !== '1') {
+      if (!assistantFeature('pending', process.env)) {
         return NextResponse.json({ accepted: false }, { status: 404 });
       }
       const { z } = await import('zod');

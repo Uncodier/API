@@ -1,3 +1,4 @@
+import { assistantFeature } from '@/lib/harness/assistant-features';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
 import { canToolPrincipalAccessSite } from '@/lib/security/tool-request-principal';
@@ -219,7 +220,7 @@ export async function processPendingWorkTick() {
 /** The signal is only a hint. Never accept a pending row, message, user or
  * claim from it. The database orders and fences both event and sweep workers. */
 export async function processPendingWorkSignal(siteId: string, instanceId: string) {
-  if (process.env.NODE_ENV !== 'test' || process.env.ASSISTANT_PENDING_REHEARSAL !== '1') return [];
+  if (!assistantFeature('pending', process.env)) return [];
   if (!siteId || !instanceId) throw Error('Missing queue scope');
   const {data,error} = await supabaseAdmin.rpc('claim_ready_pending_work', {
     p_site: siteId, p_instance: instanceId, p_limit: 1,

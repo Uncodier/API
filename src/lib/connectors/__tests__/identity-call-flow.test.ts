@@ -168,6 +168,7 @@ test.each(['background', undefined, 'interactive'])('claimed recovery owns sourc
 test('queue actor admission rejects legacy/missing/forged actors and never borrows instance owner', async () => {
   const start = jest.fn();
   const pending = load<any>('src/lib/services/robot-instance/pending-work.ts', {
+    '@/lib/harness/assistant-features': jest.requireActual('@/lib/harness/assistant-features'),
     '@/lib/database/supabase-client': { supabaseAdmin }, 'workflow/api': { start },
     '@/lib/security/tool-request-principal': { canToolPrincipalAccessSite: async () => true },
     '@/app/api/robots/instance/assistant/workflow': { runAssistantWorkflow: run },
@@ -192,6 +193,7 @@ test.each([
   });
   const start = jest.fn(async (_fn: any, args: any[]) => run(...args));
   const pending = load<any>('src/lib/services/robot-instance/pending-work.ts', {
+    '@/lib/harness/assistant-features': jest.requireActual('@/lib/harness/assistant-features'),
     '@/lib/database/supabase-client': { supabaseAdmin }, 'workflow/api': { start },
     '@/lib/security/tool-request-principal': { canToolPrincipalAccessSite: async () => record.access },
     '@/app/api/robots/instance/assistant/workflow': { runAssistantWorkflow: run },

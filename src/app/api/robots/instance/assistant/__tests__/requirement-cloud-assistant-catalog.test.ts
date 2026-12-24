@@ -33,6 +33,7 @@ function catalog(env:Record<string,string>, verify: (params: Record<string, unkn
   dependencies['@/lib/services/tool-execution-context'] = toolContext;
   dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/canvas/assistantProtocol.ts', {
+    '@/lib/harness/assistant-features': jest.requireActual('@/lib/harness/assistant-features'),
       '../router/tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
       '@/lib/canvas/assistant/operation': jest.requireActual('@/lib/canvas/assistant/operation'),
       '@/lib/canvas/assistant/revision-access': {
@@ -197,9 +198,9 @@ test.each(['gear','plan','workflow','cloud','workspace'] as const)(
   });
 
 test.each(['gear','plan','workflow','cloud','workspace'] as const)(
-  'A6 rehearsal: %s routes revision verification between native reads, without delegating document contents', async mode=>{
+  'A6 production: %s routes revision verification between native reads, without delegating document contents', async mode=>{
     const environment=mode==='cloud'||mode==='workspace'?mode:undefined;
-    const f=fixture(environment,{NODE_ENV:'test',ASSISTANT_REVISION_REHEARSAL:'1'});
+    const f=fixture(environment,{NODE_ENV:'production',VERCEL_ENV:'production',ASSISTANT_LIVE_FEATURES:'revision'});
     const assertActive=jest.fn(async()=>{});
     const witness:toolContext.ToolRun={host:environment?'requirement':mode==='plan'?'plan':mode==='gear'?'gear':'workflow',
       stepId:mode==='workflow'||mode==='plan'?'step-1':'',workId:randomUUID(),owner:randomUUID(),generation:0,assertActive};

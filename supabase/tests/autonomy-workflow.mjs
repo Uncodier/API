@@ -30,8 +30,8 @@ async function bundles() {
     ['@/app/api/robots/instance/assistant/requirement-runtime','export const runRequirementCycle=globalThis.__localRA.cycle'],
   ]);
   const worker=await build({...common,entryPoints:[`${base}/agent-step.ts`],platform:'node',format:'esm',metafile:true,
-    define:{'process.env.NODE_ENV':'"test"','process.env.REQUIREMENT_HANDOFF_REHEARSAL':'"1"',
-      'process.env.CRON_MAX_CONCURRENT_REQUIREMENT_RUNS':'"2"'},
+    define:{'process.env':JSON.stringify({NODE_ENV:'production',VERCEL_ENV:'production',
+      ASSISTANT_LIVE_FEATURES:'handoff',CRON_MAX_CONCURRENT_REQUIREMENT_RUNS:'2'})},
     plugins:[{name:'disposable-boundaries',setup(builder){
       builder.onResolve({filter:/^@\//},({path})=>bindings.has(path)?{path,namespace:'offline'}:undefined);
       builder.onLoad({filter:/.*/,namespace:'offline'},({path})=>({contents:bindings.get(path)}));

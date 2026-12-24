@@ -1,6 +1,6 @@
 # Canvas in Robots
 
-> **Local, partial migration:** [AA-1.0, clauses AA-06–08](AGENT_AUTONOMY_CONTRACT.md). Background revision verification is a test-only pilot. No production rollout.
+> **Scoped delegation:** [AA-1.0, clauses AA-06–08](AGENT_AUTONOMY_CONTRACT.md). Background revision verification requires the [revision switch](ASSISTANT_LIVE_FEATURES.md) and individual consent.
 
 **One Assistant decision loop.** Signed-in direct, single-result Ask with a live user bearer and no conflicting host, overrides, custom tools or private targets uses the ordinary host. The winning request starts the durable workflow with an action pointer only. Clean public batches can hand off before a physical cutoff. Delegated data stays in the original request. Editor pins and unpinned Ask use the same host. The pin itself stays outside inference; `read_screen_context` supplies authorized selection data. Isolated screen sessions retain their existing admission and narrower catalog.
 
@@ -10,11 +10,11 @@ Standalone discovery combines ordinary and authorized Canvas summaries. Delivery
 
 Only the original admission winner holds the verified user session and ephemeral turn proof. Keep them request-local. Never put private source, arguments, patches, speech, frames or replies in shared history, workflow data, telemetry, embeddings or checkpoints, or pass them to unrelated tools. Recheck access before reuse. The user's original Ask message is logged normally: do not paste private source into it. Losing the request is not permission to reconstruct or replay it.
 
-## Explicit background revision consent (offline only)
+## Explicit background revision consent
 
 `20261224004000_canvas_revision_delegation.sql` is a separate candidate, not part of the five core migrations. It requires Canvas storage and screen admission, protected Gear actions, native plan controls, orphan claims, workflow turn checkpoints and the owned Requirements scheduler. No grants are seeded. `consent_canvas_revision` requires the signed-in primary workspace and instance owner and the existing RLS screen check on the current revision; only that actor can revoke with `revoke_canvas_revision`. Lifetime is at most one day, no retargeting or automatic reactivation. Bind site, instance, actor and **one** Gear action, materialized workflow occurrence/step, plan/step or Requirement session. No recurring template or workspace-wide grant.
 
-In `NODE_ENV=test` with `ASSISTANT_REVISION_REHEARSAL=1`, only the host can supply the current ownership witness. `verify_canvas_revision` accepts `{}` and returns only the consented fact `revision_verified:true, content_read:false`. This factual status can be recorded by the originating host. The service-only RPC checks both consent and the live owner; it does not mint a JWT or provide content, document IDs, titles or a write primitive. Expiry, revocation, a changed revision, loss of ownership, missing permissions or disabled site settings prevent verification. This pilot requires both feature flags on an explicit site row. A failed verification is not evidence about document contents.
+With production revision verification enabled or in an isolated rehearsal, only the host can supply the current ownership witness. `verify_canvas_revision` accepts `{}` and returns only the consented fact `revision_verified:true, content_read:false`. This factual status can be recorded by the originating host. The service-only RPC checks both consent and the live owner; it does not mint a JWT or provide content, document IDs, titles or a write primitive. Expiry, revocation, a changed revision, loss of ownership, missing permissions or disabled site settings prevent verification. This pilot requires both feature flags on an explicit site row. A failed verification is not evidence about document contents.
 
 This is **not** equivalent to `read_canvas`, `write_on_canvas` or authorization to send. Private source, edits, media and transfers remain restricted to their respective live permissions. A broader grant needs a separately approved purpose, destination and retention contract, including how to deliver private results after revocation or loss of a live session. Do not enable a background general-purpose reader or reuse an Ask bearer.
 
