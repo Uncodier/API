@@ -44,16 +44,19 @@ it('rejects invalid selectors, oversized bodies and forged parameters without ad
   }
   expect((await POST(req({...body,message:'a'.repeat(97000)},token))).status).toBe(413);expect(rpc).not.toHaveBeenCalled();
 });
-it('read-only status and replay verify the frozen request and never return or persist credentials/prompts',async()=>{
+it('rejects retired editor and collection entry points, preserving read-only status',async()=>{
   const token=claims('authenticated');
   const reference={site_id:site,request_id:body.request_id};
-  for(const fn of [status,POST]){
-    rpc.mockClear();const result=await fn(req(fn===status?reference:body,token));const wire=await result.text();
-    expect(result.status).toBe(202);expect(result.headers.get('cache-control')).toContain('no-store');expect(JSON.parse(wire)).toEqual({status:'running',success:false,replayed:true,instance_id:instance,request_id:body.request_id,screen_key:'canvases',resource:{kind:'collection',id:site}});
-    const dispatched=JSON.stringify(rpc.mock.calls);
-    expect(wire+dispatched).not.toContain(token);expect(wire+dispatched).not.toContain(body.message);
-    expect(rpc.mock.calls.filter(c=>c[0]==='admit_screen_turn')).toHaveLength(fn===status?0:1);
-  }
+  const editor={...reference,message:body.message,screen_context:{schema_version:1,screen_key:'canvases',
+    resource:{kind:'canvas',id:actor,version:1},selection:[],view:{mode:'design'}}};
+  for(const input of [body,editor])expect((await POST(req(input,token))).status).toBe(400);
+  expect(rpc).not.toHaveBeenCalled();
+  const result=await status(req(reference,token)),wire=await result.text();
+  expect(result.status).toBe(202);expect(result.headers.get('cache-control')).toContain('no-store');
+  expect(JSON.parse(wire)).toEqual({status:'running',success:false,replayed:true,instance_id:instance,request_id:body.request_id,screen_key:'canvases',resource:{kind:'collection',id:site}});
+  const dispatched=JSON.stringify(rpc.mock.calls);
+  expect(wire+dispatched).not.toContain(token);expect(wire+dispatched).not.toContain(body.message);
+  expect(rpc.mock.calls.map(c=>c[0])).toEqual(['observe_screen_turn']);
   const changed=await status(req({...body,message:'Different'},token));expect(changed.status).toBe(400);
 });
 it('unknown status or denial is NOT evidence of an unexecuted turn',async()=>{

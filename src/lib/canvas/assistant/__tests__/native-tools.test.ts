@@ -80,11 +80,12 @@ it('read-only editor/history links never write; contradictory links, stale pins 
 });
 it('rechecks media/actor before reused output, strips private metadata and never enqueues a job',async()=>{
   const h=open();await h.call('resolve_canvas_by_title',{title:'Deck'});await h.call('read_canvas',{canvas_id:id});
+  h.state.media=false; // A worker opt-in is not a read permission.
   const media=await h.get('read_canvas_media_references'),a={canvas_id:id,version:1,layer_id:'clip'};
   expect(await media.execute({...a,version:2})).toMatchObject({ok:false});const got=await media.execute(a);
   expect(got).toMatchObject({output:{items:[{kind:'transcript',text:'Speech'}]}});expect(JSON.stringify(got)).not.toContain('do-not-forward');
-  h.state.media=false;await expect(h.catalog.inspect()).rejects.toMatchObject({code:'forbidden'});
-  h.state.media=true;h.state.actor_id=other;expect(await media.execute(a)).toMatchObject({ok:false,error:{code:'forbidden'}});
+  h.state.assets=false;await expect(h.catalog.inspect()).rejects.toMatchObject({code:'forbidden'});
+  h.state.assets=true;h.state.actor_id=other;expect(await media.execute(a)).toMatchObject({ok:false,error:{code:'forbidden'}});
   expect(h.rpc.mock.calls.map(c=>c[0]).some(name=>/job|analy[sz]|claim/.test(name))).toBe(false);
 });
 it.each(['ambiguous transport','false receipt','revoked after prepare'] as const)('stops rather than retrying a possibly accepted write (%s)',async(mode)=>{

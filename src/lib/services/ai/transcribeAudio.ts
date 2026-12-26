@@ -100,7 +100,7 @@ export async function transcribeAudioBuffer(
   const mimeType = normalizeAudioMimeType(input.contentType);
   if (getExecutionRouting()?.payer === 'customer') {
     if (input.timedSegments) return {success:false,error:'Timed transcription is unsupported on this route.'};
-    return transcribeCustomerAudio(input.buffer, mimeType, input.operationId);
+    return transcribeCustomerAudio(input.buffer, mimeType, input.operationId, input.signal);
   }
   const plan = buildTranscriptionPlan(env);
 

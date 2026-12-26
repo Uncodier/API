@@ -20,7 +20,11 @@ export async function screenResponse(request:Request,observe:boolean|'history') 
       const ref=lookup.safeParse(raw);if(!ref.success) fail('invalid_input');
       const status=await observeTurn(store,ref.data,true);return json(status,status.status==='completed'?200:202);
     }
-    const s=parseSubmission(raw);await validateSelection(store,s);
+    const s=parseSubmission(raw);
+    // The editor and collection use ordinary Ask. Old references remain readable
+    // through status/history, but cannot open an isolated conversation.
+    if(!s.hint || s.hint.screen_key==='canvases')fail('invalid_input');
+    await validateSelection(store,s);
     const owner=await claimTurn(store,s);possibleStart=true;
     if(!uuid.safeParse(owner?.instance_id).success || typeof owner.replayed!=='boolean' || (s.instance_id && owner.instance_id!==s.instance_id)) fail('unknown_outcome');
     if(owner.replayed) {const status=await observeTurn(store,s,true,s.fingerprint);return json(status,status.status==='completed'?200:202);}

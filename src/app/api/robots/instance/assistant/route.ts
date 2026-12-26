@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createHash, randomBytes } from 'node:crypto';
-import { parseAskCanvasHint, type AskCanvasContext } from '@/lib/canvas/assistant/ask-hint';
+import { randomBytes } from 'node:crypto';
+import { parseResourceContext, resourceFields, resourceOwnership, type ResourceContext } from '@/lib/tools/resource-context';
 import { linkedAskRecordIds } from '@/lib/services/robot-instance/ask-record-links';
 import { admitAssistantRouting, validateAssistantInferenceAdmission } from './execution-routing';
 import { z } from 'zod';
@@ -32,7 +32,7 @@ export const maxDuration = 800; // 13 min (Pro + Fluid Compute); falls back to 3
 const AssistantSchema = z.object({
   instance_id: z.string().uuid('instance_id must be valid UUID').transform(value => value.toLowerCase()).optional(),
   connector_id_hint: z.string().uuid().transform(value => value.toLowerCase()).optional(),
-  canvas_hint: z.unknown().optional(),
+  ...resourceFields,
   instance_node_id: z.string().uuid().optional(),
   expected_results_amount: z.number().int().min(1).max(20).optional().default(1),
   message: z.string().min(1, 'message is required'),
@@ -49,7 +49,7 @@ const AssistantSchema = z.object({
 });
 
 const screenNodeDenied=()=>NextResponse.json({success:false,execution_started:false,error:{
-  code:'SCREEN_HOST_REQUIRED',message:'A Canvas node requires the screen-bound assistant.'}},{status:409});
+  code:'SCREEN_HOST_REQUIRED',message:'This node requires the screen-bound assistant.'}},{status:409});
 
 export async function POST(request: NextRequest) {
   let claimedTurn: { instance_id: string; user_log_id: string } | undefined;
@@ -121,15 +121,12 @@ export async function POST(request: NextRequest) {
         code: 'ASSISTANT_REQUEST_ID_REQUIRED', message: 'A request ID is required for an interactive Ask submission.',
       } }, { status: 400 });
     }
-    let canvasContext: AskCanvasContext | undefined;
-    try { canvasContext = parseAskCanvasHint(parsedBody.canvas_hint); }
-    catch { return NextResponse.json({ execution_started:false, error:'Invalid Canvas selection.' }, {status:400}); }
-    if (/\/assistant\/canvas\/?$/.test(request.nextUrl.pathname) && !canvasContext) {
-      return NextResponse.json({ execution_started:false, error:'A Canvas selector is required on this path.' }, {status:400});
-    }
-    const canvasEligible = catalogUserSession && !parsedBody.connector_id_hint && !customTools.length && !use_sdk_tools &&
+    let resourceContext: ResourceContext | undefined;
+    try { resourceContext = parseResourceContext(parsedBody.resource_context); }
+    catch { return NextResponse.json({ execution_started:false, error:'Invalid resource selection.' }, {status:400}); }
+    const liveEligible = catalogUserSession && !parsedBody.connector_id_hint && !customTools.length && !use_sdk_tools &&
       !parsedBody.tool_overrides && (!system_prompt || system_prompt === 'answer');
-    if (canvasContext && !canvasEligible) return NextResponse.json({execution_started:false,error:'Canvas requires a signed-in Robots Ask.'},{status:403});
+    if (resourceContext && (!liveEligible || !verifiedUserId || !request.headers.has('authorization'))) return NextResponse.json({execution_started:false,error:'A pinned resource requires a signed-in Robots Ask.'},{status:403});
     const trashCommand = parseRecordTrashConfirmation(message);
     if (trashCommand && (!catalogUserSession || !providedInstanceId || !verifiedUserId ||
         trashCommand.siteId !== selectionSiteId || parsedBody.connector_id_hint || customTools.length || use_sdk_tools ||
@@ -137,7 +134,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({success:false,execution_started:false,error:{code:'RECORD_TRASH_SESSION_REQUIRED',
         message:'Confirm from your signed-in Ask conversation in the same workspace.'}}, {status:403});
     }
-    if (canvasContext && trashCommand) return NextResponse.json({execution_started:false,error:'Conflicting request targets.'},{status:400});
+    if (resourceContext && trashCommand) return NextResponse.json({execution_started:false,error:'Conflicting request targets.'},{status:400});
     let recordIds: string[] = [];
     if (catalogUserSession) {
       try { recordIds = linkedAskRecordIds(message); }
@@ -164,6 +161,7 @@ export async function POST(request: NextRequest) {
       checkedParent=parent;
     }
     const executionRouting = site_id_for_validation ? await admitAssistantRouting(site_id_for_validation) : undefined;
+    if (resourceContext && !executionRouting) return NextResponse.json({execution_started:false,error:'Routing unavailable.'},{status:503});
     if (site_id_for_validation && executionRouting) {
       const hasCredits = await validateAssistantInferenceAdmission(site_id_for_validation, executionRouting);
       if (!hasCredits) {
@@ -272,13 +270,13 @@ export async function POST(request: NextRequest) {
       }
     }
     if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
-    if (canvasContext && (recordIds.length || approvedImport)) return NextResponse.json({execution_started:false,error:'Conflicting private targets.'},{status:400});
+    if (resourceContext && (recordIds.length || approvedImport)) return NextResponse.json({execution_started:false,error:'Conflicting private targets.'},{status:400});
     // The verified live bearer, not the wording of the message, admits discovery.
     // A pinned editor cannot fall back to an unbound conversation.
-    const eligible = canvasEligible && verifiedUserId && !trashCommand && !recordIds.length && !approvedImport && executionRouting;
-    const ownerProof = eligible && (canvasContext || request.headers.has('authorization')) ? randomBytes(32).toString('hex') : undefined;
+    const eligible = liveEligible && verifiedUserId && !trashCommand && !recordIds.length && !approvedImport && executionRouting;
+    const ownerProof = eligible && request.headers.has('authorization') ? randomBytes(32).toString('hex') : undefined;
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
-      details: { ...(ownerProof && {native_canvas_owner_hash:createHash('sha256').update(ownerProof).digest('hex')}), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
+      details: { ...(ownerProof && resourceOwnership(ownerProof)), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
         status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
     const turn = { instance_id: instanceId, user_log_id: userAction.id };
     if (userAction.replay) {
@@ -301,7 +299,7 @@ export async function POST(request: NextRequest) {
         { userMessageLogId: userAction.id, requestDeadline }]);
       if (createdRevision) scheduleNewAskTitle(request,{instanceId,siteId,userId:verifiedUserId,createdRevision},message);
       return requestBoundAsk(request, {siteId, instanceId, actorId:verifiedUserId, actionId:userAction.id,
-        ownerProof, message, context:canvasContext, routing:executionRouting, selectedSkills,
+        ownerProof, message, context:resourceContext, routing:executionRouting, selectedSkills,
         planControlSession, standby: { run, requestDeadline },
         contextString:parsedBody.context, systemPrompt:system_prompt});
     }

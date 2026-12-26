@@ -64,8 +64,8 @@ import { assetsTool } from '@/app/api/agents/tools/assets/assistantProtocol';
 import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistantProtocol';
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
 import { recordTool, type PlanRecordWriter } from '@/app/api/agents/tools/record/assistantProtocol';
+import { bindRequestTools, type ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
 import { createCanvasTools } from '@/app/api/agents/tools/canvas/assistantProtocol';
-import type { ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
 import { guardToolScreen } from '@/app/api/agents/tools/router/screen-access';
 import { workflowsTool } from '@/app/api/agents/tools/workflows/assistantProtocol';
 import { copywritingTool } from '@/app/api/agents/tools/copywriting/assistantProtocol';
@@ -406,8 +406,9 @@ export async function getInstanceAssistantTools(
     ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
   const live = interactiveAction && !agentType ? directAsk?.live : undefined;
   const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;
-  const canvas = userId && !connectorIdHint && !approvedImport && (live || run)
-    ? createCanvasTools({ siteId, userId, instanceId, actionId: interactiveAction?.actionId }, live, run) : [];
+  const resourceSets = !userId || connectorIdHint || approvedImport ? []
+    : live ? bindRequestTools({siteId,userId,instanceId,actionId:interactiveAction?.actionId},live)
+    : run ? createCanvasTools({siteId,userId,instanceId},run) : [];
   return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools,
-    [...controls, ...support, ...channelSetup, ...canvas]);
+    [...controls, ...support, ...channelSetup, ...resourceSets]);
 }

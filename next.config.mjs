@@ -53,8 +53,8 @@ const nextraConfig = withNextra({
       './node_modules/unpdf/package.json',
       './node_modules/unpdf/dist/**/*',
     ],
+    '/api/robots/instance/assistant/screen': [...canvasAudioFiles],
     '/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles],
-    '/api/robots/instance/assistant/canvas': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles],
     '/api/cron/requirements-apps': [...harnessSourceFiles, ...migrationRecoveryFiles],
     '/api/skills/system': ['./src/skills/*/SKILL.md'],
     '**/.well-known/workflow/v1/step': [

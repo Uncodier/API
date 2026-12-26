@@ -6,20 +6,22 @@ import { tmpdir } from 'node:os';
 import { nativeCanvasCatalog } from '../native';
 import type { PriorAttempt } from '../speech-retry';
 import { runRequestAssistant } from '@/app/api/robots/instance/assistant/request-assistant';
-import { documentInstructions, requestTools } from '@/app/api/robots/instance/assistant/request-tools';
+import { requestTools } from './request-tools';
 import { createOpenRouterClient } from '@/lib/services/ai/openrouter';
 import { chargeOpenRouterUsage } from '@/lib/services/billing/openrouter-usage-billing';
 import { ScreenError } from '../contract';
 import { parseAskCanvasHint } from '../ask-hint';
 import { mapSpeech, workspaceClip } from '../timed-captions';
 import { parseCanvasDocument } from '../../source-index';
+import { CreditService } from '../../../services/billing/CreditService';
+import { InsufficientCreditsError } from '../../../services/billing/credit-exhaustion-message';
 import { transcribeAudioBuffer } from '../../../services/ai/transcribeAudio';
 import { resolveExecutionRouting } from '../../../services/ai/customer-routing';
 
 jest.mock('../../../services/ai/transcribeAudio',()=>({transcribeAudioBuffer:jest.fn()}));
 jest.mock('@/lib/services/ai/openrouter',()=>({...jest.requireActual('@/lib/services/ai/openrouter'),createOpenRouterClient:jest.fn()}));
 jest.mock('@/lib/services/billing/openrouter-usage-billing',()=>({chargeOpenRouterUsage:jest.fn()}));
-jest.mock('@/lib/services/billing/CreditService',()=>({CreditService:{requireAssistantInferenceCredits:jest.fn()}}));
+jest.mock('@/lib/services/billing/CreditService',()=>({CreditService:{requireAssistantInferenceCredits:jest.fn(),requireCredits:jest.fn(),deductCredits:jest.fn(),PRICING:{AUDIO_TRANSCRIPTION:0.1}}}));
 jest.mock('@/lib/services/robot-instance/assistant-executor-legacy',()=>({}));
 jest.mock('@/lib/services/robot-instance/InstanceContextManager',()=>({}));
 jest.mock('@/lib/status/telemetry',()=>({recordTelemetry:jest.fn()}));
@@ -39,32 +41,36 @@ beforeEach(()=>{
   process.env={NODE_ENV:'test',PATH:env.PATH,FFMPEG_PATH:env.FFMPEG_PATH,FFPROBE_PATH:env.FFPROBE_PATH,
     MICROSOFT_AZURE_OPENAI_ENDPOINT:'https://test-resource.openai.azure.com',
     MICROSOFT_AZURE_OPENAI_API_KEY:randomBytes(24).toString('hex'),AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT:model};
-  jest.resetAllMocks();jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
+  jest.resetAllMocks();
+  jest.mocked(CreditService.deductCredits).mockResolvedValue({success:true});
+  jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
   jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'sample',segments});
 });
 afterEach(()=>{process.env=env;jest.restoreAllMocks();});
 
-function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{message?:string;video?:Buffer;mime?:string;edit?:(html:string)=>string;selected?:string;omit?:boolean;action?:string}={}) {
+function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{standalone?:boolean;message?:string;video?:Buffer;mime?:string;edit?:(html:string)=>string;selected?:string;omit?:boolean;action?:string}={}) {
   const turn=options.action??actionId;
   const video=options.video??bytes;
   const info={id:asset,digest:hash(video),bytes:video.length,mime:options.mime??'video/mp4',object_id:randomUUID(),object_version:'1'};
   const original=`<main class="cv-stage" data-cv-runtime="1" data-duration-ms="54000" data-width="1080" data-height="1920"><div class="cv-layer cv-video" data-layer-id="take" data-in="1000" data-out="3500" data-media-offset-ms="300" data-workspace-video="${asset}:${info.digest}"></div><div class="cv-layer cv-text" data-layer-id="title">Title</div></main>`;
   const html=options.edit?.(original)??original;
-  const context=parseAskCanvasHint({canvas_id:id,version:13,selection:options.selected?[{kind:'layer',id:options.selected}]:[],read_only:false,
+  const context=options.standalone?undefined:parseAskCanvasHint({canvas_id:id,version:13,selection:options.selected?[{kind:'layer',id:options.selected}]:[],read_only:false,
     ...(options.omit && {omit_selection:true}),...(mode && {video_layer:'take'})});
   const receipt={canvas_id:id,version:14,changed:true,saved:true,editor_path:`/canvas/${id}?version=14`};
   const saved={html:''},state={site_id:siteId,actor_id:actorId,instance_id:instanceId,action_id:turn,assets:true,media:true,transcription:undefined as boolean|undefined};
-  const grant=jest.fn(async()=>({dispatch:true,operation_id:randomUUID()}));
+  const grant=jest.fn(async()=>({claimed:true,operation_id:randomUUID()}));
   const downloadVideo=jest.fn(async()=>video);
   const rpc=jest.fn(async(name:string,args:Record<string,any>)=>{
     if(name==='inspect_native_canvas')return state;
+    if(name==='native_canvas_title')return [{canvas_id:id,title:'Take',head_version:13}];
     if(name==='canvas_collection')return {permissions:{update:true,insert:true}};
     if(name==='canvas_snapshot'){
-      const body=args.p_version===14?saved.html:html;
-      return {canvas_id:id,version:args.p_version,head_version:saved.html?14:13,html:body,sha256:hash(body),bytes:Buffer.byteLength(body),runtime_version:'1',duration_ms:54000,archived_at:null,permissions:{update:true}};
+      const version=args.p_version??(saved.html?14:13);
+      const body=version===14?saved.html:html;
+      return {canvas_id:id,version,head_version:saved.html?14:13,html:body,sha256:hash(body),bytes:Buffer.byteLength(body),runtime_version:'1',duration_ms:54000,archived_at:null,permissions:{update:true}};
     }
     if(name==='canvas_workspace_videos')return [info];
-    if(name==='begin_native_canvas_speech')return grant();
+    if(name==='claim_native_canvas_audio')return grant();
     if(name==='write_native_canvas'){saved.html=args.p_command.html;return receipt;}
     if(name==='canvas_operation')return receipt;
     throw Error('Unexpected RPC');
@@ -98,10 +104,10 @@ function assistant(f:ReturnType<typeof fixture>,history:string, message:string, 
   const provider=jest.fn(async (payload:any)=>reply(structuredClone(payload.messages)));
   jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
   const result=runRequestAssistant({
-    context:{systemPrompt:`You are Robots. Prior instructions: ${history}\n${documentInstructions}`,
+    context:{systemPrompt:`You are Robots. Prior instructions: ${history}`,
       executionOptions:{instance_id:instanceId,site_id:siteId,user_id:actorId,provider:'openrouter',ai_model:'openai/gpt-6.3-astra',use_sdk_tools:false},
       executionRouting:routing,initialMessage:message,instance:{id:instanceId},imageAssets:[],hasLinkedRequirement:false,expectedResultsAmount:1,customTools:[]},
-    signal:f.input.signal,assertActive:f.input.assertActive,receipt:f.catalog.receipt,tools:requestTools(f.catalog,siteId,actorId),
+    signal:f.input.signal,assertActive:f.input.assertActive,receipt:f.catalog.receipt,validateCompletion:f.catalog.validateCompletion,tools:requestTools(f.catalog,siteId,actorId),
     messages:[{role:'user',content:message}],
   });
   return {provider,result};
@@ -122,6 +128,7 @@ it.each([['slide-up',370,40],['fade',510,170]])('retains %s from previous instru
     if(reply.name==='read_screen_context' && output.video_count===1 && output.videos[0].workspace)return callTool('read_canvas',{canvas_id:id});
     if(reply.name==='read_canvas' && output.html===f.html)return callTool('transcribe_canvas_video',{operation:'new',mode:'classic'});
     if(reply.name==='transcribe_canvas_video' && output.items[0].text===segments[0].text)return callTool('write_on_canvas',{},'describe');
+    if(reply.name==='write_on_canvas' && output?.saved)return response('Saved the captions and overlay.');
     if(reply.name==='write_on_canvas' && JSON.stringify(reply.parameters).includes('apply_captions')) {
       const [,effect,ms,top]=messages[0].content.match(/Use (\S+) for (\d+) ms at y=(\d+)/);
       const line=JSON.parse(messages.at(-3).content).result.output.items[0];
@@ -131,8 +138,8 @@ it.each([['slide-up',370,40],['fade',510,170]])('retains %s from previous instru
     return response('No verified result');
   });
   expect(await result).toMatchObject({receipt:{version:14}});
-  expect(observed).toEqual(['read_screen_context','read_canvas','transcribe_canvas_video','write_on_canvas']);
-  expect(provider).toHaveBeenCalledTimes(5);expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(6);
+  expect(observed).toEqual(['read_screen_context','read_canvas','transcribe_canvas_video','write_on_canvas','write_on_canvas']);
+  expect(provider).toHaveBeenCalledTimes(6);expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(7);
   expect(f.grant).toHaveBeenCalledTimes(1);expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
   expect(f.rpc.mock.calls.filter(([n])=>n==='write_native_canvas')).toHaveLength(1);
   expect(parseCanvasDocument(f.saved.html).layers.slice(2)).toMatchObject([
@@ -202,16 +209,46 @@ it('saves captions with interactive speech alone, without enabling background me
   const f=fixture('classic');f.state.media=false;f.state.transcription=true;
   expect(await f.run()).toMatchObject({receipt:{version:14}});
   expect(f.grant).toHaveBeenCalledTimes(1);
-  expect(f.rpc.mock.calls.find(([name])=>name==='begin_native_canvas_speech')?.[1].p_model).toBe(model);
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+  expect(CreditService.deductCredits).toHaveBeenCalledWith(siteId,0.1,'audio_transcription',expect.any(String),
+    {operation_id:jest.mocked(transcribeAudioBuffer).mock.calls[0][0].operationId});
   expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][1]?.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT).toBe(model);
 });
-it('respects an explicit speech denial and blocked Assets before downloading',async()=>{
-  const denied=fixture(),blocked=fixture();
-  denied.state.transcription=false;blocked.state.transcription=true;blocked.state.assets=false;
-  for(const f of [denied,blocked]){
-    await expect(f.run()).rejects.toMatchObject({code:'transcription_disabled'});
-    expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
+it.each([`Caption /canvas/${id}`, 'Caption "Take"'])('uses a verified standalone target without an editor: %s',async message=>{
+  const f=fixture('classic',{standalone:true,message});
+  if(message.includes('Take'))await f.call('resolve_canvas_by_title',{title:'Take'});
+  expect(await f.find('transcribe_canvas_video')).toBeUndefined();
+  await f.call('read_canvas',{canvas_id:id,version:13});
+  await expect(f.run()).resolves.toMatchObject({receipt:{version:14}});
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+});
+it('never bills a model-selected title or a historical link',async()=>{
+  for(const message of ['Find my video',`Inspect /canvas/${id}?version=13`]) {
+    const f=fixture('classic',{standalone:true,message});
+    if(!message.includes('/canvas/'))await f.call('resolve_canvas_by_title',{title:'Take'});
+    await f.call('read_canvas',{canvas_id:id,version:13});
+    expect(await f.find('transcribe_canvas_video')).toBeUndefined();
   }
+  expect(CreditService.deductCredits).not.toHaveBeenCalled();
+});
+it('uses Team Access, not separate media enrollment, and denies blocked Assets before download',async()=>{
+  const allowed=fixture(),blocked=fixture();
+  allowed.state.media=false;allowed.state.transcription=false;blocked.state.assets=false;
+  await expect(allowed.run()).resolves.toMatchObject({receipt:{version:14}});
+  await expect(blocked.run()).rejects.toMatchObject({code:'transcription_disabled'});
+  expect(blocked.downloadVideo).not.toHaveBeenCalled();expect(blocked.grant).not.toHaveBeenCalled();
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+});
+it('never dispatches after a credit refusal or unconfirmed charge',async()=>{
+  jest.mocked(CreditService.requireCredits).mockRejectedValueOnce(new InsufficientCreditsError('Shortage'));
+  await expect(fixture().run()).rejects.toMatchObject({code:'insufficient_credits'});
+  expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  jest.mocked(CreditService.deductCredits).mockResolvedValueOnce({success:false});
+  const f=fixture();
+  await expect(f.run()).rejects.toMatchObject({code:'transcription_unconfirmed'});
+  await expect(f.run()).rejects.toThrow();
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+  expect(transcribeAudioBuffer).not.toHaveBeenCalled();
 });
 it.each(['MICROSOFT_AZURE_OPENAI_ENDPOINT','MICROSOFT_AZURE_OPENAI_API_KEY','AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT'])('reports missing Azure configuration (%s) before reading audio or billing',async key=>{
   delete process.env[key];const f=fixture();
@@ -232,9 +269,9 @@ it('rejects a payer change after decoding and before the grant',async()=>{
   expect(f.step).toHaveBeenCalledWith('clip');expect(f.grant).not.toHaveBeenCalled();
   expect(transcribeAudioBuffer).not.toHaveBeenCalled();
 });
-it('respects explicitly omitted selection, changed bytes, disabled media and changed payers before charging',async()=>{
+it('respects explicitly omitted selection, changed bytes, blocked Assets and changed payers before charging',async()=>{
   const denied=fixture(null,{omit:true}),changed=fixture(),off=fixture(),customer=fixture();
-  off.state.media=false;changed.downloadVideo.mockResolvedValueOnce(Buffer.alloc(bytes.length));
+  off.state.assets=false;changed.downloadVideo.mockResolvedValueOnce(Buffer.alloc(bytes.length));
   for(const f of [denied,changed,off]){await expect(f.run()).rejects.toThrow();expect(f.grant).not.toHaveBeenCalled();}
   expect(changed.downloadVideo).toHaveBeenCalledTimes(1);
   jest.mocked(resolveExecutionRouting).mockResolvedValue({...routing,payer:'customer',connectionId:randomUUID(),credentialVersion:1,policyVersion:1});
@@ -259,7 +296,9 @@ it('maps a short, delayed audio track inside a 54s vertical video to the composi
     const out=await f.call('transcribe_canvas_video',{operation:'new',mode:'classic'});
     expect(out.items[0].timeline_from_ms).toBeGreaterThan(700);
     expect(out.items[0].timeline_from_ms).toBeLessThanOrEqual(750);
-    const duration=f.rpc.mock.calls.find(([n])=>n==='begin_native_canvas_speech')![1].p_duration_ms as number;
+    const duration=f.rpc.mock.calls.find(([n])=>n==='claim_native_canvas_audio')![1].p_duration_ms as number;
+    expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(CreditService.deductCredits).mock.calls[0][1]).toBe(0.1);
     expect(duration).toBeGreaterThan(53500);expect(duration).toBeLessThan(53600);
     expect(f.grant).toHaveBeenCalledTimes(1);
   } finally {rmSync(dir,{recursive:true,force:true});}
@@ -290,7 +329,7 @@ it('uses actual decoded speech duration for WebM padding and rejects substantial
       const f=fixture(null,{video:readFileSync(path),mime:'video/webm',edit:html=>html.replace('data-in="1000" data-out="3500" data-media-offset-ms="300"','data-in="0" data-out="54000"')});
       if(seconds===3){
         await f.call('transcribe_canvas_video',{operation:'new',mode:'bold'});
-        const duration=f.rpc.mock.calls.find(([n])=>n==='begin_native_canvas_speech')![1].p_duration_ms as number;
+        const duration=f.rpc.mock.calls.find(([n])=>n==='claim_native_canvas_audio')![1].p_duration_ms as number;
         expect(duration).toBeGreaterThanOrEqual(2990);expect(duration).toBeLessThanOrEqual(3008);
       }else{
         await expect(f.call('transcribe_canvas_video',{operation:'new',mode:'bold'})).rejects.toMatchObject({code:'audio_decode_failed'});
@@ -404,8 +443,7 @@ it('provides the same authorized speech and atomic writer to a Content Creator c
   const rpc=async(name:string,args:any)=>{
     if(name==='inspect_screen_turn')return {status:'running',instance_id:instanceId,node_id:node,fingerprint:request.fingerprint,receipt:f.saved.html?await f.rpc('canvas_operation',{}):null};
     if(name==='read_workspace_screen_scope')return {site_id:siteId,actor_id:actorId,role:'owner',location_restricted:false,blocked_screens:[],canvas_features:{editor:true,assistant:true,media:false,transcription:true}};
-    if(name==='read_canvas_features')return {transcription:true};
-    if(name==='begin_screen_canvas_speech')return f.grant();
+    if(name==='claim_screen_canvas_audio')return f.grant();
     if(name==='write_screen_canvas')return f.rpc('write_native_canvas',args);
     return f.rpc(name,args);
   };

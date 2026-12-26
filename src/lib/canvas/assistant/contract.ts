@@ -1,3 +1,4 @@
+import { errorCodes, fail, ScreenError, type Code } from '../../tools/resource-errors';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { parseScreenContextHint, type ScreenContextHint } from '../screen-context';
@@ -5,37 +6,7 @@ import { parseScreenContextHint, type ScreenContextHint } from '../screen-contex
 export const uuid = z.string().uuid().transform(id=>id.toLowerCase());
 export const nodeClock = z.string().max(40).datetime({offset:true});
 export const version = z.number().int().positive().max(2147483647);
-export const errorCodes = {
-  speech_retry_unverified:[409,'No new audio was sent. The previous attempt could not be verified as safe to repeat for this clip. Check revision history and transcription usage.'],
-  captions_not_saved:[422,'Captions were prepared but not saved. Check transcription usage before making another request.'],
-  transcription_disabled:[403,'Timed transcription is unavailable for this request. You can supply timed captions instead.'],
-  transcription_unavailable:[503,'The transcription service is unavailable. Check usage before making another request.'],
-  clip_unavailable:[422,'This layer has no verified, visible workspace video in the current revision. Inspect the Canvas and its media references.'],
-  clip_ambiguous:[422,'More than one visible video matches. Inspect the layers and specify the intended layer_id.'],
-  clip_too_long:[422,'The video layer exceeds the two-minute transcription limit.'],
-  clip_out_of_range:[422,'The layer starts beyond the available source audio. Check its trim and media offset.'],
-  decoder_unavailable:[503,'The server audio decoder is unavailable. No audio was sent for transcription.'],
-  audio_decode_failed:[422,'The video was found but its audio could not be decoded reliably. No audio was sent for transcription.'],
-  no_audio:[422,'The clip has no usable audio in this interval.'],
-  timing_unavailable:[422,'Speech timing could not be verified. Check usage before trying again or supply timed captions.'],
-  transcription_unconfirmed:[503,'Transcription or its charge is unconfirmed. Check usage before making another request.'],
-  invalid_input: [400,'Invalid screen request.'], unauthorized:[401,'A verified user session is required.'],
-  forbidden:[403,'Screen access is unavailable.'], not_found:[404,'The bound resource is unavailable.'],
-  stale_selection:[409,'The selected object or revision has changed. Select it again.'],
-  operation_mismatch:[409,'The request or operation ID was already used for different input.'],
-  version_conflict:[409,'The head changed. Compare revisions before making a new edit.'], patch_conflict:[409,'The requested text did not match exactly once.'],
-  quota_exceeded:[422,'The request exceeds its quota.'], archived:[409,'The target is archived.'],
-  asset_unavailable:[422,'A referenced asset is unavailable.'], invalid_binding:[422,'Cannot bind this source. Check marked layers for ambiguous HTML, unsupported markers, duplicate IDs or invalid clip timing.'],
-  payload_too_large:[413,'The input is too large.'],
-  insufficient_credits:[402,'Insufficient credits for this request.'], unavailable:[503,'Screen assistant is unavailable.'],
-  unknown_outcome:[503,'The outcome is unconfirmed. Reconcile this request; do not start it again.'],
-} as const;
-export type Code = keyof typeof errorCodes;
-export class ScreenError extends Error {
-  constructor(readonly code: Code, readonly currentVersion?: number) { super(errorCodes[code][1]); }
-  publicError() {return {code:this.code,message:this.message,...(this.currentVersion ? {current_version:this.currentVersion}:{})};}
-}
-export function fail(code: Code): never { throw new ScreenError(code); }
+export { errorCodes, fail, ScreenError, type Code } from '../../tools/resource-errors';
 export function dbResult(raw:any): any {
   if (!raw?.error) return raw;
   const code = raw.error.code;

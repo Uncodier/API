@@ -4,7 +4,6 @@ import { bindDirectPromptAgentStep } from './direct-agent-step';
 import { processAssistantTurn } from './assistant-turn-core';
 import { privateAskInstruction } from './private-ask-instruction';
 import { userMessageWithHostScreen } from './host-screen';
-import { documentInstructions, documentDiscovery } from './request-tools';
 import { RequestCatalog } from './request-catalog';
 import { runRequestAssistant, type RequestTurn } from './request-assistant';
 import type { LiveAsk } from './request-bound-ask';
@@ -39,12 +38,12 @@ export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,prote
   const result=await processAssistantTurn(context,[{role:'user',content}],undefined,{
     access: {
       siteId:scope.siteId, userId:scope.userId, instanceId:scope.instanceId, actionId:scope.userMessageLogId,
-      inspect:turn.tools, restricted:()=>ordinary?.restrictedDiscovery() ?? true,
+      adapter:turn.adapter,inspect:turn.tools, restricted:()=>ordinary?.restrictedDiscovery() ?? true,
     },
     async execute(messages,options,plan){
       ordinary=new RequestCatalog(options.custom_tools??[],plan,protect,pinned);
       answer=await runRequestAssistant({...turn,messages,ordinary,
-        context:{...context,systemPrompt:`${options.system_prompt}\nNever transfer private data or derivatives. Independent native reads may share a batch or use a fresh, isolated view after a rejected transfer. ${pinned ? `The current editor target is bound; use read_screen_context for selection data. ${documentInstructions}` : documentDiscovery}`}});
+        context:{...context,systemPrompt:`${options.system_prompt}\nNever transfer private data or derivatives. Independent native reads may share a batch or use a fresh, isolated view after a rejected transfer.${pinned ? ' A resource is selected. Inspect its authorized context through tools before acting. Do not substitute another target.' : ''}`}});
       logged=ordinary.settled();
       // No document message or tool argument crosses the executor boundary.
       return {text:answer.text,messages:answer.continuation??[],isDone:true};

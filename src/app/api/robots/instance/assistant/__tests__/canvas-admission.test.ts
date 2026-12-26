@@ -27,14 +27,14 @@ beforeEach(()=>{
 });
 it('admits native Canvas on an ordinary direct Ask, without passing credentials or pins into a workflow', async () => {
   jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
-  const canvas_hint={canvas_id:LOG,version:3,read_only:true,selection:[{kind:'layer',id:'clip'}]};
-  const receipt=await POST(request({...payload,canvas_hint}));await receipt.text();
+  const resource_context={type:'canvas',id:LOG,version:3,read_only:true,selection:[{kind:'layer',id:'clip'}]};
+  const receipt=await POST(request({...payload,resource_context}));await receipt.text();
   expect(start).toHaveBeenCalledTimes(1);
-  expect(requestBoundAsk).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({context:expect.objectContaining({readOnly:true})}));
+  expect(requestBoundAsk).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({context:expect.objectContaining({type:'canvas',target:expect.objectContaining({readOnly:true})})}));
   const details=jest.mocked(insertUserActionLog).mock.lastCall![0].details!;
-  expect(details.native_canvas_owner_hash).toMatch(/^[0-9a-f]{64}$/);
+  expect(details.assistant_owner_hash).toMatch(/^[0-9a-f]{64}$/);
   expect(JSON.stringify(details)).not.toContain(jest.mocked(requestBoundAsk).mock.calls[0][1].ownerProof);
-  expect(details).not.toHaveProperty('canvas_hint');
+  expect(details).not.toHaveProperty('resource_context');
   await (await POST(request({...payload,message:'Move it up',request_id:'new-key'}))).text();
   expect(requestBoundAsk).toHaveBeenCalledTimes(2);
   expect(jest.mocked(requestBoundAsk).mock.calls[1][1].context).toBeUndefined();
@@ -48,9 +48,17 @@ it('admits native Canvas on an ordinary direct Ask, without passing credentials 
   }
 });
 it('rejects a malformed Canvas selector or internal hint before recording an action',async()=>{
-  const body={...payload,canvas_hint:{canvas_id:LOG,version:1,read_only:false,selection:[]}};
+  const body={...payload,resource_context:{type:'canvas',id:LOG,version:1,read_only:false,selection:[]}};
   expect((await POST(request(body))).status).toBe(403);
   jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
-  expect((await POST(request({...body,canvas_hint:{...body.canvas_hint,html:'not a selector'}}))).status).toBe(400);
+  expect((await POST(request({...body,resource_context:{...body.resource_context,html:'not a selector'}}))).status).toBe(400);
   expect(start).not.toHaveBeenCalled();expect(insertUserActionLog).not.toHaveBeenCalled();
 });
+
+it.each([{canvas_hint:{}},{resource_context:{type:'unknown'}},{resource_context:null},
+  {resource_context:{type:'canvas',id:LOG,version:1,selection:[],read_only:false,metadata:{site_id:SITE}}}])(
+  'never drops an unsupported or malformed selector',async fields=>{
+    jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
+    expect((await POST(request({...payload,...fields}))).status).toBe(400);
+    expect(start).not.toHaveBeenCalled();expect(insertUserActionLog).not.toHaveBeenCalled();
+  });

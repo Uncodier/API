@@ -105,6 +105,10 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     const root=jest.spyOn(AIAgentExecutor.prototype,'act');
     const provider=jest.fn(async({messages})=>{
       const previous=messages.at(-1);
+      if(previous.role==='tool' && JSON.parse(previous.content).name==='write_on_canvas') {
+        expect(JSON.parse(previous.content).result.output).toMatchObject({saved:true,version:2});
+        return {choices:[{finish_reason:'stop',message:{role:'assistant',content:'Updated the headline color.'}}]};
+      }
       const name=previous.role==='user'?'read_canvas':'write_on_canvas';
       if (name==='write_on_canvas' && !JSON.parse(previous.content).result.output.html.includes('font-size:')) throw Error('Missing read');
       const args=name==='read_canvas'?{canvas_id:id}:{action:'patch',canvas_id:id,expected_version:1,changes:[{old_text:'font-size:',new_text:'color:red;font-size:'}]};
@@ -113,8 +117,8 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     });
     jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
     try {
-      expect(await executeScreenSession(session,AbortSignal.timeout(15000))).toEqual({text:'Canvas revision 2 saved.'});
-      expect(root).toHaveBeenCalledTimes(1);expect(provider).toHaveBeenCalledTimes(2);
+      expect(await executeScreenSession(session,AbortSignal.timeout(15000))).toEqual({text:'Updated the headline color.'});
+      expect(root).toHaveBeenCalledTimes(1);expect(provider).toHaveBeenCalledTimes(3);
       expect(provider.mock.calls[0][0].messages[2].content).toContain('Headline');
       expect(JSON.stringify(provider.mock.calls[0][0].messages)).not.toContain(session.store.actor);
       expect((await session.inspect()).receipt).toMatchObject({saved:true,canvas_id:id,version:2});

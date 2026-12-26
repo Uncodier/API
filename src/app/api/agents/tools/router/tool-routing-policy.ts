@@ -94,6 +94,7 @@ export function toolBinding(name: string) { return bindings.get(name)?.binding; 
 export function isBoundRead(name: string) { return bindings.get(name)?.readOnly === true; }
 
 export type ToolRequest = {
+  adapter?: import('@/lib/tools/resource-binding').ResourceRegistration;
   siteId: string; userId: string; instanceId: string; actionId: string;
   inspect(): Promise<RoutedTool[]>;
   restricted(): boolean;
@@ -118,6 +119,14 @@ export class BoundToolSet {
     if (local) Object.freeze(local);
     Object.freeze(this);
   }
+}
+
+/** Validate the host action before linking its scoped handlers to the shared router. */
+export function bindRequestTools(scope:{siteId:string;userId:string;instanceId:string;actionId?:string},request:ToolRequest) {
+  const {adapter}=request;
+  if(!adapter || !scope.actionId || scope.siteId!==request.siteId || scope.userId!==request.userId ||
+    scope.instanceId!==request.instanceId || scope.actionId!==request.actionId)return [];
+  return [new BoundToolSet(adapter.binding,scope,request.inspect,{restricted:request.restricted,operation:adapter.operation})];
 }
 
 /** Static upper bound for the legacy isolated screen routes only. */

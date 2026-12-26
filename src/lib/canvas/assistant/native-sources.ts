@@ -56,16 +56,19 @@ export class NativeSources {
     this.pages.record(r,out);this.active={id:r.canvas_id,version:r.version};
     return {...out,head_version:r.head_version};
   }
+  async selectedTitle(id:string) {
+    const title=this.resolved.get(id);
+    if(!title)return;
+    const matches=await this.titleRows(title);
+    if(matches.length===1 && matches[0].canvas_id===id)return title;
+  }
   async authorize(c:{action:string;canvas_id?:string;version?:number;expected_version?:number;changes?:{old_text:string}[]}) {
     if(c.action==='create'){if(this.bound || this.link)fail('forbidden');return null;}
     const id=c.canvas_id!,v=c.version??c.expected_version!;
     const pin=this.bound??this.link;
-    const title=this.resolved.get(id);
+    const title=pin?undefined:await this.selectedTitle(id);
     if(pin) {if(pin.id!==id || (pin.version!==undefined && pin.version!==v))fail('forbidden');}
-    else {
-      if(!title) fail('stale_selection');const matches=await this.titleRows(title);
-      if(matches.length!==1 || matches[0].canvas_id!==id)fail('stale_selection');
-    }
+    else if(!title)fail('stale_selection');
     const row=await this.row(id,v);
     this.pages.requireRead(row,c.action==='patch'?c.changes:undefined);
     if(c.action!=='clone_version') {

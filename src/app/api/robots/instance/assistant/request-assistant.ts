@@ -5,14 +5,15 @@ import { capturePlanTurnCursor, hasFreshPlanTurn } from '@/lib/services/robot-in
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import { withCustomerOperation } from '@/lib/services/ai/customer-routing';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
-import { privateVisualMessages, type CanvasVisionSource } from '@/lib/canvas/assistant/media-vision';
-import { errorCodes, fail, ScreenError, type Code, type Receipt } from '@/lib/canvas/assistant/contract';
+import type { ResourceReceipt as Receipt, ResourceVision } from '@/lib/tools/resource-context';
+import { errorCodes, fail, ScreenError, stopAfterResourceFailure, type Code } from '@/lib/tools/resource-errors';
 import { validateAssistantInferenceAdmission, withAssistantRouting } from './execution-routing';
 import type { AssistantContext } from './types';
 
 export type RequestStage = 'discovery' | 'inference' | 'read' | 'audio' | 'write' | 'verification';
 export type RequestTurn = {
   context: AssistantContext;
+  adapter?: import('@/lib/tools/resource-binding').ResourceRegistration;
   messages: any[];
   tools(): Promise<RoutedTool[]>;
   receipt(): Promise<Receipt | undefined>;
@@ -20,7 +21,8 @@ export type RequestTurn = {
   checkpoint?(messages: any[]): Promise<'continue' | 'released'>;
   assertActive(): Promise<unknown>;
   signal: AbortSignal;
-  vision?: CanvasVisionSource;
+  vision?: ResourceVision;
+  validateCompletion?(): void;
   ordinary?: RequestCatalog;
   stage?(value: RequestStage): void;
 };
@@ -36,11 +38,10 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   const ordinary=input.ordinary;
   // Never downgrade an admitted live request to a general-purpose router:
   // even a rejected target could otherwise enter recovery with its arguments.
-  if (ordinary && !ordinary.tools.some(t=>t.name==='tools' && typeof t.requestLocal==='function')) fail('forbidden');
+  if (ordinary?.needsVerification() && !ordinary.tools.some(t=>t.name==='tools' && typeof t.requestLocal==='function')) fail('forbidden');
   let first = true;
   let released = false;
   let cursor: ReturnType<typeof capturePlanTurnCursor> | undefined;
-  let staged = false;
   let lastFailure: string | undefined;
   let fatal: ScreenError | undefined;
   let saved: Receipt | undefined;
@@ -58,9 +59,8 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   const boundary: AssistantExecutionBoundary = {
     signal, singleProviderAttempt: true,
     requestContext: {
-      // A resource receipt is not the conversation's terminal decision. Only
-      // the legacy single-resource host delivers that receipt as its output.
-      signal, settled: () => Boolean(released || (saved && !ordinary) || fatal || ordinary?.settled()),
+      // A verified effect fences a second write; it does not settle the conversation.
+      signal, settled: () => Boolean(released || fatal || ordinary?.settled()),
       async prepare(messages) {
         if (ordinary && input.checkpoint && !ordinary.privateDocument()) cursor = capturePlanTurnCursor(messages);
         if (!first) {
@@ -73,7 +73,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         stage?.('inference');
         const view=ordinary?.prepare(messages) ?? messages;
         if (input.vision && routing && ai_model && (!ordinary || ordinary.canUseMedia())) {
-          const visual=await privateVisualMessages(input.vision, routing, ai_model, view);
+          const visual=await input.vision(routing, ai_model, view);
           if(visual)return visual;
         }
         if(view!==messages)return view;
@@ -90,7 +90,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
     },
     async executeTool(call, execute) {
       await active();
-      if (fatal || (saved && !ordinary)) return {success:false, executed:false, code:'TURN_SETTLED'};
+      if (fatal) return {success:false, executed:false, code:'TURN_SETTLED'};
       if (refreshScreen) { definitions = await refresh(); refreshScreen = false; }
       if(ordinary && !ordinary.delegatedCall(call))return ordinary.dispatch(call,execute);
       const name = call.args?.action === 'call' ? call.args.name : undefined;
@@ -115,8 +115,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       if (result?.success === false || result?.result?.ok === false) {
         const failure = JSON.stringify([call.args?.action,name,call.args?.args,code]);
         const typed = typeof code === 'string' && Object.hasOwn(errorCodes,code) ? code as Code : 'invalid_input';
-        if (failure === lastFailure || ['unknown_outcome','version_conflict','stale_selection','transcription_unconfirmed','speech_retry_unverified','unavailable',
-          'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable'].includes(typed) ||
+        if (failure === lastFailure || stopAfterResourceFailure(typed) ||
           code === 'TOOL_SCREEN_ACCESS_DENIED' || (write && typed !== 'invalid_input')) {
           fatal = new ScreenError(code === 'TOOL_SCREEN_ACCESS_DENIED' ? 'forbidden' : typed,
             typed === 'version_conflict' ? result?.result?.error?.current_version : undefined);
@@ -124,7 +123,6 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         lastFailure = failure;
       } else {
         lastFailure = undefined;
-        if (audio && result?.result?.output?.items) staged = true;
         if (write) {
           stage?.('verification');
           try { saved = await input.receipt(); } catch { fatal = new ScreenError('unknown_outcome'); }
@@ -154,7 +152,6 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
     if (fatal) throw fatal;
     if (released) return { text: '', released: true };
     await active();
-    if (saved && !ordinary) return {text:'',receipt:saved};
     if (ordinary?.settled())return {text:'',continuation:result.messages};
     if (!result.isDone || !result.text?.trim()) fail(saved?'unknown_outcome':'unavailable');
     stage?.('verification');
@@ -162,12 +159,9 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
     if (ordinary && !ordinary.needsVerification()) return { text: result.text.trim().slice(0,16000) };
     const receipt = await input.receipt();
     await active();
-    if (staged && !receipt) {
-      stage?.('write');
-      fail('captions_not_saved');
-    }
+    if (!receipt) input.validateCompletion?.();
     if(saved && (!receipt || JSON.stringify(saved)!==JSON.stringify(receipt)))fail('unknown_outcome');
     const text=result.text.trim().slice(0,16000);
-    return receipt ? {text: ordinary ? text : '', receipt} : {text};
+    return receipt ? {text, receipt} : {text};
   });
 }

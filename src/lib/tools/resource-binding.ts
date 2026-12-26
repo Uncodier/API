@@ -1,0 +1,43 @@
+import type { RequestOperation, RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
+import type { ExecutionRoutingReference } from '../services/ai/customer-routing';
+import type { ResourceReceipt, ResourceVision, ResourceContext } from './resource-context';
+import { resources } from './resource-registry';
+
+export interface ResourceSession {
+  inspect(): Promise<RoutedTool[]>;
+  receipt(): Promise<ResourceReceipt | undefined>;
+  retryFingerprint?(): string | undefined;
+  validateCompletion?(): void;
+  vision?: ResourceVision;
+}
+export type ResourceScope = {siteId:string; instanceId:string; actorId:string; actionId:string; ownerProof:string;
+  message:string; signal:AbortSignal; live:{routing:ExecutionRoutingReference; assertActive():Promise<void>}};
+export interface ResourceRegistration {
+  binding: string;
+  parse(raw:unknown): unknown;
+  operation(name:string): Exclude<RequestOperation,'independent-read'>;
+  open(request:Request,scope:ResourceScope,target:unknown):Promise<ResourceSession>;
+  notice?(receipt:ResourceReceipt):string;
+}
+
+// One private destination per model view. Do not load its implementation on unrelated turns.
+export function bindResource(request:Request, scope:ResourceScope, context?:ResourceContext, registry=resources) {
+  const adapter=registry.find(item=>item.binding===(context?.type ?? registry[0]?.binding));
+  if(context && !adapter)throw Error('Unknown resource');
+  let opening:Promise<ResourceSession>|undefined;
+  let session:ResourceSession|undefined;
+  const vision:ResourceVision=async(route,model,rows)=>session?.vision?.(route,model,rows);
+  return {
+    adapter,
+    async inspect() {
+      if(!adapter)return [];
+      opening ??= adapter.open(request,scope,context?.target);
+      session=await opening;
+      return session.inspect();
+    },
+    receipt:async()=>session?.receipt(),
+    retryFingerprint:()=>session?.retryFingerprint?.(),
+    validateCompletion:()=>session?.validateCompletion?.(),
+    vision,
+  };
+}

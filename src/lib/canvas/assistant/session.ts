@@ -26,7 +26,7 @@ export class ScreenSession {
   private staged?:StagedCaptions;
   private recheckSpeech?:()=>Promise<void>;
   enableInteractiveSpeech(routing:LiveOptions['routing'],signal:AbortSignal) {
-    if(!this.speech && this.host==='contentCreator' && routing.siteId===this.request.site_id && routing.payer==='platform') {
+    if(!this.speech && this.host==='contentCreator' && routing.siteId===this.request.site_id) {
       this.speech={routing,signal};
     }
   }
@@ -82,7 +82,7 @@ export class ScreenSession {
     const original=await exactSnapshot(this.store,s.site_id,resource.id,resource.version);
     const current=receipt && receipt.version!==resource.version?await exactSnapshot(this.store,s.site_id,resource.id,receipt.version):original;
     if(current.archived_at!==null) fail('archived');
-    const mediaEnabled=access.data.canvas_features.media && !blocked.has('assets');
+    const mediaEnabled=!blocked.has('assets');
     await this.evidence.recheck(mediaEnabled);
     const selected=this.layers();
     if(mediaEnabled && await this.evidence.available(current,selected)) allowed.add('read_canvas_media_references');
@@ -95,8 +95,7 @@ export class ScreenSession {
         video_count:items.length,videos:items.slice(0,32),videos_truncated:items.length>32});
     }
     const eligible=this.speech && !refs.length && !blocked.has('assets') && !s.screen_read_only &&
-      current.permissions.update && original.html.includes('data-workspace-video') &&
-      (await this.store.rpc('read_canvas_features',{p_site_id:s.site_id}))?.transcription===true;
+      current.permissions.update && original.html.includes('data-workspace-video');
     if(this.recheckSpeech){
       if(!eligible || (!receipt && current.head_version!==resource.version))fail('forbidden');
       await this.recheckSpeech();
@@ -127,7 +126,7 @@ export class ScreenSession {
     try {
       await check();
       const {liveSpeech}=await import('./live-speech');
-      const speech=await liveSpeech(this.store,{...this.scope(),p_owner:executionOwner(this.store,this.request),p_grant:randomUUID()},
+      const speech=await liveSpeech(this.store,{...this.scope(),p_owner:executionOwner(this.store,this.request)},
         {id:current.canvas_id,version:current.version},clip,{routing:live.routing,assertActive:async()=>live.signal.throwIfAborted()},check,live.signal,mode);
       this.recheckSpeech=speech.recheckSource;
       if(speech.mode==='transcript')return {text:speech.text,saved:false};

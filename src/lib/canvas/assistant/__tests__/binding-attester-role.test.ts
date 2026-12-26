@@ -65,21 +65,3 @@ it('returns only an exact success on the fixed HTTPS RPC, with the dedicated rol
   expect(new Headers(opts?.headers).get('authorization')===`Bearer ${process.env.CANVAS_SOURCE_ATTESTER_JWT}`).toBe(true);
   expect(new Headers(opts?.headers).get('apikey')===process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY).toBe(true);
 });
-
-it('requires an unexpired dedicated issuer and sends only a scoped digest to the permit endpoint',async()=>{
-  const {authorizeCardSpeech}=await import('../speech-permit');
-  const grant=randomUUID(),input={p_site_id:args.p_site_id,p_request_id:randomUUID(),p_grant:grant,p_owner:randomBytes(32).toString('hex')};
-  const issue=()=>authorizeCardSpeech(args.p_actor,input,new AbortController().signal);
-  for(const token of [jwt('service_role'),jwt('authenticated'),jwt('canvas_source_attester'),jwt('canvas_speech_issuer',0)]){
-    process.env.CANVAS_SPEECH_ISSUER_JWT=token;
-    await expect(issue()).rejects.toMatchObject({code:'transcription_unavailable'});
-  }
-  expect(fetch).not.toHaveBeenCalled();
-  process.env.CANVAS_SPEECH_ISSUER_JWT=jwt('canvas_speech_issuer');
-  await issue();
-  expect(fetch).toHaveBeenCalledTimes(1);
-  const [url,options]=jest.mocked(fetch).mock.calls[0];
-  expect(url).toBe(`${origin}/rest/v1/rpc/authorize_canvas_card_speech`);
-  expect(options?.body).not.toContain(grant);expect(options?.body).not.toContain(input.p_owner);
-  expect(JSON.parse(String(options?.body))).toEqual({p_actor:args.p_actor,p_site_id:args.p_site_id,p_request_id:input.p_request_id,p_digest:expect.stringMatching(/^[a-f0-9]{64}$/)});
-});

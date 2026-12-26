@@ -139,7 +139,7 @@ export async function markRemoteInstanceError(params: {
 
 export async function setUserMessageStatus(
   logId: string, status: 'completed' | 'failed' | 'paused', expectedGeneration?: number, waitingPlanId?: string,
-  canvasRetryFingerprint?: string, expectedTurnId?: string,
+  toolRetryFingerprint?: string, expectedTurnId?: string,
 ): Promise<boolean> {
   const { data, error } = await supabaseAdmin.from('instance_logs').select('details')
     .eq('id', logId).eq('log_type', 'user_action').single();
@@ -172,7 +172,7 @@ export async function setUserMessageStatus(
       details: { ...data.details, status,
         ...(settled && {assistant_recovery:settled}),
         ...(status==='failed' && expectedGeneration===0 && data.details.lead_bulk_user_session===true &&
-          canvasRetryFingerprint && /^[a-f0-9]{64}$/.test(canvasRetryFingerprint) && {canvas_retry_fingerprint:canvasRetryFingerprint}),
+          toolRetryFingerprint && /^[a-f0-9]{64}$/.test(toolRetryFingerprint) && {tool_retry_fingerprint:toolRetryFingerprint}),
         ...(waitingPlanId && status === 'completed' && data.details.assistant_recovery.inFlightKind === 'plan' && data.details.assistant_recovery.execution?.executionMode === 'harness' && {
         assistant_recovery: { ...data.details.assistant_recovery, revision: crypto.randomUUID(), waitingPlanId },
       }) },

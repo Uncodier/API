@@ -22,7 +22,7 @@ export function askStorage(siteId: string, instanceId: string) {
     history.push(row.message);
     state.actionId = row.actionId;
     state.requestId = row.details.request_id;state.digest = row.details.ask_request_sha256;
-    state.ownerHash = row.details.native_canvas_owner_hash;
+    state.ownerHash = row.details.assistant_owner_hash;
     return {id:row.actionId};
   });
   const query = (data: unknown) => {
@@ -54,6 +54,13 @@ export function askStorage(siteId: string, instanceId: string) {
       default: throw Error(`Unexpected public table: ${table}`);
     }
   }};
+  let clip: {bytes:Buffer;info:Record<string,unknown>} | undefined;
+  const installVideo=(bytes:Buffer)=>{
+    const hash=createHash('sha256').update(bytes).digest('hex');
+    clip={bytes,info:{id:asset,digest:hash,mime:'video/mp4',bytes:bytes.length,object_id:randomUUID(),object_version:'1'}};
+    versions[0]=source.replace(`><video data-asset-id="${asset}"></video>`,` data-workspace-video="${asset}:${hash}" data-in="0" data-out="3000">`);
+    state.media=false;
+  };
   const rpc = jest.fn(async (name:string, args:any) => {
     const ok = (data:unknown) => ({data,error:null});
     const denied = {data:null,error:{code:'42501'}};
@@ -62,6 +69,9 @@ export function askStorage(siteId: string, instanceId: string) {
         digest(args.p_owner) !== state.ownerHash || args.p_instance_id !== instanceId || args.p_action_id !== state.actionId)) return denied;
     switch (name) {
       case 'inspect_native_canvas': return ok({actor_id:actor,site_id:siteId,instance_id:instanceId,action_id:state.actionId,assets:true,media:state.media});
+      case 'canvas_workspace_videos':return clip && args.p_asset_ids?.[0]===asset ? ok([clip.info]):denied;
+      case 'claim_native_canvas_audio':return clip && args.p_action_id===state.actionId && digest(args.p_owner)===state.ownerHash
+        && args.p_canvas_id===canvas && args.p_version===1 ? ok({claimed:true,operation_id:randomUUID()}):denied;
       case 'canvas_collection': return ok({permissions:{insert:false,update:true},items:[],next_cursor:null});
       case 'native_canvas_title': return ok(args.p_title === title ? [{canvas_id:canvas,title,head_version:versions.length}] : []);
       case 'canvas_snapshot': {
@@ -74,6 +84,9 @@ export function askStorage(siteId: string, instanceId: string) {
         ? ok({status:'ready',coverage:[{from_ms:800,to_ms:2300}],items:[{...excerpt,private_locator:locator}],next_cursor:null}) : denied;
       case 'write_native_canvas': {
         const command = args.p_command, change = command.changes?.[0];
+        if(clip && args.p_exact_title===null && command.action==='replace' && command.canvas_id===canvas && command.expected_version===versions.length){
+          versions.push(command.html);return ok(saved);
+        }
         if (args.p_exact_title!==title || command.canvas_id!==canvas || command.expected_version!==versions.length ||
             command.action!=='patch' || !change || !versions.at(-1)!.includes(change.old_text)) return denied;
         versions.push(versions.at(-1)!.replace(change.old_text,change.new_text));
@@ -88,7 +101,11 @@ export function askStorage(siteId: string, instanceId: string) {
   });
   const client = jest.fn((_url:string, _publicKey:string, options:any) => {
     if (options.global.headers.Authorization !== `Bearer ${token}`) throw Error('Missing original delegation');
-    return {auth,rpc:(name:string,args:any)=>{
+    const storage={from:(bucket:string)=>({download:(key:string)=>({asStream:async()=>{
+      if(!clip || bucket!=='canvas-sources' || key!==`${siteId}/${asset}/${clip.info.digest}.mp4`)throw Error('Unexpected media');
+      return {data:new Response(new Uint8Array(clip.bytes)).body,error:null};
+    }})})};
+    return {auth,storage,rpc:(name:string,args:any)=>{
       const result=rpc(name,args);return Object.assign(result,{abortSignal:()=>result});
     },from:(table:string) => {
       if (table==='remote_instances') return query(instance);
@@ -99,5 +116,5 @@ export function askStorage(siteId: string, instanceId: string) {
       const q=query(null); q.in=async(_key:string, ids:string[])=>({data:ids.includes(canvas)?[{id:canvas}]:[],error:null});return q;
     }};
   });
-  return {history,actor,token,sourceMarker,source,asset,canvas,locator,excerpt,speech,title,versions,saved,state,insertAction,published,ordinary,client,rpc};
+  return {installVideo,history,actor,token,sourceMarker,source,asset,canvas,locator,excerpt,speech,title,versions,saved,state,insertAction,published,ordinary,client,rpc};
 }

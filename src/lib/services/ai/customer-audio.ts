@@ -77,14 +77,14 @@ export async function synthesizeCustomerSpeech(options: SpeechOptions) {
     generationId, receiptEventId: eventId, ...(options.language ? { language: options.language } : {}) };
 }
 
-export async function transcribeCustomerAudio(buffer: Buffer, mimeType: string, operationId?: string) {
+export async function transcribeCustomerAudio(buffer: Buffer, mimeType: string, operationId?: string, signal?:AbortSignal) {
   const formats: Record<string, string> = { 'audio/mp3': 'mp3', 'audio/mpeg': 'mp3', 'audio/wav': 'wav',
     'audio/flac': 'flac', 'audio/m4a': 'm4a', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'audio/aac': 'aac' };
   if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > 25 * 1024 * 1024 || !formats[mimeType]) {
     throw new CustomerRoutingError('INVALID_CUSTOMER_TRANSCRIPTION_AUDIO');
   }
   const { customerMediaJson } = await import('./customer-media-transport');
-  return customerMediaJson({ capability: 'transcription', operationKey: operationId, body: {
+  return customerMediaJson({ capability: 'transcription', operationKey: operationId, signal, body: {
     input_audio: { data: buffer.toString('base64'), format: formats[mimeType] }, response_format: 'json',
   }, validate(data, model) {
     if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 1_000_000) throw new Error('Invalid transcript');

@@ -10,8 +10,8 @@ import { publicInputSchema } from '@/lib/tools/public-input-schema';
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { routeTools, withToolsRouter, TOOL_CATEGORIES } from '../assistantProtocol';
 import { guardFinalToolCatalog, loadToolScreenAccess } from '../screen-access';
-import { createCanvasTools } from '../../canvas/assistantProtocol';
-import { BoundToolSet } from '../tool-routing-policy';
+import { canvasResource } from '@/lib/canvas/assistant/resource';
+import { BoundToolSet, bindRequestTools } from '../tool-routing-policy';
 
 jest.mock('@/lib/services/embeddings-service', () => ({ EmbeddingsService: { generateEmbeddings: jest.fn() } }));
 jest.mock('../screen-access', () => ({ ...jest.requireActual('../screen-access'), loadToolScreenAccess: jest.fn() }));
@@ -61,7 +61,7 @@ it('A6: one live router rechecks only the delegated target and never accepts a c
   const inspect = jest.fn(async () => [delegated]);
   let restricted = false;
   const action = { ...scope, instanceId: randomUUID(), actionId: randomUUID() };
-  const grant = createCanvasTools(action, { ...action, inspect, restricted: () => restricted });
+  const grant = bindRequestTools(action, { ...action, adapter:canvasResource, inspect, restricted: () => restricted });
   const [router] = routeTools([record, spoof, ...grant], scope);
   const read = (name:string) => router.execute({action:'call',name,args:'{}'});
   expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['list_canvases','record']);
@@ -92,8 +92,8 @@ it('uses ordinary permissions before discovery and execution, including revocati
   const write = definition('write_on_canvas');
   const sales = definition('sales');
   const inspect = jest.fn(async () => [write, definition('sales'), definition('verify_canvas_revision')]);
-  const request = { ...action, inspect, restricted: () => false };
-  const [router] = routeTools([sales, ...createCanvasTools(action, request)], scope);
+  const request = { ...action, adapter:canvasResource, inspect, restricted: () => false };
+  const [router] = routeTools([sales, ...bindRequestTools(action, request)], scope);
   const name = write.name;
   expect(await router.execute({ action: 'describe', name })).toMatchObject({ success: true, name });
   expect(inspect).toHaveBeenCalledTimes(1);
@@ -118,11 +118,11 @@ it('never converts JSON, custom definitions or another action into host authorit
   const action = { ...scope, instanceId: randomUUID(), actionId: randomUUID() };
   const tool = definition('read_canvas');
   const inspect = jest.fn(async () => [tool]);
-  const request = { ...action, inspect, restricted: () => false };
+  const request = { ...action, adapter:canvasResource, inspect, restricted: () => false };
   for (const field of ['instanceId', 'actionId', 'userId', 'siteId']) {
-    expect(createCanvasTools(action, { ...request, [field]: randomUUID() })).toEqual([]);
+    expect(bindRequestTools(action, { ...request, [field]: randomUUID() })).toEqual([]);
   }
-  const [set] = createCanvasTools(action, request);
+  const [set] = bindRequestTools(action, request);
   const spoof = { ...JSON.parse(JSON.stringify(set)), ...tool, inspect };
   const [router] = routeTools([spoof, definition('verify_canvas_revision')], scope);
   expect(await router.execute({ action: 'list' })).toMatchObject({ tools: [] });

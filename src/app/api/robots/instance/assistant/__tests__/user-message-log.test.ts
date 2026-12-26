@@ -291,7 +291,7 @@ describe('setUserMessageStatus', () => {
     const update=createChain({data:{id:'log'}});
     (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(update);
     expect(await setUserMessageStatus('log','failed',0,undefined,fingerprint)).toBe(true);
-    expect(update.update.mock.calls[0][0].details).toEqual({...details,status:'failed',canvas_retry_fingerprint:fingerprint});
+    expect(update.update.mock.calls[0][0].details).toEqual({...details,status:'failed',tool_retry_fingerprint:fingerprint});
     expect(update.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
   });
 

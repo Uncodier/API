@@ -1,8 +1,8 @@
 import { after } from 'next/server';
 import type { Run } from 'workflow/api';
-import type { AskCanvasContext } from '@/lib/canvas/assistant/ask-hint';
-import { ScreenError, errorCodes, type Receipt } from '@/lib/canvas/assistant/contract';
-import { createNativeCanvasTools } from '@/lib/canvas/assistant/native';
+import type { ResourceContext, ResourceReceipt as Receipt } from '@/lib/tools/resource-context';
+import { ScreenError, errorCodes, uncertainResourceEffect } from '@/lib/tools/resource-errors';
+import { bindResource } from '@/lib/tools/resource-binding';
 import type { ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 import { initializeAssistantRecovery, markAssistantRecoveryInFlight, assertAssistantRecoveryActive,
   checkpointAssistantRecovery, type AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
@@ -19,15 +19,15 @@ export type LiveAsk = {
   siteId:string; instanceId:string; actorId:string; actionId:string;
   planControlSession?:boolean;
   standby?: { run: Pick<Run<unknown>, 'runId' | 'wakeUp'>; requestDeadline: number };
-  ownerProof:string; message:string; context?:AskCanvasContext;
+  ownerProof:string; message:string; context?:ResourceContext;
   routing:ExecutionRoutingReference; selectedSkills:AssistantSkillSelection;
   contextString?:string; systemPrompt?:string;
 };
 
-type Ordinary = {assistant_response:string;canvas_outcome?:never;canvas_private?:never;error?:never;canvas_receipt?:never};
+type Ordinary = {assistant_response:string;resource_outcome?:never;resource_private?:never;error?:never;resource_receipt?:never};
 type Delivery = Ordinary | { released: true } | {
-  canvas_private:true; canvas_outcome:'completed'|'failed'|'paused';
-  assistant_response?:string; canvas_receipt?:Receipt;
+  resource_private:true; resource_outcome:'completed'|'failed'|'paused';
+  assistant_response?:string; resource_receipt?:Receipt;
   error?: ReturnType<ScreenError['publicError']> & {stage:string};
 };
 
@@ -49,7 +49,8 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     customTools:[], useSdkTools:false, selectedSkills, systemPrompt, contextString,
   }));
   let stage='discovery';
-  let notice='Robots returned a private Canvas response.';
+  let receiptNotice=(receipt:Receipt)=>'Resource operation verified.';
+  let notice='Robots returned a private resource response.';
   let delivery:Delivery;
   let retryFingerprint:(()=>string|undefined)|undefined;
   let document=!!input.context;
@@ -82,18 +83,12 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     };
     await begin(revision);
     await assertActive();
-    // Create one request-local adapter on first use. Never cache positive access:
-    // inspect, execution and delivery each recheck the original user's permissions.
-    let catalog: Awaited<ReturnType<typeof createNativeCanvasTools>> | undefined;
-    let opening: ReturnType<typeof createNativeCanvasTools> | undefined;
-    const tools = async () => {
-      opening ??= createNativeCanvasTools(request, { siteId, instanceId, actorId, actionId,
-        ownerProof: input.ownerProof, context: input.context, message, signal, live: { routing, assertActive } });
-      catalog = await opening;
-      return catalog.inspect();
-    };
-    retryFingerprint = () => catalog?.retryFingerprint();
-    verify = async () => catalog?.receipt();
+    const resource = bindResource(request, {siteId, instanceId, actorId, actionId, ownerProof:input.ownerProof,
+      message, signal, live:{routing,assertActive}}, input.context);
+    const tools = resource.inspect;
+    if(resource.adapter?.notice)receiptNotice=resource.adapter.notice;
+    retryFingerprint = resource.retryFingerprint;
+    verify = resource.receipt;
     // Pinned targets must be authorized before inference, not silently unpinned.
     if (input.context) await tools();
     const checkpoint = async (rows: any[]): Promise<'continue' | 'released'> => {
@@ -116,8 +111,8 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       }
       return 'continue';
     };
-    const turn={context,assertActive,signal,tools,receipt:verify,...(live && { checkpoint }),
-      vision:{hasMediaSample:()=>catalog?.hasMediaSample() ?? false,mediaSample:async()=>catalog?.mediaSample()},
+    const turn={context,assertActive,signal,tools,adapter:resource.adapter,receipt:verify,...(live && { checkpoint }),
+      vision:resource.vision,validateCompletion:resource.validateCompletion,
       onVerified:(receipt: Receipt) => { verified = { ...receipt }; },stage:(value:string)=>{stage=value;}};
     const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context);
     if (result.released) return { released: true };
@@ -140,8 +135,8 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     stage = 'verification';
     const receipt = result.receipt;
     if (!receipt && !result.text.trim()) throw new ScreenError('unknown_outcome');
-    if (receipt) notice = receipt.changed ? `Robots saved Canvas revision ${receipt.version}.` : `Canvas revision ${receipt.version} was unchanged.`;
-    delivery = {canvas_private:true,canvas_outcome:'completed',...(receipt ? {canvas_receipt:receipt} : {}),
+    if (receipt) notice = receiptNotice(receipt);
+    delivery = {resource_private:true,resource_outcome:'completed',...(receipt ? {resource_receipt:receipt} : {}),
       ...(result.text.trim() ? {assistant_response:result.text} : {})};
   } catch (error) {
     if(!document){
@@ -158,13 +153,13 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         e = new ScreenError('unknown_outcome');
       }
     }
-    const paused = !!verified || e.code === 'unknown_outcome' || e.code === 'transcription_unconfirmed';
+    const paused = !!verified || uncertainResourceEffect(e.code);
     const reason = e.code === 'forbidden' ? 'Check workspace assistant access and your permissions.'
       : e.code === 'unknown_outcome' ? 'The outcome is unconfirmed. Check revision history and usage before requesting the edit again.'
       : e.code === 'unavailable' ? 'The operation could not be verified.' : errorCodes[e.code][1];
-    notice = `Canvas ${stage} (${e.code}): ${reason}`;
-    if (verified) notice = `Canvas revision ${verified.version} ${verified.changed ? 'saved' : 'unchanged'}. The remaining work paused. ${notice}`;
-    delivery = {canvas_private:true,canvas_outcome:paused?'paused':'failed',...(verified && {canvas_receipt:verified}),
+    notice = `Resource ${stage} (${e.code}): ${reason}`;
+    if (verified) notice = `${receiptNotice(verified)} The remaining work paused. ${notice}`;
+    delivery = {resource_private:true,resource_outcome:paused?'paused':'failed',...(verified && {resource_receipt:verified}),
       error:{...e.publicError(),message:notice,stage}};
   }
   // A disconnect revokes live work, not the obligation to settle its status.
@@ -178,12 +173,12 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   // Only a fixed operational notice is shared, never the answer or source.
   const {error} = await supabaseAdmin.from('instance_logs').insert({site_id:siteId,instance_id:instanceId,user_id:actorId,
     parent_log_id:actionId,log_type:'system',level:'info',message:notice,
-    details:{source:'canvas_tool',response_type:'operational_notice',user_log_id:actionId,
-      ...(delivery.canvas_receipt ? {event:'canvas_receipt'} : delivery.canvas_outcome==='completed' && {event:'canvas_private_reply'})}});
-  const retry=!error && delivery.canvas_outcome==='failed' && retryFingerprint?.();
+    details:{source:'resource_tool',response_type:'operational_notice',user_log_id:actionId,
+      ...(delivery.resource_receipt ? {event:'resource_receipt'} : delivery.resource_outcome==='completed' && {event:'resource_private_reply'})}});
+  const retry=!error && delivery.resource_outcome==='failed' && retryFingerprint?.();
   if (error) throw Error('Ask notice not confirmed');
-  if (delivery.canvas_outcome === 'completed') await complete();
-  else if (!await setUserMessageStatus(actionId,delivery.canvas_outcome,0,undefined,retry || undefined,scope.turnId)) {
+  if (delivery.resource_outcome === 'completed') await complete();
+  else if (!await setUserMessageStatus(actionId,delivery.resource_outcome,0,undefined,retry || undefined,scope.turnId)) {
     throw Error('Ask completion not confirmed');
   }
   return delivery;
@@ -231,10 +226,10 @@ export function requestBoundAsk(request:Request, input:LiveAsk):Response {
         if ('released' in delivery) {
           send('continuing',{success:false,execution_status:'continuing',error:{code:'ASSISTANT_WORKFLOW_CONTINUING',
             message:'The assistant is continuing in the background.'}});
-        } else if (!delivery.canvas_private || delivery.canvas_outcome === 'completed') {
+        } else if (!delivery.resource_private || delivery.resource_outcome === 'completed') {
           send('completed',{success:true,data:{...identity,execution_status:'conversation_completed',...delivery}});
-        } else send(delivery.canvas_outcome === 'paused' ? 'paused' : 'error',
-          {success:false,execution_status:delivery.canvas_outcome,...delivery});
+        } else send(delivery.resource_outcome === 'paused' ? 'paused' : 'error',
+          {success:false,execution_status:delivery.resource_outcome,...delivery});
       }, () => {
         if (!signal.aborted) send('unconfirmed',{success:false,execution_status:'unconfirmed',
           error:{code:'ASSISTANT_STATUS_UNAVAILABLE',message:'Check the original conversation and revision history before retrying.'}});

@@ -42,13 +42,14 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
     previousAttempt:async(site,instance,action)=>{
       // Do not filter out intervening turns, other actors or uncertain results.
       const {data,error}=await db.from('instance_logs')
-        .select('id,user_id,protected:details->>lead_bulk_user_session,status:details->>status,fingerprint:details->>canvas_retry_fingerprint')
+        .select('id,user_id,protected:details->>lead_bulk_user_session,status:details->>status,fingerprint:details->>tool_retry_fingerprint,legacy:details->>canvas_retry_fingerprint')
         .eq('site_id',site).eq('instance_id',instance).eq('log_type','user_action').eq('trusted_user_action',true)
         .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(2);
       if(error || data?.length!==2 || data[0].id!==action || data[0].user_id!==actor)return;
       const prior=data[1];
-      if(prior.user_id!==actor || prior.protected!=='true' || prior.status!=='failed' || typeof prior.fingerprint!=='string')return;
-      return {id:prior.id,fingerprint:prior.fingerprint};
+      const fingerprint=prior.fingerprint??prior.legacy;
+      if(prior.user_id!==actor || prior.protected!=='true' || prior.status!=='failed' || typeof fingerprint!=='string')return;
+      return {id:prior.id,fingerprint};
     },
     downloadVideo:async(key,size,signal)=>{
       if(!Number.isInteger(size)||size<1||size>16777216||!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9]{64}\.(mp4|webm)$/.test(key))fail('asset_unavailable');
@@ -69,17 +70,13 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
       return attestScreenBindings(args,url,request.signal);
     },
     rpc:async(name,args)=>{
-      if(name==='begin_screen_canvas_speech') {
-        const {authorizeCardSpeech}=await import('./speech-permit');
-        await authorizeCardSpeech(actor,args,request.signal);
-      }
       const {data,error}=await db.rpc(name,args);
       if (error) {
         if (error.code==='42501' || error.code==='P0002') fail('forbidden');
         if (error.code==='22023') fail('invalid_input');
         // Known deployment absence or rejected permission never selects an alternative RPC.
         if(error.code==='PGRST202' || error.code==='42883') fail('unavailable');
-        if(name==='begin_native_canvas_speech'||name==='begin_screen_canvas_speech')fail('transcription_unconfirmed');
+        if(name==='claim_native_canvas_audio'||name==='claim_screen_canvas_audio')fail('transcription_unconfirmed');
         if(name==='admit_screen_turn' || name==='write_screen_canvas' || name==='write_native_canvas' || name==='finish_screen_turn') fail('unknown_outcome');
         fail('unavailable');
       }

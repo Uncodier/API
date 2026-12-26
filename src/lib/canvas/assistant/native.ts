@@ -17,7 +17,7 @@ import type { LiveOptions } from './live-speech';
 import { workspaceClip, workspaceVideos } from './timed-captions';
 
 type Scope={siteId:string;instanceId:string;actorId:string;actionId:string;ownerProof:string;context?:AskCanvasContext;message?:string;signal?:AbortSignal;live?:LiveOptions};
-const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean(),media:z.boolean(),transcription:z.boolean().optional()});
+const access=z.object({actor_id:uuid,instance_id:uuid,site_id:uuid,action_id:uuid,assets:z.boolean()});
 const empty=z.object({}).strict();
 const privateError=(e:unknown)=>({ok:false,success:false,error:(e instanceof ScreenError?e:new ScreenError('unavailable')).publicError()});
 
@@ -70,6 +70,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   const live=scope.live;
   let recheckSpeech:(()=>Promise<void>)|undefined;
   let captions:StagedCaptions|undefined;
+  let speechTarget:{id:string;version:number}|undefined;
   let retry:string|undefined, grantStarted=false, checkedTarget=false;
 
   async function authorize() {
@@ -79,14 +80,17 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     if(assetRefs.length && !state.data.assets)fail('forbidden');
     const assets=assetRefs.length?await store.assets(site,assetRefs):[];
     const caps=await sources.caps();await sources.recheck();
-    const target=bound??sources.active??link;
+    const target=speechTarget??bound??sources.active??link;
     const row=target?await sources.row(target.id,target.version??null):undefined;
     let summary;
     if(hint && row)try{summary={...resolveCanvasSelection(hint,row.html,row.duration_ms),...(assets.length?{assets}:{})};}catch{fail('stale_selection');}
-    await evidence.recheck(state.data.assets && state.data.media);
-    const media=!!row && state.data.assets && state.data.media && await evidence.available(row,layers);
-    // Older database deployments only authorize speech through media.
-    const canProcess=state.data.assets && (state.data.transcription ?? state.data.media);
+    await evidence.recheck(state.data.assets);
+    const media=!!row && state.data.assets && await evidence.available(row,layers);
+    // A list result never authorizes spending. Standalone Ask must first read
+    // the exact revision chosen through the same selector used for edits.
+    const title=!bound && !link && row && state.data.assets && live && row.html.includes('data-workspace-video')
+      ? await sources.selectedTitle(row.canvas_id) : undefined;
+    const canProcess=state.data.assets && !!(bound || (sources.active && (link || (title && selectsTitle(message,title)))));
     if(recheckSpeech){
       if(!canProcess || !caps.update || !row?.permissions.update)fail('forbidden');
       if(!committed && row.head_version!==row.version)fail('version_conflict');
@@ -130,16 +134,17 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   type State=Awaited<ReturnType<typeof authorize>>;
   // A document read does not spend the turn's one speech dispatch.
   function canTranscribe(s:State):boolean {
-    return !!(bound && !scope.context?.omitSelection && live && live.routing.siteId===site && live.routing.payer==='platform' &&
+    return !!(!scope.context?.omitSelection && live && live.routing.siteId===site &&
       !assetRefs.length && !readOnly && !writeTried && s.canProcess && s.caps.update &&
-      s.row?.permissions.update && s.row.head_version===bound.version && s.row.html.includes('data-workspace-video'));
+      s.row?.permissions.update && s.row.head_version===s.row.version && s.row.html.includes('data-workspace-video'));
   }
   async function transcribe({mode,layer_id,operation}:z.infer<typeof speechInput>,state:State) {
-    if(!bound || !live || !state.row || speechAttempted || !canTranscribe(state))fail('forbidden');
+    if(!live || !state.row || speechAttempted || !canTranscribe(state))fail('forbidden');
     const hinted=scope.context?.videoLayer;
     if(hinted && layer_id && layer_id!==hinted)fail('clip_unavailable');
     const parsed=workspaceClip(state.row.html,hinted??layer_id,layers);
-    const target={site,instance,actor,action,...bound,layer:parsed.clip.id};
+    const selected={id:state.row.canvas_id,version:state.row.version};
+    const target={site,instance,actor,action,...selected,layer:parsed.clip.id};
     if(operation==='retry') {
       // Fail closed for the rest of this turn, including later batch siblings.
       speechAttempted=true;
@@ -153,9 +158,10 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     // A bad layer argument can be corrected. Once processing starts, neither
     // re-discovery nor a retained tool reference may dispatch another request.
     speechAttempted=true;
+    speechTarget=selected;
     retry=retryFingerprint(target,mode);
     const {liveSpeech}=await import('./live-speech');
-    const speech=await liveSpeech(store,args,bound,parsed,{...live,beforeGrant:()=>{grantStarted=true;}},async()=>{
+    const speech=await liveSpeech(store,args,selected,parsed,{...live,beforeGrant:()=>{grantStarted=true;}},async()=>{
       if(!canTranscribe(await authorize()))fail('transcription_disabled');
     },signal,mode);
     recheckSpeech=speech.recheckSource;
@@ -180,11 +186,11 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   }
   async function inspect():Promise<RoutedTool[]> {
     const initial=await authorize();
-    if(!checkedTarget && bound && initial.row && canTranscribe(initial)) {
+    if(!checkedTarget && initial.row && canTranscribe(initial)) {
       checkedTarget=true;
       try {
         const {clip}=workspaceClip(initial.row.html,scope.context?.videoLayer,layers);
-        retry=retryFingerprint({site,instance,actor,action,...bound,layer:clip.id});
+        retry=retryFingerprint({site,instance,actor,action,id:initial.row.canvas_id,version:initial.row.version,layer:clip.id});
       } catch {retry=undefined;} // Ambiguous or missing clips cannot authorize a retry.
     }
     type Definition={name:string;description:string;schema:z.ZodTypeAny;allowed:(s:State)=>boolean;run:(a:any,s:State)=>Promise<unknown>|unknown};
@@ -199,12 +205,15 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         return {...s.summary,...(doc.managed && {stage:{width:doc.width,height:doc.height,duration_ms:doc.durationMs},
           video_count:items.length,videos:items.slice(0,32),videos_truncated:items.length>32})};
       }},
-      {name:'read_canvas',description:'Read exact source. Use the editor ID/link or a discovered canvas_id. Continue with version and next_offset. Read changed spans before patching; read all before replacing, cloning or restoring.',schema:readInput,allowed:()=>true,run:a=>sources.read(a)},
+      {name:'read_canvas',description:'Read exact source. Use the editor ID/link or a discovered canvas_id. Continue with version and next_offset. Read changed spans before patching; read all before replacing, cloning or restoring.',schema:readInput,allowed:()=>true,run:a=>{
+        if(speechTarget && (a.canvas_id!==speechTarget.id || (a.version && a.version!==speechTarget.version)))fail('stale_selection');
+        return sources.read(a);
+      }},
       {name:'read_canvas_media_references',description:'Read existing transcript windows, coverage, and approximate frame metadata for the active Canvas clip. Use timeline times for captions; never starts analysis.',schema:mediaInput,allowed:s=>s.media,run:(a,s)=>{
         if(!s.row || s.row.canvas_id!==a.canvas_id || s.row.version!==a.version)fail('stale_selection');return evidence.read(a,hint?.view.playhead_ms);
       }},
       {name:'transcribe_canvas_video',description:speechDescription,schema:speechInput,allowed:s=>!speechAttempted && canTranscribe(s),run:transcribe},
-      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version. After staging speech only apply_captions is allowed; read the complete source and include additional changes in that same save. Only explicit requests may create, clone or restore.',
+      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version. Outside the editor use an editor link or a single exact title in double quotes. After staging speech only apply_captions is allowed; read the complete source and include additional changes in that same save. Only explicit requests may create, clone or restore.',
         schema:captions?captionWrite:canTranscribe(initial) && !speechAttempted?captionWriter:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,
         run:(a,s)=>{
           if(a.action==='apply_captions')return saveCaptions(a,s);
@@ -221,7 +230,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         }catch(e){return privateError(e);}finally{dispatching=false;}
       }}));
   }
-  return {inspect,retryFingerprint:()=>!grantStarted && !writeTried ? retry : undefined,receipt:async()=>{
+  return {inspect,validateCompletion:()=>{if(captions && !committed)fail('captions_not_saved');},retryFingerprint:()=>!grantStarted && !writeTried ? retry : undefined,receipt:async()=>{
     if(!committed){await authorize();return;}
     // A write has already committed. Losing visibility of its clip, journal or
     // revision now forbids delivery; it cannot prove that the edit failed.
