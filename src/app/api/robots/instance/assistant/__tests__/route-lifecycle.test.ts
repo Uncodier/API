@@ -1,5 +1,7 @@
 import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { NextRequest } from 'next/server';
+import { assertToolScreenAccess, ToolScreenAccessDenied, ToolScreenAccessUnavailable } from '@/app/api/agents/tools/router/screen-access';
+import { resolveAssistantSkillSelection } from '../skill-selection';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { start } from 'workflow/api';
@@ -29,9 +31,12 @@ jest.mock('../user-message-log', () => ({
 jest.mock('../publish-tool-overrides', () => ({ normalizePublishToolOverrides: jest.fn(() => ({})) }));
 jest.mock('../skill-selection', () => {
   const { z } = jest.requireActual('zod');
-  return { assistantSkillSelectionSchema: z.object({}), approvedCommunityImport: () => null,
-    resolveAssistantSkillSelection: async () => ({ skill_mode: 'auto', skills: [] }) };
+  return { assistantSkillSelectionSchema: z.object({ skill_mode: z.enum(['auto','required']).default('auto'), skill_slugs: z.array(z.string()).default([]) }), approvedCommunityImport: () => null,
+    resolveAssistantSkillSelection: jest.fn(async () => ({ skill_mode: 'auto', skills: [] })) };
 });
+jest.mock('@/app/api/agents/tools/router/screen-access', () => ({
+  ...jest.requireActual('@/app/api/agents/tools/router/screen-access'), assertToolScreenAccess: jest.fn(),
+}));
 jest.mock('@/lib/security/site-access', () => ({ canAccessSite: jest.fn() }));
 jest.mock('@/lib/services/site-skill-access', () => ({ isSiteSkillManager: jest.fn() }));
 jest.mock('@/lib/security/tool-request-principal', () => ({ canToolPrincipalAccessSite: jest.fn(), resolveToolRequestPrincipal: jest.fn() }));
@@ -71,6 +76,19 @@ beforeEach(() => {
     returnValue: Promise.resolve({ assistant_response: 'Answer' }) });
 });
 afterEach(() => jest.restoreAllMocks());
+
+it.each([new ToolScreenAccessDenied(), new ToolScreenAccessUnavailable()])(
+  'does not load or start a required skill without verified access ($code)', async error => {
+    jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({ internal: false, userSession: true, userId: USER, siteId: null });
+    jest.mocked(assertToolScreenAccess).mockRejectedValueOnce(error);
+    const result = await POST(request({ ...payload, skill_mode: 'required', skill_slugs: ['writer'] }));
+    expect(assertToolScreenAccess).toHaveBeenCalledWith('skill_lookup', { siteId: SITE, userId: USER });
+    expect(result.status).toBe(error.status);
+    expect(await result.json()).toMatchObject({ execution_started: false, error: { code: error.code } });
+    expect(resolveAssistantSkillSelection).not.toHaveBeenCalled();
+    expect(insertUserActionLog).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
 
 it('persists a fresh turn before workflow start and sends its ID through the SSE acknowledgement', async () => {
   const response = await POST(request(payload));

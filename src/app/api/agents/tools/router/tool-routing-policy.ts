@@ -150,7 +150,7 @@ export function routerContract(schemaGuidance: string, host?: string) {
     'Unknown tool: use action="search" with an intent query or action="list" to browse permitted names by category. Discovery does not execute a tool.',
     'On fix_arguments with executed=false and effectStarted=false, correct the call in the same scope and continue. automatic_retry=false means do not replay unchanged, not that access was denied. If the outcome is uncertain, verify it before any new call.',
     '',
-    'Core planning/sandbox/requirement tools (instance_plan, requirement_status, requirements, sandbox_*, skill_lookup) are NOT routed here — they are always directly available.',
+    'Core planning, sandbox, requirement and skill tools are NOT routed here. Call them only if present in the direct tool list.',
   ].join('\n');
 
   const actions = ['list', 'search', 'describe', 'call'];

@@ -191,6 +191,22 @@ export async function POST(request: NextRequest) {
       if (!isManager) return NextResponse.json({ error: 'Site manager access required to import skills' }, { status: 403 });
       approvedImport = { ...requestedImport, userId: trustedImportUserId };
     }
+    // Required skills are embedded in the prompt, outside the tool catalog.
+    // Never silently downgrade an explicit selection to an automatic Ask.
+    if (!principal.internal && parsedBody.skill_mode === 'required') {
+      const { assertToolScreenAccess, ToolScreenAccessDenied, ToolScreenAccessUnavailable } =
+        await import('@/app/api/agents/tools/router/screen-access');
+      try {
+        await assertToolScreenAccess('skill_lookup', { siteId: selectionSiteId, userId: verifiedUserId ?? undefined });
+      } catch (error) {
+        if (!(error instanceof ToolScreenAccessDenied || error instanceof ToolScreenAccessUnavailable)) throw error;
+        return NextResponse.json({ success: false, execution_started: false, error: {
+          code: error.code, message: error instanceof ToolScreenAccessDenied
+            ? 'Skills access is required. Remove the selected skills or ask an administrator for access.'
+            : 'Skills access could not be verified. Try again later.',
+        } }, { status: error.status });
+      }
+    }
     let selectedSkills;
     try {
       selectedSkills = await resolveAssistantSkillSelection(selectionSiteId, parsedBody);

@@ -130,7 +130,7 @@ function routedArgumentFailure(tool: RoutedTool, issue: ToolArgumentIssue) {
 }
 
 /** Use only constant public errors here; never serialize the lookup failure. */
-function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAccessUnavailable, beforeDispatch: boolean) {
+export function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAccessUnavailable, beforeDispatch: boolean) {
   return {
     success: false, code: error.code, status: error.status,
     ...(error instanceof ToolScreenAccessUnavailable ? { recoverable: error.recoverable } : {}),

@@ -12,6 +12,7 @@ import { updateSiteSettingsTool } from '@/app/api/agents/tools/updateSiteSetting
 import { webSearchTool } from '@/app/api/agents/tools/webSearch/assistantProtocol';
 import {
   routeTools,
+  screenAccessFailure,
   type NativeTool,
   type RoutedTool,
 } from '@/app/api/agents/tools/router/assistantProtocol';
@@ -68,7 +69,10 @@ import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assis
 import { recordTool, type PlanRecordWriter } from '@/app/api/agents/tools/record/assistantProtocol';
 import { bindRequestTools, type ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
 import { createCanvasTools } from '@/app/api/agents/tools/canvas/assistantProtocol';
-import { guardToolScreen } from '@/app/api/agents/tools/router/screen-access';
+import {
+  canUseToolScreen, guardToolScreen, isScreenGuardRejection, loadToolScreenAccess,
+  ToolScreenAccessDenied, ToolScreenAccessUnavailable,
+} from '@/app/api/agents/tools/router/screen-access';
 import { workflowsTool } from '@/app/api/agents/tools/workflows/assistantProtocol';
 import { copywritingTool } from '@/app/api/agents/tools/copywriting/assistantProtocol';
 import { sendWhatsAppTool } from '@/app/api/agents/tools/sendWhatsApp/assistantProtocol';
@@ -332,6 +336,23 @@ function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: strin
     !salesContractNames.has(tool.name) && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas'), ...nativeTools], scope));
 }
 
+const skillTools = new Set(['skill_lookup', 'external_skill_lookup']);
+
+// The catalog is only a hint. The router still checks fresh permissions on
+// every invocation, including when access changes during a live conversation.
+function optionalSkill(tool: RoutedTool): RoutedTool {
+  if (!skillTools.has(tool.name)) return tool;
+  return { ...tool, async execute(...args: Parameters<RoutedTool['execute']>) {
+    try { return await tool.execute(...args); }
+    catch (error) {
+      // A failed import or any other post-dispatch error must not look like a safe denial.
+      if (!isScreenGuardRejection(error) ||
+          !(error instanceof ToolScreenAccessDenied || error instanceof ToolScreenAccessUnavailable)) throw error;
+      return { ...screenAccessFailure(error, true), hint: 'Do not retry skill lookup. Continue without it or explain the limitation if essential.' };
+    }
+  } };
+}
+
 /**
  * Builds a lazy connector gateway before host decorators. Key presence never
  * grants access; only an explicitly admitted interactive host can resolve it.
@@ -420,6 +441,15 @@ export async function getInstanceAssistantTools(
   const resourceSets = !userId || connectorIdHint || approvedImport ? []
     : candidate && interactiveAction && !agentType ? bindRequestTools({siteId,userId,instanceId,actionId:interactiveAction.actionId},candidate)
     : run ? createCanvasTools({siteId,userId,instanceId},run) : [];
-  return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools,
-    [...controls, ...support, ...channelSetup, ...contracts, ...recruitment, ...resourceSets]);
+  const scope = { siteId, userId };
+  const nativeTools = [...controls, ...support, ...channelSetup, ...contracts, ...recruitment, ...resourceSets];
+  if (connectorHost !== 'assistant' || !definitions.some(tool => skillTools.has(tool.name))) {
+    return routeAssistantCatalog(definitions, scope, decorateHostTools, nativeTools);
+  }
+  const access = await loadToolScreenAccess(scope).catch(error => {
+    if (error instanceof ToolScreenAccessUnavailable) return null;
+    throw error;
+  });
+  const visible = definitions.filter(tool => !skillTools.has(tool.name) || canUseToolScreen(tool.name, access));
+  return routeAssistantCatalog(visible, scope, decorateHostTools, nativeTools).map(optionalSkill);
 }

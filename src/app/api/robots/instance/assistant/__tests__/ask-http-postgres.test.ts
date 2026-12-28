@@ -14,6 +14,7 @@ jest.mock('@/lib/security/assistant-instance-access', () => ({ assistantInstance
 jest.mock('@/lib/connectors/account-access', () => ({ getVisibleConnector: async () => ({}) }));
 jest.mock('@/lib/security/site-access', () => ({}));
 jest.mock('@/lib/services/site-skill-access', () => ({}));
+jest.mock('@/app/api/agents/tools/router/screen-access', () => ({ assertToolScreenAccess: async () => {} }));
 jest.mock('../execution-routing', () => ({ admitAssistantRouting: async () => ({}), validateAssistantInferenceAdmission: async () => true }));
 jest.mock('../skill-selection', () => {
   const { z } = jest.requireActual('zod');

@@ -431,6 +431,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     options.enforceSingleTurn = true;
   }
 
+  if (interactive && !privateTurn && !fullTools.some(tool => tool.name === 'skill_lookup')) {
+    options.system_prompt += '\nSKILL ACCESS: Skill lookup is unavailable for this turn. Ignore any instruction to search, load or import skills, including via other tools. Continue with permitted tools and the information already provided. If a missing skill is essential, explain the limitation to the user instead of retrying or inventing its contents.';
+  }
   if (fullTools.some(tool => tool.name === TECHNICAL_SUPPORT_TOOL_NAME)) {
     options.system_prompt += `\n${TECHNICAL_SUPPORT_INSTRUCTION}`;
   }

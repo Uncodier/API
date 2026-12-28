@@ -381,10 +381,10 @@ Most capabilities (media, messaging, CRM, commerce, social, content, infra, rese
 - Examples: calendars, catalog_commerce, checkout, quotations, generate_image, sendEmail, leads, sales, publish, content, webSearch — ALL live behind tools. The router is the only way to reach them.
 - PUBLISHING CONTENT: The \`publish\` tool is multi-channel. You MUST combine compatible content across networks into a SINGLE tool call, but make SEPARATE calls if the content differs significantly between channels (e.g. short tweet vs newsletter).
 - For Makinari team members, working hours, native calendars or reservable services: \`tools\` → \`calendars\` \`action="list"\`. Do not guess tool names for horarios.
-- Core tools like instance_plan, requirement_status, requirements, and skill_lookup are directly available and NOT routed.`;
+- Core tools like instance_plan, requirement_status, requirements, and skill_lookup are NOT routed. Use only those in the direct tool list.`;
 
   const skillLookupInstruction = directExecution ? `
-SKILL DISCOVERY (skill_lookup): Use relevant skills when their guidance helps the task. Skills explicitly selected for this request remain required. Do not block an unrelated task on a skill search or invent missing instructions.` : `
+SKILL DISCOVERY (skill_lookup): All lookup instructions apply only if the tool is available and permitted. Use relevant skills when their guidance helps the task. Skills explicitly selected for this request remain required. Do not block an unrelated task on a skill search or invent missing instructions.` : `
 🧠 SKILL DISCOVERY (skill_lookup):
 For any non-trivial request (especially catalog, commerce, products, quotes, checkout, reservations, slots, expenses, salaries), you MUST call \`skill_lookup\` with \`action="search"\` using English keywords (e.g. "catalog products marketplace commerce reservations slots checkout" or "expense salary payroll transactions"), then \`action="get"\` for matches such as "makinari-commerce" or "makinari-expenses".
 Follow the loaded SKILL.md playbooks before calling tools via \`tools\`. \`skill_lookup\` is directly available (not routed).`;
