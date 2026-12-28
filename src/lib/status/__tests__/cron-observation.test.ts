@@ -52,6 +52,7 @@ const mocks: Record<string, Record<string, unknown>> = {
   '@/lib/services/robot-instance/assistant-respawn': { countRecentRespawns: businessCall, evaluateInstanceStall: businessCall, LOOKBACK_MS: 60_000, spawnSilentContinueWorkflow: businessCall },
   '@/lib/services/workflow-robot/plan-ownership': { isRespawnManagedPlan: businessCall, isWorkflowManagedPlan: businessCall },
   '@/lib/services/robot-instance/pending-work': { processPendingWorkTick: businessCall },
+  '@/lib/services/robot-instance/queue-reconciliation': { reconcileQueue: businessCall },
   '@/lib/services/record-embedding-worker': { processRecordEmbeddingsById: businessCall },
 };
 for (const [name, exports] of Object.entries(mocks)) jest.unstable_mockModule(name, () => exports);

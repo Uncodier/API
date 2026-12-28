@@ -12,6 +12,7 @@ import * as publicSchema from '@/lib/tools/public-input-schema';
 import * as routingPolicy from '@/app/api/agents/tools/router/tool-routing-policy';
 import * as searchContext from '@/app/api/agents/tools/router/search-context';
 import * as connectorObservation from '@/lib/connectors/connector-observation';
+import * as historicalToolReference from '@/lib/connectors/historical-tool-reference';
 import * as instanceLogProjection from '@/lib/connectors/instance-log-projection';
 import * as connectorResolver from '@/lib/connectors/tool-resolver';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
@@ -25,6 +26,7 @@ const reader = loadRuntimeModule<typeof import('@/lib/services/robot-instance/in
   'src/lib/services/robot-instance/instance-history-reader.ts', {
     zod: { z }, '@/lib/database/supabase-client': { supabaseAdmin: { from } },
     '@/lib/connectors/connector-observation': connectorObservation,
+    '@/lib/connectors/historical-tool-reference': historicalToolReference,
     '@/lib/connectors/instance-log-projection': instanceLogProjection,
     '@/lib/services/workflow-robot/procurement-access': {
       canReadProcurementWorkflowInstanceAsActor: async () => true,
