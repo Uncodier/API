@@ -26,7 +26,9 @@ const foundation = `
   create schema attendance_private;
   create table attendance_private.pay_calendars(site_id uuid primary key,zone text,currency text);
   create table attendance_private.pay_terms(site_id uuid,id uuid primary key,employee_id uuid,starts date,ends date,rate numeric);
-  create table public.attendance_employees(site_id uuid,id uuid,display_name text,primary key(site_id,id));
+  create table public.attendance_employees(site_id uuid,id uuid,display_name text,employment_active boolean default true,location_id uuid,primary key(site_id,id));
+  create table attendance_private.invites(site_id uuid,email text,employee_id uuid);
+  create table attendance_private.pay_templates(site_id uuid,label text,id uuid);
   -- Record scheduling without a background worker or wall-clock sleep. Tests
   -- execute the installed job command as the migration owner to prove cleanup.
   create schema cron;
@@ -68,7 +70,13 @@ const directory = `
       '${privateText}'::text,'${privateText}'::text,null::uuid,false,true; end $$;
   create function attendance_hr_roster(uuid,jsonb,boolean) returns jsonb language plpgsql security definer as $$ begin
     perform fixture.check_actor($1);
-    if $3 then insert into fixture.effects values ('roster',$2); end if;
+    if $3 then
+      insert into fixture.effects values ('roster',$2);
+      if $2->0->>'name'='Direct hire' then
+        insert into public.attendance_employees values ($1,'${location}','Direct hire',true,null);
+        insert into attendance_private.invites values ($1,$2->0->>'email','${location}');
+      end if;
+    end if;
     return (select jsonb_agg(case when value->>'email' is null then 'missing_email'
       when $3 then 'created' else 'new' end order by n) from jsonb_array_elements($2) with ordinality r(value,n)); end $$;
   create function hr_contracts(uuid,text,text,integer,uuid) returns jsonb language plpgsql security definer as $$ begin
@@ -134,11 +142,12 @@ async function install(exec) {
   // Install the existing server-owned session guard, not a same-name trigger stub.
   await exec(await readFile(protectedSessionMigration, 'utf8'));
   await exec(await readFile(migration, 'utf8'));
+  await exec(await readFile(new URL('20261227172000_hr_onboard.sql',migration),'utf8'));
 }
 before(() => install(sql => db.exec(sql)));
 after(async () => { await db.close(); });
 const seed = `truncate hr_mcp_previews,fixture.effects,fixture.fault,instance_logs,remote_instances,site_members,sites,site_ownership,auth.users;
-    truncate attendance_private.pay_terms,attendance_private.pay_calendars,public.attendance_employees;
+    truncate attendance_private.pay_terms,attendance_private.pay_calendars,public.attendance_employees,attendance_private.invites,attendance_private.pay_templates;
     insert into attendance_private.pay_calendars values ('${site}','UTC','USD');
     insert into attendance_private.pay_terms values ('${site}','${contract}','${employee}','2025-01-01','9999-12-31',9999);
     insert into public.attendance_employees values ('${site}','${employee}','${privateText}');
@@ -314,6 +323,33 @@ async function preview(op,items) {
   return result.confirmation_message;
 }
 const assignment = {template_id:randomUUID(),employee_id:employee,starts:'2026-02-01',ends:null,rate:12.34,reason:privateText};
+
+test('onboard locks a new direct hire to reviewed terms, rolls back both writes and consumes consent once',async()=>{
+  const row={name:'Direct hire',email:`${randomUUID()}@example.invalid`,branch:null,template:'Reviewed',
+    starts:'2027-01-01',ends:null,rate:15,reason:privateText};
+  await db.query('insert into attendance_private.pay_templates values ($1,$2,$3)',[site,row.template,assignment.template_id]);
+  const onboard=(id,items,role='service_role')=>as(role,async tx=>(await tx.query(dispatchSql.replace('hr_mcp_dispatch','hr_mcp_onboard'),
+    [site,actor,instance,id,'contracts.onboard',items && JSON.stringify(items),items===null])).rows[0].result);
+  await assert.rejects(onboard(action,[row],'authenticated'),{code:'42501'});
+  await assert.rejects(onboard(action,[{...row,employee_id:employee}]),{code:'22023'});
+  const preview=await onboard(action,[row]);
+  assert.match(preview.confirmation_message,/^Confirm HR contracts\.onboard \(1\): /);
+  assert.deepEqual(await effects(),[]);
+  await assert.rejects(onboard(await addAction('yes'),null),{code:'42501'});
+  const id=await addAction(preview.confirmation_message);
+  await db.exec("update site_members set role='admin'");
+  await assert.rejects(onboard(id,null),{code:'42501'});
+  await db.exec("update site_members set role='owner'");
+  await db.query('insert into fixture.fault values ($1)',[location]);
+  await assert.rejects(onboard(id,null),{code:'22023'});
+  assert.deepEqual(await effects(),[]);
+  await db.exec('delete from fixture.fault');
+  assert.deepEqual(await onboard(id,null),{results:[{outcome:'created'}]});
+  const writes=await effects();
+  assert.deepEqual(writes.map(v=>v.kind),['roster','contract']);
+  assert.deepEqual(writes[1].args,[site,assignment.template_id,location,row.starts,null,row.rate,privateText]);
+  await assert.rejects(onboard(id,null),{code:'42501'});
+});
 
 test('only a later protected confirmation can consume exact stored rows; apply accepts SQL NULL, never caller payloads', async () => {
   const op = 'contracts.assign_template', items = [assignment,{...assignment,employee_id:randomUUID()}];

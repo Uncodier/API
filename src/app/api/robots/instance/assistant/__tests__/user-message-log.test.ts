@@ -235,6 +235,23 @@ describe('setUserMessageStatus', () => {
     expect(update.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
   });
 
+  it.each(['ack lost','not committed','cancelled'])('reconciles only the live completion write: %s', async mode => {
+    const turnId=randomUUID(), revision=randomUUID();
+    const details={status:'running',assistant_recovery:{revision,turnId,respawnCount:0,inFlight:true,inFlightKind:'turn',
+      execution:{executionMode:'direct',callerSource:'interactive'}}};
+    const first=createChain({error:{message:'transport'}}), read=createChain(), second=createChain({data:{id:'log'}});
+    read.maybeSingle.mockImplementation(async () => ({data:{details:mode==='ack lost'?first.update.mock.calls[0][0].details:
+      {...details,status:mode==='cancelled'?'cancelled':'running'}}}));
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(first)
+      .mockReturnValueOnce(read).mockReturnValue(second);
+    expect(await setUserMessageStatus('log','completed',0,undefined,undefined,turnId)).toBe(mode!=='cancelled');
+    expect(second.update).toHaveBeenCalledTimes(mode==='not committed'?1:0);
+    if (mode==='not committed') {
+      expect(second.update.mock.calls).toEqual(first.update.mock.calls);
+      expect(second.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
+    }
+  });
+
   it('refuses an older live completion after a different turn acquired the same generation', async () => {
     const snapshot = {respawnCount:0,revision:randomUUID(),inFlight:true,inFlightKind:'turn',turnId:randomUUID(),
       execution:{executionMode:'direct',callerSource:'interactive'}};

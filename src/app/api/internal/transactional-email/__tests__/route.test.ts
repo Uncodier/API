@@ -22,6 +22,21 @@ beforeEach(() => {
 });
 afterEach(() => { process.env = original; });
 
+it('delivers only pinned private links or bounded codes without document attachments', async () => {
+  const sendNotice = (purpose: string, value: string) => POST(new Request('https://api.example.test/api/internal/transactional-email', {
+    method:'POST', headers:{'x-api-key':key,'content-type':'application/json'},
+    body:JSON.stringify({kind:'contract',purpose,value,to:'recipient@example.test',operationId:randomUUID()}),
+  }));
+  process.env.CONTRACTS_APP_ORIGIN = 'https://workspace.example.test';
+  const token = randomUUID();
+  expect((await sendNotice('invite','https://other.example.test')).status).toBe(400);
+  expect((await sendNotice('verify',token)).status).toBe(400);
+  expect((await sendNotice('invite',token)).status).toBe(202);
+  expect(send.mock.calls[0][0].text).toContain(`/sign#${token}`);
+  expect(send.mock.calls[0][0].attachments).toBeUndefined();
+  expect((await sendNotice('verify','12345678')).status).toBe(202);
+});
+
 it('rejects non-service requests and fails closed without Zavu', async () => {
   expect((await post({}, randomUUID())).status).toBe(403);
   delete process.env.TRANSACTIONAL_EMAIL_PROVIDER;

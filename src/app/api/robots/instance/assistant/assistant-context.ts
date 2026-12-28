@@ -425,7 +425,7 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     toolsRouterInstruction,
     skillLookupInstruction,
     procurementSkillInstruction,
-    !instanceNodeId && !requirementExecution && 'For HR/RRHH employee rosters, employment contracts, attendance or corrections, load skill_lookup action="get" skill_name="makinari-rrhh". Discover the native hr tools; if unavailable, use the HR UI, never substitute CRM, transactions or an external connector.',
+    !instanceNodeId && !requirementExecution && 'For HR/RRHH, recruitment, jobs, hiring, employee rosters, employment contracts, attendance or corrections, load skill_lookup action="get" skill_name="makinari-rrhh". For customer contracts and signing use "makinari-commerce". Discover native tools; never substitute CRM, transactions, email or external connectors for HR or signing. A preview or review link is not a completed action.',
     MOTION_DESIGN_INSTRUCTION,
     fileDeliveryInstruction,
     requiredSkillsPrompt(selectedSkills),

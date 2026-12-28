@@ -8,7 +8,7 @@ import { POST } from '@/app/api/robots/instance/pending-work/send-now/route';
 
 jest.mock('workflow/api', () => ({ start: jest.fn() }));
 jest.mock('@/lib/security/assistant-instance-access', () => ({ assistantUserDatabase: jest.fn() }));
-jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn() } }));
+jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn(), rpc: jest.fn() } }));
 jest.mock('@/lib/security/tool-request-principal', () => ({ canToolPrincipalAccessSite: async () => true }));
 jest.mock('@/app/api/robots/instance/assistant/workflow', () => ({ runAssistantWorkflow: async () => {} }));
 jest.mock('@/app/api/robots/instance/assistant/execution-routing', () => ({ admitAssistantRouting: async () => undefined }));
@@ -157,6 +157,26 @@ test.each([false, true])('dispatches stored work once; interrupts only an explic
   expect((await send(base)).status).toBe(404); expect(start).toHaveBeenCalledTimes(1);
 });
 
+test.each([true,false])('owner Ask capability alone is not execution; the serialized plan check decides: %s', async allowed => {
+  const f = fixture(), d = plain();
+  Object.assign(d, { plan_control_session: true });
+  Object.assign(d.assistant_recovery.execution, { catalogUserSession: true });
+  f.running({}, d);
+  (supabaseAdmin.rpc as jest.Mock).mockImplementation((name: string, args: Record<string,unknown>) => {
+    if (name === 'bind_queue_run') return { abortSignal: async () => ({ data:true }) };
+    expect(name).toBe('settle_queue_action');
+    expect(args).toEqual({p_site:site,p_instance:instance,p_actor:actor,p_action:action,p_pending:pending,
+      p_claimed:f.rows.instance_pending_work[0].claimed_at,p_status:'cancelled',p_revision:d.assistant_recovery.revision});
+    if (allowed) d.status = 'cancelled';
+    return { data:allowed };
+  });
+  const res = await send(target);
+  expect(res.status).toBe(allowed ? 200 : 409);
+  expect(start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(f.rows.instance_pending_work[0].status).toBe(allowed ? 'sent' : 'pending');
+  expect(f.writes.every(w => w.table === 'instance_pending_work')).toBe(true);
+});
+
 test('losing the queue claim to a concurrent worker has zero cancellation or dispatch effects', async () => {
   const f = fixture(); f.running();
   f.beforeWrite((table, patch) => { if (table === 'instance_pending_work' && patch.status === 'claimed') f.rows[table][0].status = 'claimed'; });
@@ -190,4 +210,13 @@ test('an authoritative plan holder rejecting a racing insert leaves it queued wi
   const f = fixture(); f.insert.mockRejectedValueOnce(new Error('plan_execution_busy'));
   expect((await send(base)).status).toBe(409);
   expect(f.writes.map(w => w.patch.status)).toEqual(['claimed','pending']); expect(start).not.toHaveBeenCalled();
+});
+
+test('a confirmed stop followed by a competing plan admission restores only the unstarted queue item', async () => {
+  const f = fixture(); f.running();
+  f.insert.mockRejectedValueOnce(new Error('plan_execution_busy'));
+  expect((await send(target)).status).toBe(409);
+  expect(f.rows.instance_logs[0].details.status).toBe('cancelled');
+  expect(f.rows.instance_pending_work[0].status).toBe('pending');
+  expect(start).not.toHaveBeenCalled();
 });

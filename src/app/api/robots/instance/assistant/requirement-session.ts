@@ -25,6 +25,8 @@ export interface RequirementAssistantSliceInput {
   redact: (value: string) => string;
   signal: AbortSignal;
   assertExecution: () => Promise<void>;
+  /** The execution boundary itself renews the session immediately after this check. */
+  assertRunBeforeLease?: () => Promise<void>;
   context?: string;
   currentObjective?: string;
   getContext?: () => Promise<string>;
@@ -50,7 +52,7 @@ async function runRoutedRequirementAssistantSlice(input: RequirementAssistantSli
       (environment === 'workspace' && !input.workspace)) throw new Error('Requirement environment mismatch');
   const adapter = createRequirementExecutionBoundary({
     session, store: input.store, owner: input.owner, run, artifacts: input.artifacts,
-    redact: input.redact, assertActive: input.assertExecution, signal: input.signal, tools: input.tools,
+    redact: input.redact, assertActive: input.assertRunBeforeLease ?? input.assertExecution, signal: input.signal, tools: input.tools,
     writeLog: event => writeRequirementInstanceLog(run, event, input.redact),
     readLegacyFinishGeneration: (key, callId) => readLegacyFinishGeneration(run, key, callId),
     onCheckpoint: input.onCheckpoint,

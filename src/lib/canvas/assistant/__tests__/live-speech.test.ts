@@ -63,7 +63,7 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{standal
   const rpc=jest.fn(async(name:string,args:Record<string,any>)=>{
     if(name==='inspect_native_canvas')return state;
     if(name==='native_canvas_title')return [{canvas_id:id,title:'Take',head_version:13}];
-    if(name==='canvas_collection')return {permissions:{update:true,insert:true}};
+    if(name==='canvas_collection')return {permissions:{update:true,insert:true},items:[{canvas_id:id,title:'Take',head_version:saved.html?14:13}],next_cursor:null};
     if(name==='canvas_snapshot'){
       const version=args.p_version??(saved.html?14:13);
       const body=version===14?saved.html:html;
@@ -214,18 +214,19 @@ it('saves captions with interactive speech alone, without enabling background me
     {operation_id:jest.mocked(transcribeAudioBuffer).mock.calls[0][0].operationId});
   expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][1]?.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT).toBe(model);
 });
-it.each([`Caption /canvas/${id}`, 'Caption "Take"'])('uses a verified standalone target without an editor: %s',async message=>{
+it.each([`Caption /canvas/${id}`, 'Caption "Take"','Caption Take','Caption my only Canvas'])('uses a verified standalone target without an editor: %s',async message=>{
   const f=fixture('classic',{standalone:true,message});
   if(message.includes('Take'))await f.call('resolve_canvas_by_title',{title:'Take'});
+  if(message.includes('only'))await f.call('list_canvases',{});
   expect(await f.find('transcribe_canvas_video')).toBeUndefined();
   await f.call('read_canvas',{canvas_id:id,version:13});
   await expect(f.run()).resolves.toMatchObject({receipt:{version:14}});
   expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
 });
-it('never bills a model-selected title or a historical link',async()=>{
+it('never bills for discovery, a partial match or a historical link',async()=>{
   for(const message of ['Find my video',`Inspect /canvas/${id}?version=13`]) {
     const f=fixture('classic',{standalone:true,message});
-    if(!message.includes('/canvas/'))await f.call('resolve_canvas_by_title',{title:'Take'});
+    if(!message.includes('/canvas/'))await f.call('list_canvases',{query:'Ta'});
     await f.call('read_canvas',{canvas_id:id,version:13});
     expect(await f.find('transcribe_canvas_video')).toBeUndefined();
   }

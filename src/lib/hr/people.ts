@@ -12,6 +12,15 @@ const rosterRow = z.object({
   branch: uuid.nullable(),
 }).strict();
 
+const terms = {
+  starts: day,
+  ends: day.nullable().describe('Last effective day, or null for open-ended terms.'),
+  rate: z.number().positive().max(10000000).multipleOf(0.0001),
+  reason: z.string().trim().min(1).max(200),
+};
+const validDates = (row: { starts: string; ends: string | null }) => row.ends === null || row.ends >= row.starts;
+const dateError = { path: ['ends'], message: 'End date cannot precede the start date.' };
+
 export const peopleTools = {
   hr_employees: {
     description: 'Count matching employee directory entries on a page, or preflight and import an HR-only roster. Preflight the entire batch first. Import creates new employees, skips existing matches, and rolls back the entire batch on any other outcome. It does not grant attendance access.',
@@ -28,7 +37,7 @@ export const peopleTools = {
     },
   },
   hr_contracts: {
-    description: 'Count contracts on a page by status, or assign previously reviewed terms using a known template and employee ID. Assignment requires explicit dates, rate and audit reason. Consult the private Contracts screen for individual records.',
+    description: 'Owner only. Count employment contracts or assign reviewed terms to an existing employee by ID. Explicit dates, rate and audit reason required. No signature delivery.',
     readActions: ['list'],
     actions: {
       list: z.object({
@@ -38,13 +47,10 @@ export const peopleTools = {
       assign_template: z.object({
         template_id: uuid,
         employee_id: uuid,
-        starts: day,
-        ends: day.nullable().describe('Last effective day, or null for open-ended terms.'),
-        rate: z.number().positive().max(10000000).multipleOf(0.0001),
-        reason: z.string().trim().min(1).max(200),
-      }).strict().refine(row => row.ends === null || row.ends >= row.starts, {
-        path: ['ends'], message: 'End date cannot precede the start date.',
-      }),
+        ...terms,
+      }).strict().refine(validDates, dateError),
+      onboard: rosterRow.extend({ email: z.string().trim().email().max(254).toLowerCase(),
+        template: z.string().trim().min(1).max(80), ...terms }).strict().refine(validDates, dateError),
     },
   },
 } as const;
@@ -67,5 +73,6 @@ export const peopleResults = {
   hr_contracts: {
     list: z.object({ page_count: z.number().int().min(0).max(50) }).strict(),
     assign_template: z.object({ contract_id: uuid }).strict(),
+    onboard: z.object({ outcome: z.literal('created') }).strict(),
   },
 } satisfies { [K in keyof typeof peopleTools]: Record<keyof typeof peopleTools[K]['actions'], z.ZodTypeAny> };

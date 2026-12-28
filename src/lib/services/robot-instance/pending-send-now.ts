@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { parseRecoverySnapshot, type AssistantRecoverySnapshot } from './assistant-recovery-schema';
+import { queueCheckpoint } from './queue-checkpoint';
+import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { claimPendingWork, finishPendingClaim, isPendingAdmissionBusy, startPendingAssistant } from './pending-work';
 
 const failures = {
@@ -19,23 +20,6 @@ type Db = Pick<SupabaseClient, 'from' | 'rpc'>;
 const uuid = z.string().uuid();
 const busy = () => new PendingSendError('busy');
 
-// A snapshot proves which executor owns this turn. A running status or a log ID alone does not.
-function quiescentRevision(details: Record<string, unknown>) {
-  if (details.status !== 'running' || details.prompt_source !== 'assistant_route' || details.execution_mode !== 'direct' ||
-      ['plan_control_session','instance_node_id','plan_id','step_id','requirement_id','gear_independent_turn','ask_linked_record_ids'].some(k => details[k] != null)) throw busy();
-  let snapshot: AssistantRecoverySnapshot;
-  try { snapshot = parseRecoverySnapshot(details.assistant_recovery); } catch { throw busy(); }
-  const host = snapshot.execution;
-  if (snapshot.inFlight || snapshot.inFlightKind || snapshot.requestHandoff || snapshot.respawnCount !== 0 || snapshot.lease_token || snapshot.stepRetry ||
-      snapshot.settledRecovery || snapshot.settledTurnPending || snapshot.conversationOnly || snapshot.continuation ||
-      snapshot.waitingPlanId || snapshot.retryNotBefore || snapshot.restrictedTurnEvidence || snapshot.uncertainToolEffect || snapshot.interruptionContext ||
-      snapshot.toolObservations?.some(o => o.outcome !== 'returned') || host.executionMode !== 'direct' ||
-      !['background','interactive'].includes(host.callerSource ?? '') || host.agentType || host.instanceNodeId || host.resumePlanId ||
-      host.connectorIdHint || host.userPhone || host.approvedImport || host.toolOverrides || host.customTools.length ||
-      host.useSdkTools || (host.expectedResultsAmount ?? 1) !== 1) throw busy();
-  return snapshot.revision;
-}
-
 async function targetIfSafe(db: Db, scope: Scope, target?: string) {
   // No latest-log fallback. Two active owners cannot be resolved by sending a queue item.
   const { data, error } = await db.from('instance_logs').select('id,user_id')
@@ -49,7 +33,9 @@ async function targetIfSafe(db: Db, scope: Scope, target?: string) {
     .eq('log_type','user_action').eq('trusted_user_action', true).eq('details->>status','running').maybeSingle();
   if (found.error) throw new PendingSendError('unconfirmed');
   if (found.data?.id !== target || !found.data.details || found.data.command_id || found.data.step_id || found.data.parent_log_id) throw busy();
-  return { id: target, details: found.data.details, revision: quiescentRevision(found.data.details) };
+  const revision = queueCheckpoint(found.data.details);
+  if (!revision) throw busy();
+  return { id: target, details: found.data.details, revision };
 }
 
 /** The client is bound to the same verified bearer used to derive actorId, not the service role. */
@@ -75,18 +61,33 @@ export async function sendPendingWorkNow(db: Db, actorId: string, instanceId: st
   await targetIfSafe(db, scope, target); // Busy/missing/foreign target: leave the queue entry untouched.
   const claimed = await claimPendingWork({ id: pendingId, ...scope }, db);
   if (!claimed) throw new PendingSendError('unavailable');
-  let stopAttempted = false, dispatchAttempted = false;
+  let stopUnconfirmed = false, dispatchAttempted = false;
   try {
     const running = await targetIfSafe(db, scope, target);
-    if (running) {
-      stopAttempted = true;
+    if (running?.details.plan_control_session === true) {
+      // Only after the bearer-scoped grant, claimed row and exact action have
+      // been verified. Serialize with plan_control under the same parent lock.
+      stopUnconfirmed = true;
+      const result = await supabaseAdmin.rpc('settle_queue_action', {
+        p_site: scope.site_id, p_instance: instanceId, p_actor: actorId, p_action: running.id,
+        p_revision: running.revision, p_status: 'cancelled', p_pending: claimed.id, p_claimed: claimed.claimed_at,
+      });
+      // A missing RPC is a definitive pre-write refusal during rolling deploys.
+      if (result.error?.code === 'PGRST202') { stopUnconfirmed = false; throw busy(); }
+      if (result.error || typeof result.data !== 'boolean') throw new PendingSendError('unconfirmed');
+      stopUnconfirmed = false;
+      if (!result.data) throw busy();
+      await targetIfSafe(db, scope);
+    } else if (running) {
+      stopUnconfirmed = true;
       const stopped = await db.from('instance_logs').update({ details: { ...running.details, status: 'cancelled' } })
         .eq('id', running.id).eq('site_id', scope.site_id).eq('instance_id', instanceId).eq('user_id', actorId)
         .eq('log_type','user_action').eq('trusted_user_action', true).eq('details->>status','running')
         .eq('details->assistant_recovery->>revision', running.revision).select('id').maybeSingle();
       if (stopped.error) throw new PendingSendError('unconfirmed');
-      if (!stopped.data) { stopAttempted = false; throw busy(); } // CAS lost; no cancellation applied.
+      if (!stopped.data) { stopUnconfirmed = false; throw busy(); } // CAS lost; no cancellation applied.
       if (stopped.data.id !== running.id) throw new PendingSendError('unconfirmed');
+      stopUnconfirmed = false;
       await targetIfSafe(db, scope);
     }
     dispatchAttempted = true;
@@ -94,9 +95,10 @@ export async function sendPendingWorkNow(db: Db, actorId: string, instanceId: st
     await finishPendingClaim(claimed, 'sent', db);
     return { cancelled_log_id: running?.id ?? null, pending_id: claimed.id };
   } catch (error) {
-    // A lost write/Workflow acknowledgement remains claimed. Never turn an uncertain send into a duplicate.
-    if (!stopAttempted && (!dispatchAttempted || isPendingAdmissionBusy(error))) await finishPendingClaim(claimed, 'pending', db);
-    if (!stopAttempted && isPendingAdmissionBusy(error)) throw busy();
+    // A confirmed stop is not a dispatch. A competing owner can still win the
+    // slot before INSERT. Never release on a lost stop, INSERT or start ACK.
+    if (!stopUnconfirmed && (!dispatchAttempted || isPendingAdmissionBusy(error))) await finishPendingClaim(claimed, 'pending', db);
+    if (!stopUnconfirmed && isPendingAdmissionBusy(error)) throw busy();
     throw error;
   }
 }

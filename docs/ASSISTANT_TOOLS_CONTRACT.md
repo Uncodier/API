@@ -67,6 +67,8 @@ tools {"action":"call","name":"deliver_file","args":"{\"action\":\"create\",\"na
 
 **Preserve both paths:** if the host exposes `write_cloud_file` directly, use its advertised schema directly, without wrapping it in `tools`. Do not call both paths for one save. An on-demand tool missing from the initial function list is not necessarily unavailable. Use `tools` with `list` or `search` for unknown names and `describe` for a missing or changed schema. These are discovery options, not a compulsory four-step sequence. See [routing policy](../src/app/api/agents/tools/router/tool-routing-policy.ts), [skill discovery](../src/lib/cloud-files/__tests__/skill-discovery.test.ts) and [catalog tests](../src/app/api/robots/instance/assistant/__tests__/requirement-cloud-assistant-catalog.test.ts).
 
+Historical skill lookups are references, not procedure snapshots. Preserve the user’s instructions, lookup identity when safe and independent receipts. Omit old skill bodies and retired gateway examples from model-facing history. Consult the live catalog and fetch the current skill when needed, including after recovery. Do not rewrite the original audit log.
+
 #### Example B — Records and compositions: one conversation, multiple tools
 
 The [ordinary Ask regression](../src/lib/canvas/assistant/__tests__/ordinary-ask-flow.test.ts) exercises “List two Records, my compositions, then three Records.” The three independent calls use the same router and actor:

@@ -59,7 +59,7 @@ it.each(['timed edit','read only','uncertain journal','revoked after commit'] as
   const steps=assistantModel(provider,db.title,write);
   db.state.revokeAfterCommit=mode==='revoked after commit';
   db.state.journalAvailable=mode!=='uncertain journal';
-  const message=write?`Add timeline captions from the clip transcript to my Canvas "${db.title}".`:`What does the clip say in "${db.title}"? Do not edit it.`;
+  const message=write?`Add timeline captions from the clip transcript to my Canvas ${db.title}.`:`What does the clip say in "${db.title}"? Do not edit it.`;
   const response=await ask(message), wire=await response.text();
   expect(response.headers.get('content-type')).toBe('text/event-stream');
   assertStandby(instanceId,siteId,db.actor,db.state.actionId);

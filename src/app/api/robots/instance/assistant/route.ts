@@ -6,6 +6,7 @@ import { admitAssistantRouting, validateAssistantInferenceAdmission } from './ex
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
+import { bindQueueRun } from '@/lib/services/robot-instance/queue-reconciliation';
 import { runAssistantWorkflow } from './workflow';
 import { AskSubmissionError, claimAskSubmission, firstAskInstanceId } from './ask-submission';
 import { assistantResponseStream } from './response-stream';
@@ -297,6 +298,7 @@ export async function POST(request: NextRequest) {
       const run = await start(runAssistantWorkflow, [instanceId, '', siteId, verifiedUserId, [], false,
         undefined, undefined, undefined, undefined, undefined, undefined, undefined,
         { userMessageLogId: userAction.id, requestDeadline }]);
+      await bindQueueRun(userAction.id, run.runId, 'standby');
       if (createdRevision) scheduleNewAskTitle(request,{instanceId,siteId,userId:verifiedUserId,createdRevision},message);
       return requestBoundAsk(request, {siteId, instanceId, actorId:verifiedUserId, actionId:userAction.id,
         ownerProof, message, context:resourceContext, routing:executionRouting, selectedSkills,
@@ -327,6 +329,9 @@ export async function POST(request: NextRequest) {
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
     ]);
 
+    if (executionMode === 'direct' && !providedNodeId && !principal.internal) {
+      await bindQueueRun(userAction.id, workflowRun.runId, 'direct');
+    }
     if (createdRevision && catalogUserSession && verifiedUserId && !recordIds.length && !approvedImport) {
       scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
     }

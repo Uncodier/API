@@ -7,6 +7,7 @@ import { userMessageWithHostScreen } from './host-screen';
 import { RequestCatalog } from './request-catalog';
 import { runRequestAssistant, type RequestTurn } from './request-assistant';
 import type { LiveAsk } from './request-bound-ask';
+import type { SalesContractDispatch } from '@/lib/sales-contracts/tools';
 import type { AssistantContext } from './types';
 
 export async function prepareInteractiveContext(context:AssistantContext,input:LiveAsk,scope:AssistantRecoveryScope) {
@@ -24,7 +25,9 @@ export async function prepareInteractiveContext(context:AssistantContext,input:L
 
 /** Reuse the ordinary host's tool construction, file/requirement guards, and
  * private connector policy. Only the live executor can access document tools. */
-export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,protect:()=>void, pinned=false) {
+export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,protect:()=>void, pinned=false,
+  salesContracts?: SalesContractDispatch, recruitment?: import('@/lib/hr/recruitment').RecruitmentDispatch,
+  beforeOnboard?: () => Promise<void>) {
   const {context}=turn;
   const scope=context.recoveryScope;
   if (!scope?.turnId || scope.generation!==0 || scope.instanceId!==context.executionOptions.instance_id ||
@@ -38,6 +41,9 @@ export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,prote
   const result=await processAssistantTurn(context,[{role:'user',content}],undefined,{
     access: {
       siteId:scope.siteId, userId:scope.userId, instanceId:scope.instanceId, actionId:scope.userMessageLogId,
+      ...(!pinned && !context.hasLinkedRequirement && salesContracts && { salesContracts }),
+      ...(!pinned && !context.hasLinkedRequirement && recruitment && { recruitment }),
+      ...(!pinned && !context.hasLinkedRequirement && beforeOnboard && { beforeOnboard }),
       adapter:turn.adapter,inspect:turn.tools, restricted:()=>ordinary?.restrictedDiscovery() ?? true,
     },
     async execute(messages,options,plan){

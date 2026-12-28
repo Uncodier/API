@@ -1,6 +1,8 @@
 import { connectorObservation, observedToolName } from '@/lib/connectors/connector-observation';
+import { historicalToolReference } from '@/lib/connectors/historical-tool-reference';
 import { isRecord, type AssistantRecoverySnapshot } from './assistant-recovery-schema';
 import { ownerConnectorTranscript } from './owner-connector-transcript';
+import { hasUnknownToolEffect } from './assistant-recovery-tool-effect';
 
 const OWNER_NOTICE = 'The owner-only connector context was not saved here. Do not replay completed connector calls or infer their contents.';
 const PRIVATE_BATCH_NOTICE = 'Private tool context omitted. Do not replay the batch or infer its outcome. Reconcile in the original system.';
@@ -33,7 +35,18 @@ export function protectConnectorCheckpoint(checkpoint: Pick<AssistantRecoverySna
       if (!isRecord(call) || !isRecord(call.function) || typeof call.function.name !== 'string') continue;
       const result = typeof call.id === 'string' ? results.get(call.id) : undefined;
       const observation = connectorObservation(call.function.name, call.function.arguments, result?.content);
-      if (!observation) continue;
+      if (!observation) {
+        const reference = historicalToolReference(call.function.name, call.function.arguments, result?.content);
+        if (reference && result) {
+          // Redacting stale guidance must not clear an uncertain-effect fence.
+          const unknown = hasUnknownToolEffect(result.content, call.function.name, call.function.arguments);
+          if (unknown) restricted = true;
+          call.function.arguments = JSON.stringify(reference.args);
+          result.content = JSON.stringify({ historical: true, message: reference.message,
+            ...(unknown && { code:'TOOL_OUTCOME_UNKNOWN' }) });
+        }
+        continue;
+      }
       if (observation.action === 'call' || observation.action === 'connector') restricted = true;
       // A call can include parallel calls, prose and reasoning; later messages
       // can quote the receipt. Never restore those as ordinary shared history.

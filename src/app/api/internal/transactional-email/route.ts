@@ -8,6 +8,33 @@ import { admitMail, dispatchMail, mailReady } from '@/lib/services/email/web-mai
 
 export const maxDuration = 60;
 
+// Signing messages carry a single short-lived capability, never an attachment,
+// a caller-provided template or arbitrary HTML. Keep them out of queue history.
+const signing = z.object({
+  kind: z.literal('contract'), operationId: z.string().uuid(), to: z.string().email().max(254),
+  purpose: z.enum(['invite','verify','completed','reminder','payment','renewal']),
+  value: z.string().max(96),
+}).strict();
+
+async function sendSigningNotice(input: z.infer<typeof signing>) {
+  const { purpose, operationId, value, to } = input;
+  const subjects = { invite: 'Agreement ready for review', verify: 'Your signing verification code',
+    completed: 'Signed agreement available', reminder: 'Reminder: review your agreement',
+    payment: 'Agreement payment available', renewal: 'Agreement renewal notice' };
+  if (purpose === 'verify' ? !/^\d{8}$/.test(value) : !/^[a-zA-Z0-9_-]{32,64}$/.test(value)) return failure(400);
+  try {
+    const app = new URL(process.env.CONTRACTS_APP_ORIGIN || '');
+    if (app.protocol !== 'https:' || app.username || app.password || app.origin !== process.env.CONTRACTS_APP_ORIGIN) return failure(503);
+    if (getTransactionalEmailProvider() !== 'zavu') return failure(503);
+    const subject = subjects[purpose];
+    const text = purpose === 'verify' ? `Your verification code is ${value}. It expires in 10 minutes. Do not share it.`
+      : `${subject}. Open your private link: ${app.origin}/sign#${value}\nDo not forward this link. Opening it does not sign an agreement or make a payment.`;
+    const result = await sendGridService.sendEmail({to:[to],subject,text,html:`<p>${text.replace('\n','<br>')}</p>`,
+      categories:['contract'], idempotencyKey:`web:contract:${operationId}`,signal:AbortSignal.timeout(20000)});
+    return result.success ? Response.json({success:true,operationId},{status:202}) : failure(502);
+  } catch { return failure(502); }
+}
+
 const mail = z.object({
   kind: z.enum(['orders', 'sales', 'bills', 'quotations', 'booking']),
   operationId: z.string().uuid(),
@@ -56,6 +83,8 @@ export async function POST(request: Request) {
   } catch (error) {
     return failure(error instanceof BodyTooLargeError ? 413 : 400);
   }
+  const notice = signing.safeParse(raw);
+  if (notice.success) return sendSigningNotice(notice.data);
   const parsed = mail.safeParse(raw);
   if (!parsed.success) return failure(400);
   const { kind, operationId, context, ...message } = parsed.data;

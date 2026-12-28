@@ -3,6 +3,7 @@ import { containsRecoveryDataUrl } from './recovery-data-url';
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
 import { sanitizeMigrationRepairContext } from '../apps-platform/migration-repair-policy';
 import { connectorObservation, historicalHrObservation, observedToolName } from '@/lib/connectors/connector-observation';
+import { historicalToolReference } from '@/lib/connectors/historical-tool-reference';
 import { legacyLogHasUnknownToolEffect, observationHasUnknownToolEffect } from './assistant-recovery-tool-effect';
 
 export type RecoveryToolObservation = {
@@ -157,7 +158,8 @@ export function summarizeRecoveryTool(input: {
   // A native report is an intent, never an execution receipt. Don't copy
   // its arguments or return payload to public recovery diagnostics.
   const report = name === 'plan_result' || (name === 'tools' && ownValue(args,'name') === 'plan_result');
-  const observation = report ? {report:'plan_result'} : connectorObservation(name, args, result);
+  const observation = report ? {report:'plan_result'} : connectorObservation(name, args, result)
+    ?? historicalToolReference(name, args, result)?.args;
   return {
     name: summarize(typeof name === 'string' ? observedToolName(name) : name, NAME_BYTES),
     args: summarize(observation ?? args),
@@ -233,7 +235,8 @@ export function buildInterruptedRecoveryContext(
     const args = ownValue(log, 'tool_args'), result = ownValue(log, 'tool_result');
     if (result !== undefined) record.effect = legacyLogHasUnknownToolEffect(result, name, args) ? 'unconfirmed' : 'not_reported';
     const observation = connectorObservation(name, args, result)
-      ?? historicalHrObservation(name, ownValue(log, 'message'));
+      ?? historicalHrObservation(name, ownValue(log, 'message'))
+      ?? historicalToolReference(name, args, result, ownValue(log, 'message'))?.args;
     if (observation) {
       record.tool_name = typeof name === 'string' ? observedToolName(name) : 'tools';
       record.tool_args = summarize(observation);

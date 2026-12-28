@@ -1,6 +1,7 @@
 import { assistantFeature } from '@/lib/harness/assistant-features';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
+import { bindQueueRun } from './queue-reconciliation';
 import { canToolPrincipalAccessSite } from '@/lib/security/tool-request-principal';
 import { runAssistantWorkflow } from '@/app/api/robots/instance/assistant/workflow';
 import { insertUserActionLog } from '@/app/api/robots/instance/assistant/user-message-log';
@@ -185,6 +186,7 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
       request_type: activity,
       context: row.context || undefined,
       prompt_source: 'pending_work',
+      queue_claimed_at: row.claimed_at,
       execution_mode: executionMode,
     },
   }).catch((error: unknown) => {
@@ -195,7 +197,7 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
   });
   if (userAction.id !== row.id) throw new Error('Pending action reservation is unconfirmed');
 
-  await start(runAssistantWorkflow, [
+  const run = await start(runAssistantWorkflow, [
     row.instance_id,
     row.message,
     siteId,
@@ -211,6 +213,7 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
     undefined,
     { userMessageLogId: userAction.id, executionMode, executionRouting, callerSource: 'background' },
   ]);
+  if (executionMode === 'direct') await bindQueueRun(userAction.id, run?.runId, 'queue');
 }
 
 export async function processPendingWorkTick() {

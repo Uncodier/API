@@ -27,6 +27,8 @@ import type { AssistantContext } from './types';
 import { leadsTool } from '@/app/api/agents/tools/leads/assistantProtocol';
 import { leadBulkOperationsTool } from '@/app/api/agents/tools/leads_bulk_operations/assistantProtocol';
 import { createHrTools, hrAdminAssistantEnabled } from '@/lib/hr/tools';
+import { createRecruitmentTools } from '@/lib/hr/recruitment';
+import { createSalesContractTools } from '@/lib/sales-contracts/tools';
 import { catalogCommerceTool } from '@/app/api/agents/tools/catalog_commerce/assistantProtocol';
 import { reservationSchedulesTool } from '@/app/api/agents/tools/reservation_schedules/assistantProtocol';
 import { calendarBlocksTool } from '@/app/api/agents/tools/calendar_blocks/assistantProtocol';
@@ -109,6 +111,8 @@ import { createTechnicalSupportTool, TECHNICAL_SUPPORT_TOOL_NAME, type Technical
 
 // These names are host-owned even in raw/schema-only catalogs and on hosts without plan controls.
 const isPlanControlName = (name: unknown) => name === 'start_plan' || name === 'pause_plan' || name === 'cancel_plan';
+const salesContractNames = new Set(['sales_contracts', 'sales_contract_review', 'sales_contract_draft', 'sales_contract_billing']);
+const recruitmentNames = new Set(['hr_jobs', 'hr_applications', 'hr_candidates', 'hr_interviews', 'hr_offers']);
 
 /**
  * Helper to get all assistant tools including custom ones
@@ -142,7 +146,7 @@ export const getAssistantToolDefinitions = (
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
   const filteredCustomTools = customTools.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && tool.name !== 'canvas' && tool.name !== 'record' && tool.name !== 'webSearch' && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool.name) &&
-    !(definitionOnly && tool?.name === 'instance_plan') &&
+    !salesContractNames.has(tool.name) && !recruitmentNames.has(tool.name) && !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
     generateImageTool(siteId, instanceId),
@@ -325,7 +329,7 @@ function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: strin
   decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: NativeTool[] = []) {
   const decorated = decorate ? decorate(definitions) : definitions;
   return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && !isPlanControlName(tool.name) &&
-    tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas'), ...nativeTools], scope));
+    !salesContractNames.has(tool.name) && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas'), ...nativeTools], scope));
 }
 
 /**
@@ -368,6 +372,11 @@ export async function getInstanceAssistantTools(
   }
   const interactiveAction = leadBulkUserSession === true && connectorHost === 'assistant' && commandSource && commandSource.siteId === siteId
     && commandSource.userId === userId && commandSource.instanceId === instanceId ? commandSource : undefined;
+  const candidate = directAsk?.live;
+  const live = candidate && interactiveAction && !agentType && !connectorIdHint && !approvedImport &&
+    !decorateHostTools && !requirementId && !uiMediaOutputType && !userPhone && candidate.siteId === siteId &&
+    candidate.instanceId === instanceId && candidate.userId === userId && candidate.actionId &&
+    candidate.actionId === interactiveAction.actionId ? candidate : undefined;
   const instanceTools = [
     ...customTools.filter(tool => !(typeof tool?.name === 'string' && tool.name.startsWith('hr_')) && !['use_composio_tools', 'leads_bulk_operations'].includes(tool?.name)),
     gateway,
@@ -375,7 +384,7 @@ export async function getInstanceAssistantTools(
     ...(interactiveAction ? [leadBulkOperationsTool(interactiveAction)] : []),
     // Personnel data must not enter Gear, MCP, workflow or API-key catalogs.
     ...(interactiveAction && freshHrUserSession === true && !connectorIdHint && agentType !== 'gear' && hrAdminAssistantEnabled()
-      ? createHrTools(interactiveAction) : []),
+      ? live?.beforeOnboard ? createHrTools(interactiveAction, undefined, live.beforeOnboard) : createHrTools(interactiveAction) : []),
   ];
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
@@ -404,11 +413,13 @@ export async function getInstanceAssistantTools(
   // Never grant project provisioning from a background actor, Gear, or tool-supplied IDs.
   const channelSetup = interactiveAction && !connectorIdHint && !agentType && !uiMediaOutputType && !requirementId && !decorateHostTools
     ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
-  const live = interactiveAction && !agentType ? directAsk?.live : undefined;
+  const recruitment = live?.recruitment && freshHrUserSession === true && hrAdminAssistantEnabled()
+    ? createRecruitmentTools(live.recruitment) : [];
+  const contracts = live?.salesContracts ? createSalesContractTools(live.salesContracts) : [];
   const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;
   const resourceSets = !userId || connectorIdHint || approvedImport ? []
-    : live ? bindRequestTools({siteId,userId,instanceId,actionId:interactiveAction?.actionId},live)
+    : candidate && interactiveAction && !agentType ? bindRequestTools({siteId,userId,instanceId,actionId:interactiveAction.actionId},candidate)
     : run ? createCanvasTools({siteId,userId,instanceId},run) : [];
   return routeAssistantCatalog(definitions, { siteId, userId }, decorateHostTools,
-    [...controls, ...support, ...channelSetup, ...resourceSets]);
+    [...controls, ...support, ...channelSetup, ...contracts, ...recruitment, ...resourceSets]);
 }

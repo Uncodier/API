@@ -46,6 +46,25 @@ it('does not expose historical HR tool arguments, receipts or derived messages i
   }
 });
 
+it('never replays old skill bodies or retired router examples through explicit list/read', async () => {
+  const marker = 'obsolete-playbook-marker';
+  const rows = [
+    makeLog(1, { log_type:'tool_call', tool_name:'skill_lookup', tool_args:{action:'get', skill_name:'design-helper'},
+      tool_result:{success:true, output:{content:marker}}, message:marker, details:{raw_text:marker} }),
+    makeLog(2, { log_type:'tool_call', tool_name:'tools', tool_args:{action:'call',name:'canvas'},
+      tool_result:{output:{name:'canvas',result:{status:'requested'}}}, message:`tools: action=call, name=canvas, args=${marker}` }),
+  ];
+  mockHistory(rows);
+  const list = await read({action:'list'}) as InstanceHistoryListResult;
+  expect(list.logs).toHaveLength(2);
+  expect(JSON.stringify(list)).not.toContain(marker);
+  for (const row of rows) {
+    const result = await read({action:'read',log_id:row.id}) as InstanceHistoryReadResult;
+    expect(result.content).not.toContain(marker);
+    expect(result.content).toContain(row.id === id(1) ? 'design-helper' : 'Retired tool');
+  }
+});
+
 function regexLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

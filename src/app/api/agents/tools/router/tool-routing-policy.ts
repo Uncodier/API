@@ -94,7 +94,10 @@ export function toolBinding(name: string) { return bindings.get(name)?.binding; 
 export function isBoundRead(name: string) { return bindings.get(name)?.readOnly === true; }
 
 export type ToolRequest = {
+  beforeOnboard?: () => Promise<void>;
+  recruitment?: import('@/lib/hr/recruitment').RecruitmentDispatch;
   adapter?: import('@/lib/tools/resource-binding').ResourceRegistration;
+  salesContracts?: import('@/lib/sales-contracts/tools').SalesContractDispatch;
   siteId: string; userId: string; instanceId: string; actionId: string;
   inspect(): Promise<RoutedTool[]>;
   restricted(): boolean;

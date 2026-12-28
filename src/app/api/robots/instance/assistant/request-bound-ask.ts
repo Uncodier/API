@@ -12,6 +12,8 @@ import { prepareAssistantContext } from './assistant-context';
 import { withAssistantRouting } from './execution-routing';
 import { prepareInteractiveContext, runOrdinaryRequest } from './request-ordinary';
 import type { AssistantSkillSelection } from './skill-selection';
+import type { SalesContractDispatch } from '@/lib/sales-contracts/tools';
+import { draftsEnabled } from '@/lib/tools/confirmed-drafts';
 import { assistantRuntimeProvenance } from '@/lib/services/robot-instance/assistant-context-version';
 import { setUserMessageStatus } from './user-message-log';
 
@@ -114,7 +116,49 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     const turn={context,assertActive,signal,tools,adapter:resource.adapter,receipt:verify,...(live && { checkpoint }),
       vision:resource.vision,validateCompletion:resource.validateCompletion,
       onVerified:(receipt: Receipt) => { verified = { ...receipt }; },stage:(value:string)=>{stage=value;}};
-    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context);
+    // Only this HTTP closure has the delegated request and action proof. Neither
+    // belongs in AssistantContext, a tool schema, a checkpoint or the standby run.
+    const ordinary = !input.context && /^[a-f0-9]{64}$/.test(input.ownerProof) &&
+      !/(?:^|;\s*)market_fit_demo_site_id=/.test(request.headers.get('cookie') ?? '');
+    const ensureLive = async () => {
+      await assertActive();
+      if (document || request.signal.aborted || signal.aborted || live?.detached()) throw Error('Live request unavailable');
+    };
+    const delegate = async () => {
+      await ensureLive();
+      const { delegatedActorRpc } = await import('@/lib/tools/delegated-store');
+      const rpc = await delegatedActorRpc(request, actorId);
+      await ensureLive();
+      return rpc;
+    };
+    const beforeOnboard = ordinary && process.env.HR_ADMIN_ASSISTANT_ENABLED === 'true' &&
+      process.env.HR_ONBOARD_ASSISTANT_ENABLED === 'true' ? async () => { await delegate(); } : undefined;
+    const salesContracts: SalesContractDispatch | undefined = ordinary && process.env.SALES_CONTRACTS_ASSISTANT_ENABLED === 'true'
+      ? async (name, args) => {
+        const rpc = await delegate();
+        const draft = args.action === 'create_draft';
+        if (draft && (!draftsEnabled() || name !== 'sales_contract_draft')) throw Error('Draft unavailable');
+        const contextRead = ['templates', 'for_quote', 'prepare_send'].includes(args.action);
+        const result = await rpc(draft ? 'assistant_create_draft' : contextRead ? 'assistant_contract_context' : 'sales_contract_assistant', {
+          p_site: siteId, p_instance: instanceId, p_action: actionId, p_proof: input.ownerProof,
+          p_tool: name, p_input: args,
+        });
+        await ensureLive();
+        return result;
+      } : undefined;
+    const recruitment: import('@/lib/hr/recruitment').RecruitmentDispatch | undefined = ordinary &&
+      process.env.HR_ADMIN_ASSISTANT_ENABLED === 'true' && process.env.RECRUITMENT_ASSISTANT_ENABLED === 'true'
+      ? async (name, args) => {
+        const rpc = await delegate();
+        const draft = args.action === 'create_draft';
+        if (draft && (!draftsEnabled() || name !== 'hr_jobs')) throw Error('Draft unavailable');
+        const summary = await rpc(draft ? 'assistant_create_draft' : 'recruitment_assistant', {
+          p_site: siteId, p_instance: instanceId, p_action: actionId, p_proof: input.ownerProof, p_tool: name, p_input: args,
+        });
+        await ensureLive();
+        return summary;
+      } : undefined;
+    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context,salesContracts,recruitment,beforeOnboard);
     if (result.released) return { released: true };
     enrolled = input.planControlSession ? result.enrolledPlanIds : undefined;
     if(!document || result.planId || result.logged){

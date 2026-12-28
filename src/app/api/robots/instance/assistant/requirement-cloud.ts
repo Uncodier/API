@@ -76,7 +76,8 @@ export async function runCloudRequirementCycle(run: RequirementRun, objective: s
   try {
     const result = await runRequirementAssistantSlice({ session, store, owner, run, currentObjective: objective, context, tools: [
       ...cloudTools, ...await createRequirementTools({ run }),
-    ], artifacts: createArtifactStore(), redact: createRedactor(), signal, assertExecution: active, getContext });
+    ], artifacts: createArtifactStore(), redact: createRedactor(), signal, assertExecution: active,
+      assertRunBeforeLease: assertActive, getContext });
     // File receipts and publication retries are independent of the model's finish.
     return { status: result.status, session: result };
   } catch (error) {

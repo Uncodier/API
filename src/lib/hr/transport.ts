@@ -19,7 +19,8 @@ export async function dispatchHr(scope: RequirementCommandSource, operation: str
   let result;
   try {
     const { supabaseAdmin } = await import('@/lib/database/supabase-client');
-    result = await supabaseAdmin.rpc('hr_mcp_dispatch', {
+    const rpc = operation === 'contracts.onboard' ? 'hr_mcp_onboard' : 'hr_mcp_dispatch';
+    result = await supabaseAdmin.rpc(rpc, {
       p_site: bound.data.siteId, p_actor: bound.data.userId,
       p_instance: bound.data.instanceId, p_action: bound.data.actionId,
       p_operation: operation, p_items: items, p_apply: apply,

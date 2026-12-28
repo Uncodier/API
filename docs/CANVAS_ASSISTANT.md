@@ -62,7 +62,7 @@ The writer advertises `apply_captions` to eligible requests even before staging,
 
 ## Compatibility: screen-bound turns
 
-For ordinary Ask edits outside the editor, the original message must supply an editor link or exactly one full title in double quotes (straight, curly or guillemets). Unquoted discovery is read-only; a catalog match or a title invented by the model cannot authorize a write. If the request contains other quoted text, ask for the editor link instead.
+In ordinary Ask, the Assistant interprets the intended target using the authorized conversation. Never require title punctuation or special wording. Outside the editor, read the linked document, resolve one exact active title and read its revision, or read the only item in a complete unfiltered active collection. A search, page or guessed ID alone cannot select a target. Revalidate the selection in each turn and before transcription or writing. Clarify unclear intent; duplicate titles require disambiguation, not a first-match fallback. Permissions, source coverage, the transactional title check and version checks still apply.
 
 `POST /api/robots/instance/assistant/screen` preserves the screen-specific admission and private JSON response contract for bound sessions. It uses the same Assistant executor, not another decision loop. A server proxy forwards the verified user's Supabase access token in `Authorization: Bearer`; no cookie, API key, actor header or service-role fallback. Missing scope, auth, RPCs or rollout denies the request. Never downgrade a pinned or node-bound request to unbound Ask. Status and history only reconcile past effects; neither starts inference.
 

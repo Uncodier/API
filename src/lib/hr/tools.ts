@@ -19,23 +19,25 @@ const unverified = () => ({ success: false, automatic_retry: false, error: 'Unve
 
 /** This factory is registered only in the interactive assistant. The SQL bridge
  * independently verifies the live user action, manager, and confirmation. */
-export function createHrTools(host: RequirementCommandSource, dispatch?: typeof dispatchHr) {
+export function createHrTools(host: RequirementCommandSource, dispatch?: typeof dispatchHr, beforeOnboard?: () => Promise<void>) {
   const bound = hostSchema.safeParse(host);
   if (!bound.success) return [];
   return Object.entries(definitions).map(([name, definition]) => {
-    const actions: Record<string, z.ZodTypeAny> = definition.actions;
+    const onboard = name === 'hr_contracts' && beforeOnboard && process.env.HR_ONBOARD_ASSISTANT_ENABLED === 'true';
+    const actions: Record<string, z.ZodTypeAny> = Object.fromEntries(Object.entries(definition.actions)
+      .filter(([action]) => action !== 'onboard' || onboard));
     const resultSchemas: Record<string, z.ZodTypeAny> = receipts[name as keyof typeof receipts];
     const reads: readonly string[] = definition.readActions;
     const schemas = Object.entries(actions).flatMap(([action, row]) => {
       const read = reads.includes(action);
-      const max = action === 'employee_punches' ? 5 : read && action !== 'roster_preflight' ? 1 : 25;
+      const max = action === 'employee_punches' ? 5 : action === 'onboard' || (read && action !== 'roster_preflight') ? 1 : 25;
       const batch = z.object({ action: z.literal(action), items: z.array(row).min(1).max(max), apply: z.literal(false).optional() }).strict();
       const confirm = z.object({ action: z.literal(action), apply: z.literal(true) }).strict();
       return read ? [batch] : [batch, confirm];
     });
     const variants = schemas.map(s => zodToJsonSchema(s, { $refStrategy: 'none' }));
     return {
-      name, description: `${definition.description} Returns counts, not individual records. To write: preview with items, present the confirmation_message, then after the user sends that exact message call with only action and apply=true. Never reconstruct or resend rows.`,
+      name, description: `${onboard ? 'onboard creates one NEW direct HR employee and assigns a reviewed template by exact label atomically. Preflight first. Never for Recruitment applicants. ' : ''}${definition.description} Returns counts, not individual records. To write: preview with items, present the confirmation_message, then after the user sends that exact message call with only action and apply=true. Never reconstruct or resend rows.`,
       parameters: { type: 'object', required: ['action'], additionalProperties: false,
         properties: { action: { type: 'string', enum: Object.keys(actions) }, items: { type: 'array', minItems: 1, maxItems: 25 }, apply: { type: 'boolean' } }, oneOf: variants },
       execute: async (raw: unknown) => {
@@ -50,6 +52,13 @@ export function createHrTools(host: RequirementCommandSource, dispatch?: typeof 
         if (items && new Set(items.map(row => JSON.stringify(row))).size !== items.length) return invalid();
         if (items && action === 'employee_punches' && new Set(items.map(row => row.employee_id)).size !== items.length) return invalid();
         const operation = `${name.slice(3)}.${action}`;
+        if (action === 'onboard') {
+          if (!beforeOnboard || !hrAdminAssistantEnabled() || process.env.HR_ONBOARD_ASSISTANT_ENABLED !== 'true') return invalid();
+          try { await beforeOnboard(); } catch (error) {
+            if (error instanceof Error && error.name === 'RecoveryError') throw error;
+            return { success: false, executed: false, error: 'A live HR session is required.' };
+          }
+        }
         let response: unknown;
         try {
           response = await (dispatch ?? dispatchHr)(bound.data, operation, items, apply);

@@ -46,7 +46,8 @@ export async function executeRequirementAssistantWorkspace(id: string, scope: Se
   if (!options.assertExecution || !options.assertCleanup || options.cronRun.sessionId !== id || options.cronRun.siteId !== scope.siteId || options.cronRun.userId !== scope.userId) {
     throw new Error('Requirement assistant execution scope mismatch');
   }
-  await options.assertExecution?.();
+  const assertRunBeforeLease = options.assertExecution;
+  await assertRunBeforeLease();
   const store = createSessionStore();
   const owner = randomUUID();
   let session = await store.claim(id, scope.siteId, owner, 300);
@@ -66,7 +67,7 @@ export async function executeRequirementAssistantWorkspace(id: string, scope: Se
   let setupAccounted = false;
   const assertActive = async () => {
     deadline.throwIfAborted();
-    await options.assertExecution?.();
+    await assertRunBeforeLease();
     await store.assertOwner(id, scope.siteId, owner, 300);
   };
   const accountSetup = async () => {
@@ -162,7 +163,8 @@ export async function executeRequirementAssistantWorkspace(id: string, scope: Se
     const result = await runRequirementAssistantSlice({ session, store, owner, run: options.cronRun,
       workspace,
       tools, redact, artifacts: createArtifactStore(), sliceMs: 60000, signal: deadline,
-      context: options.context, currentObjective: options.currentObjective, getContext: options.getContext, assertExecution: assertActive,
+      context: options.context, currentObjective: options.currentObjective, getContext: options.getContext,
+      assertExecution: assertActive, assertRunBeforeLease,
       onCheckpoint: options.checkpoint ? context => options.checkpoint!({ workspace: workspace!, redact, ...context }) : undefined });
     return { status: result.status, continue: result.status === 'running' };
   } catch (error) {

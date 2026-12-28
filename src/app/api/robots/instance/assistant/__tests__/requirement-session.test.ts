@@ -40,6 +40,30 @@ async function fixture(cloud = false) {
 
 beforeEach(() => { jest.clearAllMocks(); });
 
+test('each boundary checks run access then renews the lease once; standalone checks still renew', async () => {
+  const input = await fixture(true);
+  const events: string[] = [];
+  const renew = input.store.assertOwner.bind(input.store);
+  jest.spyOn(input.store, 'assertOwner').mockImplementation(async (...args) => {
+    events.push(`lease:${args[3]}`);
+    await renew(...args);
+  });
+  const assertRunBeforeLease = async () => { events.push('run'); await input.assertExecution(); };
+  const full = async () => {
+    await assertRunBeforeLease();
+    await input.store.assertOwner(input.session.id, input.run.siteId, input.owner, 300);
+  };
+  processTurn.mockResolvedValueOnce({ planContextOverflow: true });
+  await expect(runRequirementAssistantSlice({ ...input, assertExecution: full, assertRunBeforeLease }))
+    .rejects.toMatchObject({ code: 'context_overflow' });
+  expect(events).toContain('lease:180');
+  expect(events).toContain('lease:300');
+  for (let i=0; i<events.length; i+=2) {
+    expect(events[i]).toBe('run');
+    expect(events[i+1]).toMatch(/^lease:(180|300)$/);
+  }
+});
+
 test('a mandatory request overflow stops the slice before dispatch instead of spinning', async () => {
   const input = await fixture(true);
   processTurn.mockResolvedValueOnce({ planContextOverflow: true });

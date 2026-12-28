@@ -15,10 +15,11 @@ const snap=(version:number,head_version:number)=>{const source=version===1?html:
 function open(context=undefined as ReturnType<typeof hint>,message='Edit Deck'){
   const state={actor_id:actor,site_id:site,instance_id:instance,action_id:action,assets:true,media:true};
   const found={canvas_id:id,title:'Deck',head_version:1},titles=[found],caps={update:true,insert:true};let head=1;
+  const listing={items:[found],permissions:caps,next_cursor:null as null|{id:string;updated_at:string}};
   const visible=jest.fn(async()=>true),verify=jest.fn(async()=>{}),attest=jest.fn(async()=>true),write=jest.fn<unknown,[]>().mockImplementation(()=>{head=2;return saved;});
   const journal=jest.fn<unknown,[]>().mockReturnValue(saved);
   const rpc=jest.fn(async(name:string,a:any)=>{switch(name){case 'inspect_native_canvas':return state;
-    case 'canvas_collection':return {items:[found],permissions:caps,next_cursor:null};case 'native_canvas_title':return titles;
+    case 'canvas_collection':return listing;case 'native_canvas_title':return titles.filter(t=>t.title.toLowerCase()===a.p_title.toLowerCase());
     case 'canvas_snapshot':if(a.p_canvas_id!==id || (a.p_version && a.p_version>head))fail('not_found');return snap(a.p_version??head,head);
     case 'canvas_media_references':return rawEvidence;case 'write_native_canvas':return write();case 'canvas_operation':return journal();default:throw Error('Unexpected call.');}});
   const store:ScreenStore={actor,rpc,verify,visibleCanvases:visible,attestBindings:attest,assets:async()=>[]};
@@ -26,7 +27,7 @@ function open(context=undefined as ReturnType<typeof hint>,message='Edit Deck'){
   const names=async()=>(await catalog.inspect()).map(t=>t.name);
   const get=async(name:string)=>{const t=(await catalog.inspect()).find(t=>t.name===name);if(!t)throw Error('Tool unavailable: '+name);return t;};
   const call=async(name:string,a:any={})=>(await get(name)).execute(a);
-  return {catalog,names,get,call,state,rpc,write,journal,titles,caps,visible,verify,attest,store,setHead:(n:number)=>{head=n;}};
+  return {catalog,names,get,call,state,rpc,write,journal,titles,listing,caps,visible,verify,attest,store,setHead:(n:number)=>{head=n;}};
 }
 it('rejects API keys, absent delegation and actor substitution before returning tools',async()=>{
   await expect(createNativeCanvasTools(new Request('https://example.invalid'),s)).rejects.toMatchObject({code:'unauthorized'});
@@ -44,16 +45,33 @@ it('uses strict bounded discovery, not guessed identifiers, title fragments, or 
   h.titles.push({canvas_id:other,title:'Deck',head_version:1});expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
   expect(h.write).not.toHaveBeenCalled();h.visible.mockResolvedValue(false);await expect(h.catalog.inspect()).rejects.toMatchObject({code:'forbidden'});
 });
-it.each([
-  ['Edit Deck v2', false], ['Edit "Deck v2"', false], ['Edit «Deck» or «Deck v2»', false],
-  ['Edit Deck', false], ['Edit “DECK”', true], ['Edit the Canvas «Deck»', true],
-] as const)('requires one complete user-selected title before writing: %s',async(message,allowed)=>{
+it.each(['Edit Deck','Edit “DECK”','Edit the Canvas «Deck»','Add "Title" to Deck','Edit the one we discussed'])('accepts fresh exact resolution without matching prose: %s',async message=>{
   const h=open(undefined,message);
-  await h.call('resolve_canvas_by_title',{title:'Deck'});
+  await h.call('resolve_canvas_by_title',{title:'deck'});
   await h.call('read_canvas',{canvas_id:id});
-  const out=await h.call('write_on_canvas',patch);
-  expect(out.ok).toBe(allowed);
-  expect(h.write).toHaveBeenCalledTimes(allowed?1:0);
+  expect(await h.call('write_on_canvas',patch)).toEqual({ok:true,output:saved});
+  expect(h.rpc).toHaveBeenCalledWith('write_native_canvas',expect.objectContaining({p_exact_title:'Deck'}));
+});
+it('uses the only active result after reading it, never an incomplete or changed collection',async()=>{
+  const h=open(undefined,'Edit my only Canvas');
+  await h.call('list_canvases');
+  expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false});
+  await h.call('read_canvas',{canvas_id:id});
+  expect(await h.call('write_on_canvas',patch)).toEqual({ok:true,output:saved});
+  for(const mode of ['search','cursor','next','multiple','added','rename','failed resolution','missing'] as const){
+    const f=open();const cursor={id:other,updated_at:new Date().toISOString()};
+    const second={canvas_id:other,title:'Deck v2',head_version:2};
+    if(mode==='next')f.listing.next_cursor=cursor;
+    if(mode==='multiple')f.listing.items.push(second);
+    await f.call('list_canvases',mode==='cursor'?{cursor}:mode==='search'?{query:'De'}:{});
+    await f.call('read_canvas',{canvas_id:id});
+    if(mode==='added')f.listing.items.push(second);
+    if(mode==='rename')f.titles[0]={...f.titles[0],title:'Renamed'};
+    if(mode==='missing')f.titles.splice(0);
+    if(mode==='failed resolution')expect(await f.call('resolve_canvas_by_title',{title:'Deck v2'})).toMatchObject({ok:false});
+    expect(await f.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+    expect(f.write).not.toHaveBeenCalled();
+  }
 });
 
 it('exposes usable object schemas, requires exact changed spans, and returns only a journal-verified canonical save',async()=>{

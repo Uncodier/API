@@ -16,6 +16,11 @@ export type ToolCategory =
 // fall back to "other".
 export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   hr_employees: 'hr',
+  hr_jobs: 'hr',
+  hr_applications: 'hr',
+  hr_candidates: 'hr',
+  hr_interviews: 'hr',
+  hr_offers: 'hr',
   hr_contracts: 'hr',
   hr_attendance: 'hr',
   hr_corrections: 'hr',
@@ -45,6 +50,10 @@ export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   sales_order: 'crm',
   quotations: 'commerce',
   quotation_items: 'commerce',
+  sales_contracts: 'commerce',
+  sales_contract_review: 'commerce',
+  sales_contract_draft: 'commerce',
+  sales_contract_billing: 'commerce',
   entitlements: 'commerce',
   subscription_plan_items: 'commerce',
   subscriptions: 'commerce',

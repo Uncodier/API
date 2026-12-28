@@ -142,20 +142,26 @@ export async function firstProductProjection(env: NodeJS.ProcessEnv = process.en
 
 const productFields = 'id,name,description,price::text,created_at,image_url';
 
-/** One exact-count response, not the v1 first-page projection. Preserve numeric precision. */
-async function completeProducts(env: NodeJS.ProcessEnv): Promise<Buffer> {
+const productPageSize = 5;
+
+/** Content-Range is relative to the remaining UUID range, not the whole table. */
+async function productPage(env: NodeJS.ProcessEnv, after: string, remaining?: number) {
   const headers = registryHeaders(env, 'service');
   headers.Prefer = 'count=exact';
-  const response = await fetch(`${origin}/rest/v1/products?select=${productFields}&order=id.asc&limit=20`, {
-    method: 'GET', headers, redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(5000),
+  const seek = after ? `&id=gt.${after}` : '';
+  const response = await fetch(`${origin}/rest/v1/products?select=${productFields}&order=id.asc&limit=${productPageSize}${seek}`, {
+    method: 'GET', headers, redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(1500),
   });
   try {
-    if (response.status !== 200 || response.redirected || response.headers.get('sb-project-ref') !== project ||
+    if (![200, 206].includes(response.status) || response.redirected || response.headers.get('sb-project-ref') !== project ||
         response.headers.get('content-profile') !== 'public') throw new Error();
     const rows = await boundedPage(response);
-    if (!Array.isArray(rows) || !rows.length || rows.length > 20 ||
-        response.headers.get('content-range') !== `0-${rows.length - 1}/${rows.length}`) throw new Error();
-    let previous = '';
+    const range = /^0-([0-4])\/([1-9]|1[0-9]|20)$/.exec(response.headers.get('content-range') ?? '');
+    if (!range) throw new Error();
+    const total = Number(range[2]);
+    if (!Array.isArray(rows) || rows.length !== Math.min(total, productPageSize) || Number(range[1]) !== rows.length - 1 ||
+        (remaining !== undefined && total !== remaining) || response.status !== (total > rows.length ? 206 : 200)) throw new Error();
+    let previous = after;
     const text = (value: unknown, max: number) => typeof value === 'string' && !value.includes('\0') &&
       Buffer.byteLength(value) <= max && Buffer.from(value).toString() === value;
     const ordered = rows.map(row => {
@@ -169,12 +175,27 @@ async function completeProducts(env: NodeJS.ProcessEnv): Promise<Buffer> {
       previous = id;
       return { created_at, description, id, image_url, name, price };
     });
-    const bytes = Buffer.from(JSON.stringify(ordered));
-    if (bytes.length > 8192) throw new Error();
-    return bytes;
+    return { ordered, previous, remaining: total - ordered.length };
   } finally {
     await response.body?.cancel().catch(() => undefined);
   }
+}
+
+async function completeProducts(env: NodeJS.ProcessEnv): Promise<Buffer> {
+  const result: unknown[] = [];
+  let cursor = '';
+  let remaining: number | undefined;
+  for (let i = 0; i < 4; i++) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 250));
+    const page = await productPage(env, cursor, remaining);
+    result.push(...page.ordered);
+    const bytes = Buffer.from(JSON.stringify(result));
+    if (bytes.length > 8192) throw new Error();
+    if (!page.remaining) return bytes;
+    cursor = page.previous;
+    remaining = page.remaining;
+  }
+  throw new Error();
 }
 
 /** Explicit operator only. Two bounded observations; neither empty nor partial visibility authorizes removal. */

@@ -25,9 +25,37 @@ test('two matching complete reads preserve numeric and timestamp precision witho
   expect(Object.keys(JSON.parse(result.toString())[0])).toEqual(Object.keys(row).sort());
   expect(send).toHaveBeenCalledTimes(2);
   for (const [url, init] of send.mock.calls) {
-    expect(url).toBe(`${origin}/rest/v1/products?select=id,name,description,price::text,created_at,image_url&order=id.asc&limit=20`);
+    expect(url).toBe(`${origin}/rest/v1/products?select=id,name,description,price::text,created_at,image_url&order=id.asc&limit=5`);
     expect(init).toMatchObject({ method: 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit' });
     expect(new Headers(init?.headers).get('prefer')).toBe('count=exact');
+  }
+});
+
+test('reads five at a time by UUID and returns only two matching complete passes', async () => {
+  const rows = Array.from({length: 13}, () => randomUUID()).sort().map(id => ({...row, id}));
+  const send = jest.spyOn(globalThis, 'fetch');
+  for (let pass = 0; pass < 2; pass++) {
+    send.mockResolvedValueOnce(page(rows.slice(0, 5), {'content-range':'0-4/13'}, 206))
+      .mockResolvedValueOnce(page(rows.slice(5, 10), {'content-range':'0-4/8'}, 206))
+      .mockResolvedValueOnce(page(rows.slice(10)));
+  }
+  expect(JSON.parse((await stableProducts(env, wait)).toString())).toEqual(rows);
+  expect(send).toHaveBeenCalledTimes(6);
+  for (const start of [0, 3]) {
+    expect(String(send.mock.calls[start][0])).toMatch(/limit=5$/);
+    expect(String(send.mock.calls[start+1][0])).toContain(`&id=gt.${rows[4].id}`);
+    expect(String(send.mock.calls[start+2][0])).toContain(`&id=gt.${rows[9].id}`);
+  }
+});
+
+test('stops on a repeated boundary or a drifting remaining count', async () => {
+  const rows = Array.from({length: 7}, () => randomUUID()).sort().map(id => ({...row, id}));
+  const send = jest.spyOn(globalThis, 'fetch');
+  for (const tail of [[rows[4]], rows.slice(5)]) {
+    send.mockClear().mockResolvedValueOnce(page(rows.slice(0,5), {'content-range':'0-4/6'}, 206))
+      .mockResolvedValueOnce(page(tail));
+    await expect(stableProducts(env, wait)).rejects.toThrow('Apps product reconciliation stopped');
+    expect(send).toHaveBeenCalledTimes(2);
   }
 });
 

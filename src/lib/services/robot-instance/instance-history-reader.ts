@@ -1,4 +1,5 @@
 import { sharedInstanceLog } from '@/lib/connectors/instance-log-projection';
+import { historicalToolReference } from '@/lib/connectors/historical-tool-reference';
 import { historicalHrObservation, observedToolName } from '@/lib/connectors/connector-observation';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
@@ -200,7 +201,8 @@ async function listHistory(siteId: string, instanceId: string, args: ListArgs): 
         observedToolName(log.tool_name) !== log.tool_name || log.tool_name === 'use_composio_tools' ||
         (['tools','tool_lookup'].includes(log.tool_name) && /(?:\b(?:connector_id|connector_cursor|catalog_query|tool_origin|private_arguments)=|(?:connector|report)\s*:|\bname=use_composio_tools|\baction=(?:search|list)\b)/i.test(log.message ?? '')));
       const summary = log.message?.match(/^(?:tools|tool_lookup|use_composio_tools): action=(call|describe|search|list|connector), private_arguments=true(?:, tool_origin=(provider|makinari_report))?$/);
-      const message = privatePreview && summary?.[0] !== log.message ? 'Tool discovery or private action. Read the log for safe details.' : log.message ?? '';
+      const reference = historicalToolReference(log.tool_name, undefined, undefined, log.message);
+      const message = reference?.message ?? (privatePreview && summary?.[0] !== log.message ? 'Tool discovery or private action. Read the log for safe details.' : log.message ?? '');
       return {
         ...metadata(log),
         preview: message.slice(0, INSTANCE_HISTORY_LIMITS.previewChars),

@@ -168,7 +168,7 @@ export async function setUserMessageStatus(
       settled={...snapshot,inFlight:false,revision:crypto.randomUUID()};
     }
     // Do not overwrite a cancellation or a newer recovery checkpoint after the read.
-    const { data: saved, error: saveError } = await supabaseAdmin.from('instance_logs').update({
+    const patch = {
       details: { ...data.details, status,
         ...(settled && {assistant_recovery:settled}),
         ...(status==='failed' && expectedGeneration===0 && data.details.lead_bulk_user_session===true &&
@@ -176,9 +176,28 @@ export async function setUserMessageStatus(
         ...(waitingPlanId && status === 'completed' && data.details.assistant_recovery.inFlightKind === 'plan' && data.details.assistant_recovery.execution?.executionMode === 'harness' && {
         assistant_recovery: { ...data.details.assistant_recovery, revision: crypto.randomUUID(), waitingPlanId },
       }) },
-    }).eq('id', logId).eq('log_type', 'user_action')
+    };
+    const commit = () => supabaseAdmin.from('instance_logs').update(patch).eq('id', logId).eq('log_type', 'user_action')
       .eq('details->>status', data.details.status)
       .eq('details->assistant_recovery->>revision', revision).select('id').maybeSingle();
+    if (settled) {
+      // A live HTTP turn has no SDK retry of this step. Retry only the same
+      // fenced status write, never the inference, tool operation or result log.
+      // The new revision is unique to this exact completion attempt.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const write = await Promise.resolve(commit()).catch(() => null);
+        if (write && !write.error && write.data?.id === logId) return true;
+        const observed = await supabaseAdmin.from('instance_logs').select('details')
+          .eq('id',logId).eq('log_type','user_action').eq('trusted_user_action',true).maybeSingle();
+        if (observed.error || !observed.data) throw Error('Failed to verify live completion');
+        const current = observed.data.details;
+        if (current?.status === 'completed' && current.assistant_recovery?.revision === settled.revision) return true;
+        if (current?.status !== 'running' || current.assistant_recovery?.revision !== revision ||
+            current.assistant_recovery.turnId !== expectedTurnId) return false;
+      }
+      throw Error('Failed to confirm live completion');
+    }
+    const { data: saved, error: saveError } = await commit();
     if (saveError || (!saved && expectedGeneration === undefined)) throw new Error('Failed to save the user message status');
     return Boolean(saved);
   }

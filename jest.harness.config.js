@@ -6,6 +6,7 @@ export default {
   testMatch: [
     '<rootDir>/src/app/api/agents/tools/record/__tests__/**/*.test.ts',
     '<rootDir>/src/lib/hr/__tests__/**/*.test.ts',
+    '<rootDir>/src/app/api/robots/instance/assistant/__tests__/sales-contract-*.test.ts',
     '<rootDir>/src/app/api/cron/shared/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/cron/requirements-apps/__tests__/**/*.test.ts',
     '<rootDir>/src/app/api/agents/tools/requirement_backlog/__tests__/**/*.test.ts',
@@ -26,6 +27,7 @@ export default {
     '<rootDir>/src/lib/security/__tests__/assistant-context-admission.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/plan-ownership.test.ts',
     '<rootDir>/src/lib/services/robot-instance/__tests__/instance-history-reader.test.ts',
+    '<rootDir>/src/lib/services/robot-instance/__tests__/historical-skills.test.ts',
     '<rootDir>/src/app/api/agents/tools/instance_history/__tests__/assistantProtocol.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/route-lifecycle.test.ts',
     '<rootDir>/src/app/api/robots/instance/assistant/__tests__/node-context-*.test.ts',

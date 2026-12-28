@@ -164,7 +164,7 @@ export async function createInstanceLogCore(params: CreateInstanceLogParams) {
 
   const { data, error } = await supabaseAdmin
     .from('instance_logs')
-    .insert([sharedInstanceLog(insertRow) as any])
+    .insert([sharedInstanceLog(insertRow, 'insert') as any])
     .select()
     .single();
 

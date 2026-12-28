@@ -15,7 +15,8 @@ type Pin={id:string;version:number};
 export class NativeSources {
   readonly listed=new Set<string>();
   private readonly pages=new SourceRanges();
-  private readonly resolved=new Map<string,string>();
+  // Only a fresh, unambiguous selection in this request can precede an effect.
+  private selection?:{item:z.infer<typeof item>;only:boolean};
   active?:Pin;
   constructor(private store:ScreenStore,private site:string,private bound?:Pin,private link?:Pin | {id:string;version?:undefined}) {}
   async row(id:string,v:number|null) {
@@ -30,21 +31,27 @@ export class NativeSources {
     const out=capabilities.safeParse(p?.permissions);if(!out.success)fail('unavailable');return out.data;}
   private remember(ids:string[]) {for(const id of ids)this.listed.add(id);if(this.listed.size>100)fail('quota_exceeded');}
   async list(a:z.infer<typeof listInput>) {
+    this.selection=undefined;
     const limit=a.limit??20;
     const out=page.safeParse(await this.store.rpc('canvas_collection',{p_site_id:this.site,p_query:a.query??'',p_limit:limit,p_status:'active',
       p_before_id:a.cursor?.id??null,p_before_updated_at:a.cursor?.updated_at??null}));
     if(!out.success || out.data.items.length>limit)fail('unavailable');
-    this.remember(out.data.items.map(x=>x.canvas_id));return out.data;
+    this.remember(out.data.items.map(x=>x.canvas_id));
+    if(!a.query && !a.cursor && !out.data.next_cursor && out.data.items.length===1) {
+      this.selection={item:out.data.items[0],only:true};
+    }
+    return out.data;
   }
   private async titleRows(title:string) {
     const out=z.array(item).max(2).safeParse(await this.store.rpc('native_canvas_title',{p_site_id:this.site,p_title:title}));
     if(!out.success)fail('unavailable');return out.data;
   }
   async resolve(title:string) {
+    this.selection=undefined;
     const rows=await this.titleRows(title);
     if(!rows.length)fail('not_found');this.remember(rows.map(x=>x.canvas_id));
     if(rows.length!==1) return {status:'ambiguous',message:'More than one active Canvas has this title. Ask the user for an editor link; do not choose one.'};
-    this.resolved.set(rows[0].canvas_id,title);return {status:'resolved',...rows[0]};
+    this.selection={item:rows[0],only:false};return {status:'resolved',...rows[0]};
   }
   async read(a:z.infer<typeof readInput>) {
     const pin=this.bound??this.link;
@@ -57,10 +64,20 @@ export class NativeSources {
     return {...out,head_version:r.head_version};
   }
   async selectedTitle(id:string) {
-    const title=this.resolved.get(id);
-    if(!title)return;
+    const selection=this.selection;
+    if(!selection || selection.item.canvas_id!==id || this.active?.id!==id)return;
+    const {title}=selection.item;
+    if(selection.only) {
+      const current=page.safeParse(await this.store.rpc('canvas_collection',{
+        p_site_id:this.site,p_status:'active',p_query:'',p_limit:2,p_before_id:null,p_before_updated_at:null,
+      }));
+      if(!current.success)fail('unavailable');
+      if(current.data.next_cursor || current.data.items.length!==1 || current.data.items[0].canvas_id!==id)return;
+    }
     const matches=await this.titleRows(title);
-    if(matches.length===1 && matches[0].canvas_id===id)return title;
+    // The snapshot and write CAS check the revision separately. A verified save
+    // advances the head before the final media access check.
+    if(matches.length===1 && matches[0].canvas_id===id && matches[0].title===title)return title;
   }
   async authorize(c:{action:string;canvas_id?:string;version?:number;expected_version?:number;changes?:{old_text:string}[]}) {
     if(c.action==='create'){if(this.bound || this.link)fail('forbidden');return null;}
