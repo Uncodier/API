@@ -9,17 +9,13 @@ export const cronHandler: SystemHealthHandler = {
   async runCheck() {
     const start = Date.now();
     const secret = process.env.CRON_SECRET?.trim();
-    const catalogEnabled = process.env.CATALOG_INDEXING_ENABLED === 'true';
-    const catalogReceipt = catalogEnabled
-      ? getLatestTelemetry(CATALOG_INDEX_QUEUE_TELEMETRY, CATALOG_INDEX_QUEUE_FRESHNESS_MS * 2 / 3_600_000).catch(() => null)
-      : null;
+    const catalogReceipt = getLatestTelemetry(CATALOG_INDEX_QUEUE_TELEMETRY, CATALOG_INDEX_QUEUE_FRESHNESS_MS * 2 / 3_600_000).catch(() => null);
     // Never invoke a cron to test it. Keep evidence independent by scheduled job.
     const jobs = Object.fromEntries(await Promise.all(CRON_JOBS.map(async job => {
-      const disabled = 'enabledEnv' in job && process.env[job.enabledEnv] !== 'true';
       const telemetryKey = cronTelemetryKey(job.key);
       // Two freshness windows allow a recently stale receipt to be identified;
       // the daily retention job needs more than the default 24-hour lookback.
-      const telemetry = disabled ? null : await getLatestTelemetry(telemetryKey, job.freshnessMs * 2 / 3_600_000);
+      const telemetry = await getLatestTelemetry(telemetryKey, job.freshnessMs * 2 / 3_600_000);
       const at = telemetry ? Date.parse(telemetry.created_at) : NaN;
       const now = Date.now();
       const fresh = Number.isFinite(at) && at <= now && now - at <= job.freshnessMs;
@@ -33,20 +29,20 @@ export const cronHandler: SystemHealthHandler = {
         freshnessMs: job.freshnessMs,
         schedule: job.schedule,
         telemetryKey,
-        disabled,
-        expected: !disabled,
+        disabled: false,
+        expected: true,
         verification: observed ? 'passive' : 'unverified',
         reason: observed ? (missingSandboxes ? 'missing_resources' : null)
-          : disabled ? 'disabled' : !telemetry ? 'missing_receipt' : !fresh ? 'stale_receipt' : 'unverified_receipt',
+          : !telemetry ? 'missing_receipt' : !fresh ? 'stale_receipt' : 'unverified_receipt',
       }] as const;
     })));
-    const catalogIndexQueue = catalogIndexQueueEvidence(catalogEnabled, await catalogReceipt, Date.now());
+    const catalogIndexQueue = catalogIndexQueueEvidence(true, await catalogReceipt, Date.now());
     const expected = Object.values(jobs).filter(job => job.expected);
     const observed = expected.filter(job => job.verification === 'passive');
     const unknown = expected.length - observed.length;
     const observedFailure = catalogIndexQueue.status === 'degraded' || observed.some(job => job.status !== 'up');
     const hasEvidence = observed.length > 0 || catalogIndexQueue.status !== 'skipped';
-    const incomplete = unknown > 0 || (catalogEnabled && catalogIndexQueue.status === 'skipped');
+    const incomplete = unknown > 0 || (catalogIndexQueue.status === 'skipped');
     const status = observed.some(job => job.status === 'down') ? 'down'
       : !hasEvidence ? 'skipped'
       : incomplete || observedFailure || !secret ? 'degraded' : 'up';
@@ -54,7 +50,7 @@ export const cronHandler: SystemHealthHandler = {
       ...expected.filter(job => job.verification !== 'passive').map(job => `${job.telemetryKey}_${job.reason}`),
       ...observed.filter(job => job.status !== 'up').map(job => `${job.telemetryKey}_${job.status}`),
       ...observed.filter(job => job.reason).map(job => `${job.telemetryKey}_${job.reason}`),
-      ...(catalogEnabled && catalogIndexQueue.reason ? [`catalog_index_queue_${catalogIndexQueue.reason}`] : []),
+      ...(catalogIndexQueue.reason ? [`catalog_index_queue_${catalogIndexQueue.reason}`] : []),
       ...(!secret ? ['cron_secret_missing'] : []),
     ];
     return buildHealthResponse({

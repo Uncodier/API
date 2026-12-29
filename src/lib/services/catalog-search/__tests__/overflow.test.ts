@@ -35,16 +35,15 @@ describe('evidence-based candidate overflow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'info').mockImplementation(() => {});
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'false';
     mockRead.mockResolvedValue(null);
     mockSnapshotRead.mockResolvedValue(null);
     mockEmbedding.mockResolvedValue([.1]);
   });
-  afterEach(() => { delete process.env.CATALOG_SEMANTIC_SEARCH_ENABLED; jest.restoreAllMocks(); });
+  afterEach(() => { jest.restoreAllMocks(); });
 
   it.each([0, 3, 199, 200, 201])('probes 201 and distinguishes %i eligible text hits without changing pagination', async count => {
     retrieval(hits(count));
-    const result = await searchCatalog(input, principal);
+    const result = await searchCatalog({ ...input, query: 'SKU-123' }, principal);
     expect(result).toMatchObject({ count: Math.min(count, 200), candidate_window_truncated: count > 200,
       has_more: count > 100, mode: 'text', degraded: false });
     expect(result.items).toHaveLength(Math.min(count, 100));
@@ -58,7 +57,6 @@ describe('evidence-based candidate overflow', () => {
     [201, 201, 10, true],
     [0, 201, 10, true],
   ])('deduplicates text=%i semantic=%i start=%i before setting overflow=%s', async (textCount, semanticCount, start, truncated) => {
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'true';
     const text = hits(textCount as number);
     const semantic = hits(semanticCount as number, start as number);
     const fused = fuseCatalogCandidates(text, semantic);
@@ -71,7 +69,6 @@ describe('evidence-based candidate overflow', () => {
   });
 
   it('live-checks a disjoint 402-row fusion within the unchanged 400-ID SQL bound', async () => {
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'true';
     retrieval(hits(201), hits(201, 1000));
     const result = await searchCatalog(input, principal);
     expect(result).toMatchObject({ count: 200, candidate_window_truncated: true });
@@ -100,7 +97,6 @@ describe('evidence-based candidate overflow', () => {
   });
 
   it('still reports real textual overflow when semantic retrieval degrades', async () => {
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'true';
     mockEmbedding.mockRejectedValue(new Error('Provider unavailable'));
     retrieval(hits(201));
     expect(await searchCatalog(input, principal)).toMatchObject({ count: 200, mode: 'text', degraded: true,
@@ -110,7 +106,6 @@ describe('evidence-based candidate overflow', () => {
   });
 
   it('fails explicitly on pre-migration SQL rejecting the text probe', async () => {
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'true';
     mockRpc.mockImplementation((name: string) => ({ abortSignal: jest.fn().mockResolvedValue(
       name === 'catalog_search_revision' ? { data: '1:1', error: null }
         : { data: null, error: { code: '22023', message: 'invalid candidate bounds' } }),

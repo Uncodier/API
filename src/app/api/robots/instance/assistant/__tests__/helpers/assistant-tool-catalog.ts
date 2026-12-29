@@ -31,7 +31,7 @@ export function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin
   // it performs no I/O and a plan identity alone must not grant any operations.
   dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = jest.requireActual('@/app/api/agents/tools/canvas/assistantProtocol');
   dependencies['@/lib/procurement/tools'] = { createProcurementTools: () => [] };
-  dependencies['@/lib/hr/tools'] = { createHrTools: () => [], hrAdminAssistantEnabled: () => false };
+  dependencies['@/lib/hr/tools'] = { createHrTools: () => [] };
   dependencies['@/app/api/agents/tools/requirement_status/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/requirement_status/assistantProtocol.ts', {
       '@/lib/tools/requirement-status-core': {

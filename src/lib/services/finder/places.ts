@@ -111,3 +111,29 @@ export async function businessDetails(key: string, id: string) {
   if (business.id !== id) throw new Error('Place identity changed')
   return business
 }
+
+const postal = z.object({ postalAddress: z.object({
+  addressLines: z.array(z.string().trim()).optional(), locality: z.string().trim().optional(),
+  administrativeArea: z.string().trim().optional(), regionCode: z.string().trim().optional(),
+  postalCode: z.string().trim().optional(),
+}).optional() })
+
+// Avoid guessing address components by splitting localized display text.
+export async function businessImport(key: string, id: string) {
+  const mask = ['id', 'displayName', 'internationalPhoneNumber', 'nationalPhoneNumber', 'websiteUri',
+    'primaryTypeDisplayName', 'formattedAddress', 'postalAddress.addressLines', 'postalAddress.locality',
+    'postalAddress.administrativeArea', 'postalAddress.regionCode', 'postalAddress.postalCode']
+  const raw = await google(key, `/${placeId.parse(id)}`, mask.join(','))
+  const business = place.parse(raw)
+  if (business.id !== id) throw new Error('Place identity changed')
+  const parts = postal.parse(raw).postalAddress
+  const address = {
+    street: parts?.addressLines?.filter(Boolean).join(', ') || business.address?.trim() || undefined,
+    city: parts?.locality || undefined, state: parts?.administrativeArea || undefined,
+    zipcode: parts?.postalCode || undefined, country: parts?.regionCode || undefined,
+  }
+  return {
+    name: business.name, phone: business.phone?.trim() || undefined, website: business.website,
+    industry: business.category, address: Object.values(address).some(Boolean) ? address : undefined,
+  }
+}

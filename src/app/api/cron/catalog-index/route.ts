@@ -13,9 +13,6 @@ async function runCron(request: Request) {
   if (!secret || !timingSafeEqual(digest(request.headers.get('authorization') || ''), digest(`Bearer ${secret}`))) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  if (process.env.CATALOG_INDEXING_ENABLED !== 'true') {
-    return Response.json({ success: true, disabled: true }, { headers: { 'Cache-Control': 'no-store' } });
-  }
   const observation = observeCatalogIndexQueue().catch(() => {
     console.warn('[Catalog index queue] observation unavailable');
   });

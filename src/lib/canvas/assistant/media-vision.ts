@@ -8,7 +8,7 @@ import {resolveCustomerDispatch,resolveExecutionRouting,type ExecutionRoutingRef
  * reroute, persist bytes, send a signed URL, or add pixels to a tool result. */
 export type CanvasVisionSource = Pick<ScreenSession,'hasMediaSample'|'mediaSample'>;
 export async function privateVisualMessages(s:CanvasVisionSource,routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[]){
-  if(process.env.CANVAS_PRIVATE_MODEL_FRAMES!=='true'||!routingStorageEnabled()||!s.hasMediaSample())return;
+  if(!routingStorageEnabled()||!s.hasMediaSample())return;
   const current=await resolveExecutionRouting(routing.siteId);
   if(current.payer!==routing.payer||current.siteId!==routing.siteId||(routing.payer==='customer'&&(current.payer!=='customer'||current.connectionId!==routing.connectionId||current.policyVersion!==routing.policyVersion||current.credentialVersion!==routing.credentialVersion)))throw Error('Private frame route changed.');
   let room=1400000;

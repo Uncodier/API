@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
-import { draftsEnabled } from './assistant-tool-flags';
 
 const text = z.string().trim().min(1).max(120);
 const job = z.object({
@@ -19,10 +18,9 @@ const schemas = { hr_jobs: job, sales_contract_draft: contract };
 type Name = keyof typeof schemas;
 export type DraftInput = z.infer<typeof job | typeof contract | typeof confirm>;
 
-/** Keep the read-only catalog available when draft writes are disabled. */
-export function withDraft(tool: RoutedTool, name: Name, enabled: () => boolean,
+/** Add preview and confirmation to the live tool without allowing publication or sending. */
+export function withDraft(tool: RoutedTool, name: Name,
   dispatch: (input: DraftInput) => Promise<unknown>): RoutedTool {
-  if (!draftsEnabled()) return tool;
   const schema = schemas[name];
   const shape = zodToJsonSchema(schema, { $refStrategy: 'none' });
   const { properties, oneOf, ...base } = tool.parameters;
@@ -38,7 +36,7 @@ export function withDraft(tool: RoutedTool, name: Name, enabled: () => boolean,
     async execute(raw) {
       if (raw?.action !== 'create_draft') return tool.execute(raw);
       const input = (raw.apply === true ? confirm : schema).safeParse(raw);
-      if (!input.success || !enabled() || !draftsEnabled()) return { success: false, executed: false, error: 'Invalid or disabled draft action.' };
+      if (!input.success) return { success: false, executed: false, error: 'Invalid draft action.' };
       try {
         const result = await dispatch(input.data);
         if (!('apply' in input.data)) {

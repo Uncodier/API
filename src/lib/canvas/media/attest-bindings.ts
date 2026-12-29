@@ -15,7 +15,6 @@ function projectOrigin(value: string): string {
 /** The verified user client supplies its configured project, not a request header or a model/DB URL.
  * No general-purpose client with the attester credential is ever constructed or returned. */
 export async function attestScreenBindings(args: BindingAttestation, userProject: string, signal: AbortSignal): Promise<boolean> {
-  if (process.env.CANVAS_BINDING_ATTESTATION_ENABLED !== 'true') return false;
   try {
     const origin = projectOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? '');
     if (origin !== projectOrigin(userProject) || (process.env.SUPABASE_URL && origin !== projectOrigin(process.env.SUPABASE_URL))) return false;

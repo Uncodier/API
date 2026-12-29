@@ -27,7 +27,7 @@ import { assertStandaloneCommandPlan } from './command-plan-guard';
 import type { AssistantContext } from './types';
 import { leadsTool } from '@/app/api/agents/tools/leads/assistantProtocol';
 import { leadBulkOperationsTool } from '@/app/api/agents/tools/leads_bulk_operations/assistantProtocol';
-import { createHrTools, hrAdminAssistantEnabled } from '@/lib/hr/tools';
+import { createHrTools } from '@/lib/hr/tools';
 import { createRecruitmentTools } from '@/lib/hr/recruitment';
 import { createSalesContractTools } from '@/lib/sales-contracts/tools';
 import { catalogCommerceTool } from '@/app/api/agents/tools/catalog_commerce/assistantProtocol';
@@ -403,10 +403,9 @@ export async function getInstanceAssistantTools(
     gateway,
     // Bulk CRM writes need a verified interactive action, not an actor supplied by a background job.
     ...(interactiveAction ? [leadBulkOperationsTool(interactiveAction)] : []),
-    // A live request must also admit HR explicitly: demo and pinned requests omit it.
-    ...(interactiveAction && freshHrUserSession === true && !connectorIdHint && agentType !== 'gear' &&
-      (!candidate || live?.hr) && hrAdminAssistantEnabled()
-      ? live?.hr?.beforeOnboard ? createHrTools(interactiveAction, undefined, live.hr.beforeOnboard) : createHrTools(interactiveAction) : []),
+    // No background or service-role fallback: only a live HTTP request can delegate HR.
+    ...(interactiveAction && freshHrUserSession === true && live?.hr?.dispatch
+      ? createHrTools(interactiveAction, live.hr.dispatch, live.hr.beforeOnboard) : []),
   ];
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
@@ -435,7 +434,7 @@ export async function getInstanceAssistantTools(
   // Never grant project provisioning from a background actor, Gear, or tool-supplied IDs.
   const channelSetup = interactiveAction && !connectorIdHint && !agentType && !uiMediaOutputType && !requirementId && !decorateHostTools
     ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
-  const recruitment = live?.recruitment && freshHrUserSession === true && hrAdminAssistantEnabled()
+  const recruitment = live?.recruitment && freshHrUserSession === true
     ? createRecruitmentTools(live.recruitment) : [];
   const contracts = live?.salesContracts ? createSalesContractTools(live.salesContracts) : [];
   const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;

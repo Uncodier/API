@@ -169,20 +169,87 @@ it('distinguishes empty results from provider failures without leaking response 
 })
 
 it('deduplicates business leads per site and returns only visible IDs', async () => {
-  delete process.env.GOOGLE_CLOUD_API_KEY
-  leads.insert.mockResolvedValueOnce({ error: null }).mockResolvedValue({ error: { code: '23505' } })
+  leads.maybeSingle.mockResolvedValueOnce({ data: null }).mockResolvedValueOnce({ data: null })
+  ;(fetch as jest.Mock).mockImplementation(async () => Response.json(place))
+  leads.insert.mockResolvedValueOnce({ error: null }).mockResolvedValueOnce({ error: { code: '23505' } })
   const [a, b] = await Promise.all([send(lead), send(lead)])
   const row = leads.insert.mock.calls[0][0]
   expect(leads.insert.mock.calls[1][0]).toEqual(row)
   expect(row).toMatchObject({ site_id: site, user_id: actor, assignee_id: actor, company: { google_place_id: lead.placeId }, status: 'new' })
   expect(await a.json()).toEqual({ leadId: row.id })
   expect(await b.json()).toEqual({ leadId: row.id })
-  leads.maybeSingle.mockResolvedValueOnce({ data: null })
+  leads.maybeSingle.mockResolvedValueOnce({ data: null }).mockResolvedValueOnce({ data: null })
+  leads.insert.mockResolvedValueOnce({ error: { code: '23505' } })
   expect((await send(lead)).status).toBe(409)
-  await send({ ...lead, site_id: leadId })
+  leads.maybeSingle.mockResolvedValueOnce({ data: null })
+  expect((await send({ ...lead, site_id: leadId })).status).toBe(200)
   expect(leads.insert.mock.calls[3][0].id).not.toBe(row.id)
+  for (const [saved] of leads.insert.mock.calls) {
+    expect(saved).toMatchObject({ name: 'Bakery 42', phone: '+44 2000', company: { google_place_id: lead.placeId } })
+  }
   expect(CreditService.deductCredits).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(4)
+})
+
+it('uses the verified branch name and keeps the directory identity and fallback domain', async () => {
+  leads.maybeSingle.mockResolvedValueOnce({ data: null })
+  ;(fetch as jest.Mock).mockResolvedValueOnce(Response.json(place))
+  const body = { ...lead, organizationName: 'Bread Co', organizationId: 71, organizationDomain: 'bread.example' }
+  expect((await send(body)).status).toBe(200)
+  const row = leads.insert.mock.calls[0][0]
+  expect(row.name).toBe('Bakery 42')
+  expect(row.company).toEqual({ google_place_id: lead.placeId, id: 71, name: 'Bakery 42',
+    domain: 'bread.example', website: 'https://bread.example' })
+  expect(row.phone).toBe('+44 2000')
+  for (const invalid of [{ organizationId: -1 }, { organizationDomain: 'https://bad.example/path' },
+    { importDetails: true }, { address: { city: 'London' } }]) {
+    expect((await send({ ...body, ...invalid })).status).toBe(400)
+  }
+  expect(leads.insert).toHaveBeenCalledTimes(1)
+})
+
+it('imports verified branch details into CRM fields by default and skips retries', async () => {
+  leads.maybeSingle.mockResolvedValueOnce({ data: null })
+  ;(fetch as jest.Mock).mockResolvedValueOnce(Response.json({ ...place, websiteUri: 'https://bread.example/shop',
+    primaryTypeDisplayName: { text: 'Bakery' }, formattedAddress: '42 High Street, London, SW1, UK',
+    postalAddress: { addressLines: ['42 High Street'], locality: 'London', administrativeArea: 'England',
+      postalCode: 'SW1', regionCode: 'GB' } }))
+  const body = { ...lead, organizationName: 'Bread Co', organizationId: 71 }
+  expect((await send(body)).status).toBe(200)
+  const row = leads.insert.mock.calls[0][0]
+  const address = { street: '42 High Street', city: 'London', state: 'England', zipcode: 'SW1', country: 'GB' }
+  expect(row).toMatchObject({ name: 'Bakery 42', phone: '+44 2000', address,
+    company: { google_place_id: lead.placeId, id: 71, name: 'Bakery 42', website: 'https://bread.example/shop',
+      industry: 'Bakery', address } })
+  expect((fetch as jest.Mock).mock.calls[0][1].headers['X-Goog-FieldMask']).toContain('postalAddress.addressLines')
+  expect(await (await send(body)).json()).toEqual({ leadId: row.id })
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(leads.insert).toHaveBeenCalledTimes(1)
+  expect(CreditService.deductCredits).not.toHaveBeenCalled()
+})
+
+it('uses a national number and formatted address when structured data is missing and discards unsafe links', async () => {
+  leads.maybeSingle.mockResolvedValueOnce({ data: null })
+  ;(fetch as jest.Mock).mockResolvedValueOnce(Response.json({ ...place, internationalPhoneNumber: undefined,
+    nationalPhoneNumber: '020 0000', formattedAddress: '42 Market Street, London' }))
+  expect((await send({ ...lead, label: 'Bakeries · London' })).status).toBe(200)
+  const row = leads.insert.mock.calls[0][0]
+  expect(row.name).toBe('Bakery 42')
+  expect(row.phone).toBe('020 0000')
+  expect(row.address).toEqual({ street: '42 Market Street, London' })
+  expect(row.company.website).toBeUndefined()
+})
+
+it('keeps failed imports retryable instead of inserting partial or mismatched data', async () => {
+  leads.maybeSingle.mockResolvedValue({ data: null })
+  ;(enforceRequestRateLimit as jest.Mock).mockResolvedValueOnce(new Response(null, { status: 429 }))
+  expect((await send(lead)).status).toBe(429)
   expect(fetch).not.toHaveBeenCalled()
+  ;(fetch as jest.Mock).mockResolvedValueOnce(Response.json({ ...place, id: 'wrong' }))
+  expect((await send(lead)).status).toBe(502)
+  delete process.env.GOOGLE_CLOUD_API_KEY
+  expect((await send(lead)).status).toBe(503)
+  expect(leads.insert).not.toHaveBeenCalled()
 })
 
 it('only fetches live details for a visible, same-site lead reference', async () => {

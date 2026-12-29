@@ -3,20 +3,12 @@ import * as recruitment from '@/lib/hr/recruitment';
 import * as policy from '@/app/api/agents/tools/router/tool-routing-policy';
 import { catalog } from '@/app/api/robots/instance/assistant/__tests__/helpers/assistant-tool-catalog';
 
-const original = process.env;
-beforeEach(() => {
-  process.env = { ...original, HR_ADMIN_ASSISTANT_ENABLED: 'true', RECRUITMENT_ASSISTANT_ENABLED: 'true',
-    ASSISTANT_DRAFT_WRITES_ENABLED: 'false' };
-});
-afterEach(() => { process.env = original; });
-
 it('registers only for the bound fresh interactive session and denies injected substitutes', async () => {
   const siteId = randomUUID(), userId = randomUUID(), instanceId = randomUUID();
   const source = { siteId, userId, instanceId, actionId: randomUUID() };
   const read = jest.fn(async () => ({ count: 9 }));
   const factory = catalog(undefined, {
     '@/lib/hr/recruitment': recruitment,
-    '@/lib/hr/tools': { createHrTools: () => [], hrAdminAssistantEnabled: () => true },
     '@/app/api/agents/tools/router/tool-routing-policy': policy,
   });
   const injected = [{name:'hr_jobs', execute:jest.fn(), description:'substitute', parameters:{}}];
@@ -33,12 +25,12 @@ it('registers only for the bound fresh interactive session and denies injected s
   expect(read).toHaveBeenCalledWith('hr_jobs',{action:'list'});
 });
 
-it('allows no model-selected scope, private data, small counts or write actions',async()=>{
+it('allows no model-selected scope, private data, small counts or unsupported writes',async()=>{
   const read=jest.fn();
   const tools=recruitment.createRecruitmentTools(read);
   expect(tools.map(t=>t.name)).toEqual(['hr_jobs','hr_applications','hr_candidates','hr_interviews','hr_offers']);
   for (const tool of tools) {
-    expect(tool.effect).toBe('read');
+    expect(tool.effect).toBe(tool.name === 'hr_jobs' ? 'write' : 'read');
     await tool.execute({action:'hire'});
     await tool.execute({action:tool.parameters.properties.action.enum[0],site:randomUUID()});
   }
@@ -58,10 +50,8 @@ it('allows no model-selected scope, private data, small counts or write actions'
   expect(read).not.toHaveBeenCalled();
   read.mockResolvedValueOnce({count:null});
   expect(await tools[0].execute({action:'list'})).toMatchObject({count:null});
-  process.env.RECRUITMENT_ASSISTANT_ENABLED='false';
-  expect(recruitment.createRecruitmentTools(read)).toEqual([]);
+  read.mockRejectedValueOnce(new Error('Delegation no longer available'));
   expect(await tools[0].execute({action:'list'})).toMatchObject({success:false});
-  process.env.RECRUITMENT_ASSISTANT_ENABLED='true';
-  process.env.HR_ADMIN_ASSISTANT_ENABLED='false';
-  expect(recruitment.createRecruitmentTools(read)).toEqual([]);
+  expect(await tools[0].execute({action:'publish'})).toMatchObject({success:false});
+  expect(read).toHaveBeenCalledTimes(2);
 });

@@ -22,6 +22,20 @@ No new web credential, database migration or worker change is needed. Deploy
 this API route before the web proxy change. Run the Finder Jest configuration
 to exercise the contract offline; verify provider enablement separately.
 
+Lead requests can include a unique independent `organizationName`, positive
+numeric `organizationId` and bare `organizationDomain`. The ID belongs to
+the Finder directory, not a CRM relation. The API retains that identity in
+`leads.company` with `google_place_id`; raw phone, URL and address fields from
+the browser are rejected. The verified branch name takes precedence over the
+directory name. Legacy search labels are accepted but never saved as names.
+
+All new business leads use a rate-limited Place Details request (potential
+Google charges) without per-site configuration. The API verifies
+the exact ID before persisting `name`, `phone`, `address` and company details
+(`name`, `website`, `industry`, `address`). Unavailable details fail before the
+insert. Retries return visible existing leads without overwriting them; there is
+no backfill. Confirm the applicable agreement permits CRM storage before rollout.
+
 ## Authenticated contracts
 
 - `POST /api/finder/lists`: `{site_id, name, person_ids, request_id}`.

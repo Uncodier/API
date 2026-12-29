@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { start } from 'workflow/api';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
-import { connectorReadsEnabled, scheduledConnectorJob } from './connector-admission';
+import { scheduledConnectorJob } from './connector-admission';
 import { executeScheduledConnectorWorkflow } from './connector-workflow';
 import { deadline, waitFor } from './cron-control';
 
@@ -14,7 +14,7 @@ export function queueBudget() { return { batches: 8, queued: 0, failed: 0 }; }
 
 export async function drainConnectorQueue(signal: AbortSignal, budget: ReturnType<typeof queueBudget>) {
   try {
-    while (connectorReadsEnabled() && budget.batches > 0) {
+    while (budget.batches > 0) {
       signal.throwIfAborted();
       budget.batches--;
       const page = await supabaseAdmin.rpc('workflow_connector_claim_queue', { p_limit: BATCH }).abortSignal(deadline(signal, 6000));
@@ -22,7 +22,6 @@ export async function drainConnectorQueue(signal: AbortSignal, budget: ReturnTyp
       const leases = claims.parse(page.data);
       await Promise.all(leases.map(async ({ run_id, job_id, lease_id }) => {
         try {
-          if (!connectorReadsEnabled()) return;
           const enqueueSignal = deadline(signal, 10_000);
           try {
             await waitFor(enqueueSignal, () => start(executeScheduledConnectorWorkflow, [{ run_id, job_id }]));

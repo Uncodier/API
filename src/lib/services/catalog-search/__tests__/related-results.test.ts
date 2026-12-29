@@ -43,14 +43,13 @@ describe('shared semantic alternatives', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'info').mockImplementation(() => {});
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'true';
     mockRead.mockResolvedValue(null); mockSnapshotRead.mockResolvedValue(null);
     mockEmbedding.mockResolvedValue(Array(1536).fill(.1));
     mockRpc.mockImplementation((name: string, args: Record<string, any>) => reply(name === 'catalog_search_revision' ? 'events:1:1'
       : name === 'catalog_search_visible_ids' ? args.p_ids.map((id: string) => ({ id, site_id: site }))
         : args.p_mode === 'semantic' && args.p_min_similarity === .25 ? suggestions : []));
   });
-  afterEach(() => { delete process.env.CATALOG_SEMANTIC_SEARCH_ENABLED; jest.restoreAllMocks(); });
+  afterEach(() => { jest.restoreAllMocks(); });
 
   it('returns bounded related-only results when the normal hybrid query has none', async () => {
     expect(await searchCatalog(input, principal)).toMatchObject({ result_kind: 'related', count: 2, mode: 'hybrid', degraded: false });
@@ -80,14 +79,10 @@ describe('shared semantic alternatives', () => {
     expect(mockEmbedding).not.toHaveBeenCalled();
   });
 
-  it('never manufactures suggestions when the embedding provider fails or is disabled', async () => {
+  it('never manufactures suggestions when the embedding provider fails', async () => {
     mockEmbedding.mockRejectedValue(new Error('Provider unavailable'));
     expect(await searchCatalog(input, principal)).toMatchObject({ result_kind: 'matched', degraded: true, count: 0 });
     expect(mockWrite).not.toHaveBeenCalled();
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'false';
-    mockEmbedding.mockClear();
-    expect(await searchCatalog(input, principal)).toMatchObject({ result_kind: 'matched', mode: 'text', count: 0 });
-    expect(mockEmbedding).not.toHaveBeenCalled();
   });
 
   it('rechecks visibility and does not return candidates hidden after retrieval', async () => {
@@ -190,9 +185,8 @@ describe('shared semantic alternatives', () => {
     expect(await searchCatalog(input, principal)).toMatchObject({ result_kind: 'matched', count: 1 });
     expect(mockEmbedding).not.toHaveBeenCalled();
   });
-  it.each(['code', 'disabled', 'degraded'])('never recovers an ineligible normal window when %s', async reason => {
+  it.each(['code', 'degraded'])('never recovers an ineligible normal window when %s', async reason => {
     visibilityRace();
-    if (reason === 'disabled') process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'false';
     if (reason === 'degraded') mockEmbedding.mockRejectedValue(new Error('Provider unavailable'));
     expect(await searchCatalog({ ...input, query: reason === 'code' ? 'SKU-123' : input.query }, principal))
       .toMatchObject({ result_kind: 'matched', count: 0, mode: 'text', degraded: reason === 'degraded' });

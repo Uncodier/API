@@ -28,14 +28,13 @@ describe('catalog shared retrieval', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'info').mockImplementation(() => {});
-    process.env.CATALOG_SEMANTIC_SEARCH_ENABLED = 'true';
     mockRead.mockResolvedValue(null);
     mockEmbedding.mockResolvedValue([.1]);
     mockSnapshotRead.mockResolvedValue(null);
     mockRpc.mockImplementation((name: string) => queryResult(name === 'catalog_search_revision' ? '1:1'
       : name === 'catalog_search_visible_ids' ? [{ id, site_id: site }] : [hit]));
   });
-  afterEach(() => { delete process.env.CATALOG_SEMANTIC_SEARCH_ENABLED; jest.restoreAllMocks(); });
+  afterEach(() => { jest.restoreAllMocks(); });
   it('runs both retrieval modes and returns compact, live-checked IDs', async () => {
     const result = await searchCatalog(input, { scope: `site:${site}` });
     expect(result.items).toEqual([{ id, site_id: site }]);

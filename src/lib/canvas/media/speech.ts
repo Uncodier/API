@@ -7,13 +7,13 @@ import type {PrepareSpeech} from './worker';
 /** No customer credential, model or payer rebinding. A disabled route never
  * falls back to platform Azure. No credentials or provider bodies in jobs. */
 export const prepareCanvasSpeech:PrepareSpeech=async(siteId,policy)=>{
-  if(process.env.CANVAS_MEDIA_PAID_ENABLED!=='true'||!routingStorageEnabled()||policy.payer==='none')return null;
+  if(!routingStorageEnabled()||policy.payer==='none')return null;
   const route:ExecutionRoutingReference=policy.payer==='customer'?{siteId,payer:'customer',connectionId:policy.connectionId,
     credentialVersion:policy.credentialVersion,policyVersion:policy.policyVersion}:{siteId,payer:'platform'};
   // Freeze the validated Azure endpoint/deployment for this single dispatch.
   const env={...process.env};
   const verify=async()=>{
-    if(process.env.CANVAS_MEDIA_PAID_ENABLED!=='true'||!routingStorageEnabled())return false;
+    if(!routingStorageEnabled())return false;
     const current=await resolveExecutionRouting(siteId);
     if(route.payer==='platform')return current.payer==='platform'&&getAzureTranscriptionConfig(env).deployment===policy.model;
     return rolloutEnabled()&&current.payer==='customer'&&current.connectionId===route.connectionId&&current.policyVersion===route.policyVersion&&

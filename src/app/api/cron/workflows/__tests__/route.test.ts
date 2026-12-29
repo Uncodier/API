@@ -19,7 +19,6 @@ jest.mock('@/lib/services/workflow-robot/cron-window', () => ({ WORKFLOW_CRON_WI
 jest.mock('@/lib/timezone', () => ({ normalizeTimezone: () => 'UTC', resolveClientTimezone: async () => 'UTC' }));
 
 const secret = randomBytes(32).toString('hex');
-const originalFlag = process.env.WORKFLOW_CONNECTOR_READS_ENABLED;
 const originalSecret = process.env.CRON_SECRET;
 const request = (token = secret, signal?: AbortSignal) => new Request('https://api.example.test/cron/workflows', {
   headers: { authorization: `Bearer ${token}` }, signal,
@@ -52,13 +51,12 @@ function mockScan() {
 
 beforeEach(() => {
   jest.resetAllMocks(); rows = [trigger()]; scanFailure = false;
-  process.env.CRON_SECRET = secret; process.env.WORKFLOW_CONNECTOR_READS_ENABLED = 'true';
+  process.env.CRON_SECRET = secret;
   jest.mocked(start).mockResolvedValue({ runId: 'offline-workflow-run' } as never);
   jest.mocked(isCronDueInWindow).mockReturnValue({ due: true, windowKey: '2026-09-16T15:00' });
   mockScan(); mockRpc(name => name === 'workflow_connector_route' ? ok(false) : ok([]));
 });
 afterAll(() => {
-  if (originalFlag === undefined) delete process.env.WORKFLOW_CONNECTOR_READS_ENABLED; else process.env.WORKFLOW_CONNECTOR_READS_ENABLED = originalFlag;
   if (originalSecret === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = originalSecret;
 });
 
@@ -98,11 +96,6 @@ describe('cron admission', () => {
   it('blocks on unknown classification; flag off does not bind, claim or dispatch', async () => {
     mockRpc(() => ok(null)); await GET(request());
     expect(materializeRunFromGraph).not.toHaveBeenCalled();
-    jest.mocked(supabaseAdmin.rpc).mockClear();
-    delete process.env.WORKFLOW_CONNECTOR_READS_ENABLED;
-    mockRpc(() => ok(true));
-    expect((await (await GET(request())).json()).scan.counts.connector_disabled).toBe(1);
-    expect(jest.mocked(supabaseAdmin.rpc).mock.calls.map(c => c[0])).toEqual(['workflow_connector_route']);
     expect(start).not.toHaveBeenCalled(); expect(materializeRunFromGraph).not.toHaveBeenCalled();
   });
 });
@@ -177,7 +170,6 @@ describe('ordinary scheduled runs', () => {
   it.each([
     ['new', [{}], false, true], ['recoverable', [], true, true], ['duplicate', [], false, false],
   ] as const)('preserves %s dispatch behavior', async (_, steps, resume, shouldStart) => {
-    delete process.env.WORKFLOW_CONNECTOR_READS_ENABLED;
     jest.mocked(materializeRunFromGraph).mockResolvedValue({ run_plan_id: 'plan', steps, resume_existing_run: resume } as never);
     const body = await (await GET(request())).json();
     expect(body.scan.counts.started).toEqual(Number(shouldStart));

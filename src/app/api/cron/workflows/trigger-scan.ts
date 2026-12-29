@@ -50,7 +50,7 @@ async function visit(trigger: Trigger, timezones: Map<string, Promise<string>>, 
 }
 
 export async function scanTriggers(signal: AbortSignal) {
-  const counts = { started: 0, reserved: 0, duplicate: 0, not_due: 0, missing_cron: 0, blocked: 0, connector_disabled: 0, failed: 0 };
+  const counts = { started: 0, reserved: 0, duplicate: 0, not_due: 0, missing_cron: 0, blocked: 0, failed: 0 };
   // Rotate the first UUID on cold and warm ticks alike, so a slow prefix is
   // not always served first. The two non-overlapping ranges cover the table.
   const pivot = randomUUID();

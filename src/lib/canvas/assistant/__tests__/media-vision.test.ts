@@ -7,7 +7,7 @@ import type {ScreenSession} from '../session';
 jest.mock('../../../services/ai/customer-routing',()=>({resolveCustomerDispatch:jest.fn(),resolveExecutionRouting:jest.fn()}));
 const site=randomUUID(),canvas=randomUUID(),asset=randomUUID(),frame=randomUUID();
 const bytes=Buffer.from([255,216,255,217]),digest=createHash('sha256').update(bytes).digest('hex'),routing={siteId:site,payer:'platform' as const};
-afterEach(()=>{delete process.env.OPENROUTER_ROUTING_STORAGE_READY;delete process.env.CANVAS_PRIVATE_MODEL_FRAMES;delete process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL; jest.resetAllMocks()});
+afterEach(()=>{delete process.env.OPENROUTER_ROUTING_STORAGE_READY;delete process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL; jest.resetAllMocks()});
 it('fetches private JPEGs only by authorized revision/layer/ref and never returns pixel payload in reference results',async()=>{
   const row={canvas_id:canvas,version:1,html:`<main class="cv-stage" data-cv-runtime="1" data-width="640" data-height="480" data-duration-ms="5000"><div class="cv-layer cv-video" data-layer-id="clip" data-asset-id="${asset}"></div></main>`,sha256:'f'.repeat(64)};
   const item={id:frame,kind:'frame',width:48,height:24,source_from_ms:500,source_to_ms:500,timeline_from_ms:1200,timeline_to_ms:1200};
@@ -19,7 +19,7 @@ it('fetches private JPEGs only by authorized revision/layer/ref and never return
   rpc.mockRejectedValue(new Error('Revoked'));await expect(media.frame(row)).rejects.toThrow();
 });
 it('requires an approved route and fetches fresh bytes for that model only; does not mutate text history',async()=>{
-  process.env.OPENROUTER_ROUTING_STORAGE_READY='true';process.env.CANVAS_PRIVATE_MODEL_FRAMES='true';
+  process.env.OPENROUTER_ROUTING_STORAGE_READY='true';
   const sample=jest.fn().mockResolvedValue({id:frame,jpeg:bytes.toString('base64'),timeline_ms:1200});const session={hasMediaSample:()=>true,mediaSample:sample} as unknown as ScreenSession;
   const text=[{role:'user' as const,content:'Identify the sample'}];jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
   expect(await privateVisualMessages(session,routing,'unapproved',text)).toBeUndefined();expect(sample).not.toHaveBeenCalled();

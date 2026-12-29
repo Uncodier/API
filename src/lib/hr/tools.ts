@@ -2,10 +2,9 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { assertToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import type { RequirementCommandSource } from '@/lib/services/requirement-command';
-import { hrAdminAssistantEnabled, hrOnboardEnabled } from '@/lib/tools/assistant-tool-flags';
 import { peopleResults, peopleTools } from './people';
 import { timeResults, timeTools } from './time';
-import { dispatchHr, HrError } from './transport';
+import { type HrDispatch, HrError } from './transport';
 
 const uuid = z.string().uuid();
 const hostSchema = z.object({ siteId: uuid, userId: uuid, instanceId: uuid, actionId: uuid }).strict();
@@ -14,17 +13,16 @@ const receipts = { ...peopleResults, ...timeResults };
 const screens = {
   hr_employees: '/organization-chart', hr_contracts: '/hr/contracts', hr_attendance: '/attendance', hr_corrections: '/attendance/corrections',
 } satisfies Record<keyof typeof definitions, string>;
-export { hrAdminAssistantEnabled };
 const invalid = () => ({ success: false, executed: false, error: 'Invalid HR batch. Describe the tool and check action, items and apply.' });
 const unverified = () => ({ success: false, automatic_retry: false, error: 'Unverified HR outcome. Reconcile in the HR screen before any retry.' });
 
 /** This factory is registered only in the interactive assistant. The SQL bridge
  * independently verifies the live user action, manager, and confirmation. */
-export function createHrTools(host: RequirementCommandSource, dispatch?: typeof dispatchHr, beforeOnboard?: () => Promise<void>) {
+export function createHrTools(host: RequirementCommandSource, dispatch: HrDispatch, beforeOnboard?: () => Promise<void>) {
   const bound = hostSchema.safeParse(host);
-  if (!bound.success || !hrAdminAssistantEnabled()) return [];
+  if (!bound.success || typeof dispatch !== 'function') return [];
   return Object.entries(definitions).map(([name, definition]) => {
-    const onboard = name === 'hr_contracts' && beforeOnboard && hrOnboardEnabled();
+    const onboard = name === 'hr_contracts' && typeof beforeOnboard === 'function';
     const actions: Record<string, z.ZodTypeAny> = Object.fromEntries(Object.entries(definition.actions)
       .filter(([action]) => action !== 'onboard' || onboard));
     const resultSchemas: Record<string, z.ZodTypeAny> = receipts[name as keyof typeof receipts];
@@ -42,7 +40,6 @@ export function createHrTools(host: RequirementCommandSource, dispatch?: typeof 
       parameters: { type: 'object', required: ['action'], additionalProperties: false,
         properties: { action: { type: 'string', enum: Object.keys(actions) }, items: { type: 'array', minItems: 1, maxItems: 25 }, apply: { type: 'boolean' } }, oneOf: variants },
       execute: async (raw: unknown) => {
-        if (!hrAdminAssistantEnabled()) return { success: false, executed: false, error: 'HR tools are disabled.' };
         await assertToolScreenAccess(name, bound.data);
         const action = raw && typeof raw === 'object' && 'action' in raw ? raw.action : undefined;
         if (typeof action !== 'string' || !Object.hasOwn(actions, action)) return invalid();
@@ -55,7 +52,7 @@ export function createHrTools(host: RequirementCommandSource, dispatch?: typeof 
         if (items && action === 'employee_punches' && new Set(items.map(row => row.employee_id)).size !== items.length) return invalid();
         const operation = `${name.slice(3)}.${action}`;
         if (action === 'onboard') {
-          if (!beforeOnboard || !hrOnboardEnabled()) return invalid();
+          if (!beforeOnboard) return invalid();
           try { await beforeOnboard(); } catch (error) {
             if (error instanceof Error && error.name === 'RecoveryError') throw error;
             return { success: false, executed: false, error: 'A live HR session is required.' };
@@ -63,7 +60,7 @@ export function createHrTools(host: RequirementCommandSource, dispatch?: typeof 
         }
         let response: unknown;
         try {
-          response = await (dispatch ?? dispatchHr)(bound.data, operation, items, apply);
+          response = await dispatch(bound.data, operation, items, apply);
         } catch (error) {
           // Only use transport-owned messages, never provider details or row values.
           if (!(error instanceof HrError) || error.code === 'outcome_unknown') return unverified();
@@ -78,7 +75,7 @@ export function createHrTools(host: RequirementCommandSource, dispatch?: typeof 
         const results = z.array(resultSchemas[action]).min(1).max(25);
         const receipt = z.object({ results: items ? results.length(items.length) : results }).strict().safeParse(response);
         if (!receipt.success) return unverified();
-        // The bridge and its canonical RPCs are server-only. Never give rows,
+        // Only the live host holds the turn proof. Never give rows,
         // timestamps, IDs, per-employee breakdowns or cursors to the ordinary
         // tool router (or to its model, stream, history or sibling tools).
         const counts: Record<string, number> = {};

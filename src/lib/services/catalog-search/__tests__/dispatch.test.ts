@@ -19,7 +19,6 @@ describe('Temporal catalog dispatch', () => {
   });
   afterEach(() => {
     delete process.env.CRON_SECRET;
-    delete process.env.CATALOG_INDEXING_ENABLED;
     delete process.env.SERVICE_API_KEY;
   });
   it('starts only one concurrent drain and allows a later completed run to be replaced', async () => {
@@ -29,15 +28,12 @@ describe('Temporal catalog dispatch', () => {
       args: [{ backfill: false }],
     }));
   });
-  it('rejects unauthorized cron and stays disabled until explicitly configured', async () => {
+  it('rejects unauthorized cron', async () => {
     expect((await GET(new Request('https://example.invalid/cron'))).status).toBe(401);
-    const request = new Request('https://example.invalid/cron', { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
-    expect(await (await GET(request)).json()).toEqual({ success: true, disabled: true });
     expect(mockStart).not.toHaveBeenCalled();
     expect(mockQueueObservation).not.toHaveBeenCalled();
   });
   it('dispatches only the shared drain on every enabled cron tick', async () => {
-    process.env.CATALOG_INDEXING_ENABLED = 'true';
     const tick = () => GET(new Request('https://example.invalid/cron', { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } }));
     expect(await (await tick()).json()).toEqual({ success: true, workflow_id: 'catalog-index-drain' });
     expect(await (await tick()).json()).toEqual({ success: true, workflow_id: 'catalog-index-drain' });
@@ -49,7 +45,6 @@ describe('Temporal catalog dispatch', () => {
     expect(mockQueueObservation).toHaveBeenCalledTimes(2);
   });
   it('preserves the dispatch response when the independent check fails', async () => {
-    process.env.CATALOG_INDEXING_ENABLED = 'true';
     mockQueueObservation.mockRejectedValueOnce(new Error('Unavailable'));
     const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {

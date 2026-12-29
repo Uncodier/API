@@ -22,7 +22,7 @@ export function instanceCatalog(overrides: Record<string, unknown>) {
   return loadRuntimeModule<typeof import('@/app/api/robots/instance/assistant/assistant-tools')>(filename, {
     ...dependencies,
     '@/lib/procurement/tools': { createProcurementTools: () => [] },
-    '@/lib/hr/tools': { createHrTools: () => [], hrAdminAssistantEnabled: () => false },
+    '@/lib/hr/tools': { createHrTools: () => [] },
     '@/lib/services/harness-diagnostics/tools': { createHarnessDiagnosticTools: () => [], refreshHarnessToolManifest: (tools: unknown) => tools },
     ...overrides,
   });

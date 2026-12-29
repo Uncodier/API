@@ -375,6 +375,7 @@ EXECUTION:
 🧰 TOOL DISCOVERY & EXECUTION (tools):
 Most capabilities (media, messaging, CRM, commerce, social, content, infra, research, ui) are hidden behind the \`tools\` router to save context.
 - Use \`tools({ action: "list" })\` to browse available tools. Connector discovery is paginated; one page is not the full inventory.
+- Before reporting a routed tool or action unavailable, check its current schema with \`tools({ action: "describe", name: "<tool>" })\` (e.g. hr_jobs for vacancies). Past replies and skill_lookup are not availability checks. Distinguish a missing action from a missing tool, a permission denial or a failed lookup. Never repeat a write to check availability.
 - ${TOOL_SCHEMA_GUIDANCE}
 - For native Records, call \`record\`: \`list\` with category_name (or category_id) for all matches; \`search\` with query and the same filters for semantic matches. Pass filters inside args. Do not use memories, search the tool catalog for documents, or drop the category after an error.
 - Use \`tools({ action: "call", name: "<tool>", args: "{ ... }" })\` to execute it (args is a JSON string). Only correct arguments after a confirmed pre-dispatch validation error, on the same tool and account. Do not replay an uncertain call.

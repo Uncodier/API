@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { bridgeFixture } from './bridge-fixture.mjs';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,8 +10,9 @@ import { withSocketPostgres } from './socket-postgres.mjs';
 // Run the API migration unchanged. Only the external Auth / HR schema is a
 // fixture: canonical RPC doubles return deliberately over-rich domain records.
 // No deployed DB, developer cluster, or environment credentials are used.
-const migration = new URL('../../../../supabase/migrations/20261207020000_hr_mcp_bridge.sql', import.meta.url);
+const migration = new URL('../../../../supabase/migrations/20261229030000_hr_delegated_bridge.sql', import.meta.url);
 const protectedSessionMigration = new URL('20261120233000_assistant_lead_bulk_operations.sql', migration);
+const ownerMigration = new URL('20261226041000_assistant_ownership_and_evidence.sql', migration);
 const db = new PGlite();
 const [site, actor, instance, employee, location, punch, contract, correction] = Array.from({ length: 8 }, () => randomUUID());
 const privateText = `private-${randomUUID()}`;
@@ -18,111 +20,23 @@ const instant = '2026-01-02T03:04:05.123456Z';
 const execution = { catalogUserSession: true, callerSource: 'interactive', executionMode: 'direct' };
 const recovery = { version: 1, respawnCount: 0, inFlight: true, inFlightKind: 'turn', execution };
 const trusted = { status: 'running', lead_bulk_user_session:true, assistant_recovery: recovery };
+const proof = randomBytes(32).toString('hex');
+const claims = {sub:actor, role:'authenticated', is_anonymous:false};
 let action;
 
-const foundation = `
-  create role anon; create role authenticated; create role service_role bypassrls;
-  create schema auth; create schema fixture;
-  create schema attendance_private;
-  create table attendance_private.pay_calendars(site_id uuid primary key,zone text,currency text);
-  create table attendance_private.pay_terms(site_id uuid,id uuid primary key,employee_id uuid,starts date,ends date,rate numeric);
-  create table public.attendance_employees(site_id uuid,id uuid,display_name text,employment_active boolean default true,location_id uuid,primary key(site_id,id));
-  create table attendance_private.invites(site_id uuid,email text,employee_id uuid);
-  create table attendance_private.pay_templates(site_id uuid,label text,id uuid);
-  -- Record scheduling without a background worker or wall-clock sleep. Tests
-  -- execute the installed job command as the migration owner to prove cleanup.
-  create schema cron;
-  create table cron.job(jobid bigint generated always as identity, jobname text unique, schedule text, command text);
-  create function cron.schedule(text,text,text) returns bigint language sql as $$
-    insert into cron.job(jobname,schedule,command) values ($1,$2,$3) returning jobid $$;
-  create table auth.users(id uuid primary key, is_anonymous boolean default false, banned_until timestamptz, deleted_at timestamptz);
-  create table sites(id uuid primary key, user_id uuid, archived_at timestamptz);
-  create table site_members(id uuid primary key default gen_random_uuid(), site_id uuid, user_id uuid, role text, restricted boolean default false, effective_access boolean default true);
-  create table site_ownership(site_id uuid primary key, user_id uuid);
-  create table remote_instances(id uuid primary key, site_id uuid, user_id uuid, is_archived boolean default false);
-  create table instance_logs(id uuid primary key, site_id uuid, user_id uuid, instance_id uuid, log_type text,
-    trusted_user_action boolean, details jsonb, message text, created_at timestamptz default clock_timestamp());
-  create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim',true),''),
-    nullif(current_setting('request.jwt.claims',true),''))::jsonb $$;
-  create function auth.uid() returns uuid language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.sub',true),''),auth.jwt()->>'sub')::uuid $$;
-  create function auth.role() returns text language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.role',true),''),auth.jwt()->>'role') $$;
-  create function site_user_has_effective_access(uuid,uuid) returns boolean language sql stable as $$ select effective_access from public.site_members where site_id=$1 and user_id=$2 $$;
-  create function current_user_site_role(uuid) returns text language sql stable as $$ select role from public.site_members where site_id=$1 and user_id=auth.uid() $$;
-  create function current_user_has_site_location_restrictions(uuid) returns boolean language sql stable as $$ select restricted from public.site_members where site_id=$1 and user_id=auth.uid() $$;
-  create function attendance_is_admin(uuid) returns boolean language sql stable as $$ select public.current_user_site_role($1) in ('owner','admin')
-    and not public.current_user_has_site_location_restrictions($1) $$;
-  create table fixture.effects(kind text, args jsonb);
-  create table fixture.fault(target uuid primary key);
-  create function fixture.check_actor(uuid) returns void language plpgsql as $$ begin
-    if $1 is distinct from '${site}' or auth.uid() is distinct from '${actor}' or auth.role() is distinct from 'authenticated'
-      or auth.jwt()->>'sub' is distinct from '${actor}' or auth.jwt()->>'role' is distinct from 'authenticated'
-      or auth.jwt() ? 'untrusted_marker' or current_setting('request.headers',true)::jsonb is distinct from '{}'::jsonb
-      or current_setting('request.cookies',true)::jsonb is distinct from '{}'::jsonb then raise exception 'canonical actor mismatch'; end if;
-  end $$;
-`;
-
-const directory = `
-  create function attendance_org_directory(uuid,text,text,text,integer,integer) returns table(id uuid, display_name text, location_id uuid,
-    job_title text, department text, employee_number text, manager_id uuid, needs_reassignment boolean, employment_active boolean)
-    language plpgsql security definer as $$ begin perform fixture.check_actor($1);
-    if $2='${privateText}' then raise exception '${privateText}'; end if;
-    return query select '${employee}'::uuid,'${privateText}'::text,'${location}'::uuid,'${privateText}'::text,
-      '${privateText}'::text,'${privateText}'::text,null::uuid,false,true; end $$;
-  create function attendance_hr_roster(uuid,jsonb,boolean) returns jsonb language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1);
-    if $3 then
-      insert into fixture.effects values ('roster',$2);
-      if $2->0->>'name'='Direct hire' then
-        insert into public.attendance_employees values ($1,'${location}','Direct hire',true,null);
-        insert into attendance_private.invites values ($1,$2->0->>'email','${location}');
-      end if;
-    end if;
-    return (select jsonb_agg(case when value->>'email' is null then 'missing_email'
-      when $3 then 'created' else 'new' end order by n) from jsonb_array_elements($2) with ordinality r(value,n)); end $$;
-  create function hr_contracts(uuid,text,text,integer,uuid) returns jsonb language plpgsql security definer as $$ begin
-    -- Mirror market-fit's pay_lock -> lock_site. This is NOT a concurrent-reader RPC.
-    perform 1 from public.sites where id=$1 for update;
-    perform fixture.check_actor($1); return jsonb_build_object('currency','USD','count',1,'rows',jsonb_build_array(jsonb_build_object(
-      'id','${contract}','employee_id','${employee}','employee','${privateText}','rate',9999,'starts','2025-01-01','ends','9999-12-31','status','active'))); end $$;
-  create function payroll_template_assign(uuid,uuid,uuid,date,date,numeric,text) returns uuid language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1);
-    if exists(select from fixture.fault where target=$3) then raise exception '${privateText}' using detail='${privateText}',hint='${privateText}'; end if;
-    insert into fixture.effects values ('contract',jsonb_build_array($1,$2,$3,$4,$5,$6,$7)); return '${contract}'; end $$;
-`;
-
-const receipt = `jsonb_build_object('id','${correction}','employeeId','${employee}','locationId','${location}',
-  'requestedAt','${instant}','originalAt','${instant}','proposedAt','${instant}','action','in','punchId','${punch}',
-  'reason','${privateText}','reviewReason','${privateText}','displayName','${privateText}','canReview',true)`;
-const attendance = `
-  create function attendance_open_shifts(uuid,uuid,integer) returns table(employee_id uuid,display_name text,location_id uuid,
-    branch_name text,opened_at timestamptz,time_zone text,punch_id uuid) language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1); return query select '${employee}'::uuid,'${privateText}'::text,'${location}'::uuid,
-    '${privateText}'::text,'${instant}'::timestamptz,'UTC'::text,'${punch}'::uuid; end $$;
-  create function attendance_employee_punches(uuid,uuid,integer) returns jsonb language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1); return (select jsonb_agg(jsonb_build_object('id',case when $2='${employee}' then '${punch}'::uuid else $2 end,'action','in',
-      'recordedAt','${instant}','branch','${privateText}','timeZone','UTC')) from generate_series(1,21-$3)); end $$;
-  create function attendance_correction_queue(uuid,uuid,text,timestamptz,uuid) returns jsonb language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1); return (select jsonb_agg(${receipt} || '{"status":"pending"}'::jsonb) from generate_series(1,26)); end $$;
-  create function attendance_request_admin_correction(uuid,uuid,timestamptz,text,uuid) returns jsonb language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1); insert into fixture.effects values ('request',jsonb_build_array($1,$2,$3,$4,$5));
-    return ${receipt} || '{"status":"pending"}'::jsonb; end $$;
-  create function attendance_review_correction(uuid,uuid,text,text) returns jsonb language plpgsql security definer as $$ begin
-    perform fixture.check_actor($1); insert into fixture.effects values ('review',jsonb_build_array($1,$2,$3,$4));
-    return ${receipt} || '{"status":"pending_adjustment"}'::jsonb; end $$;
-`;
-
 const dispatchSql = `select public.hr_mcp_dispatch($1,$2,$3,$4,$5,$6::jsonb,$7) as result`;
-const signature = 'public.hr_mcp_dispatch(uuid,uuid,uuid,uuid,text,jsonb,boolean)';
-async function as(role, fn) {
+const signature = 'public.hr_mcp_dispatch(uuid,text,uuid,uuid,text,jsonb,boolean)';
+async function as(role, fn, subject=actor) {
   return db.transaction(async tx => {
     await tx.exec(`set local role ${role}`);
+    if (role==='authenticated') await tx.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({...claims,sub:subject})]);
     return fn(tx);
   });
 }
 async function call(op = 'employees.list', items = [{}], apply = false, opts = {}) {
-  const args = [opts.site ?? site, opts.actor ?? actor, opts.instance ?? instance, opts.action ?? action, op, items === null ? null : JSON.stringify(items), apply];
+  const args = [opts.site ?? site, opts.proof ?? proof, opts.instance ?? instance, opts.action ?? action, op, items === null ? null : JSON.stringify(items), apply];
   const invoke = async tx => (await tx.query(dispatchSql,args)).rows[0].result;
-  return opts.tx ? invoke(opts.tx) : as(opts.role ?? 'service_role', invoke);
+  return opts.tx ? invoke(opts.tx) : as(opts.role ?? 'authenticated', invoke, opts.actor);
 }
 async function addAction(message = 'Look up the roster', details = trusted) {
   const id = randomUUID();
@@ -133,7 +47,7 @@ async function addAction(message = 'Look up the roster', details = trusted) {
 const effects = async () => (await db.query('select * from fixture.effects order by ctid')).rows;
 
 async function install(exec) {
-  await exec(foundation + directory + attendance + `
+  await exec(bridgeFixture({site,actor,proof,employee,location,privateText,punch,instant,correction,contract}) + `
     revoke execute on all functions in schema public from public,anon,authenticated,service_role;
     grant execute on all functions in schema public to authenticated;
     grant usage on schema auth to service_role, authenticated;
@@ -141,8 +55,14 @@ async function install(exec) {
   `);
   // Install the existing server-owned session guard, not a same-name trigger stub.
   await exec(await readFile(protectedSessionMigration, 'utf8'));
+  const ownerSql = await readFile(ownerMigration, 'utf8');
+  const guard = ownerSql.match(/CREATE OR REPLACE FUNCTION screen_turn_private\.guard_native_owner\(\)[\s\S]+?END \$\$;/);
+  assert.ok(guard);
+  await exec(`${guard[0]}
+    CREATE TRIGGER native_canvas_proof_guard BEFORE INSERT OR UPDATE ON public.instance_logs
+    FOR EACH ROW EXECUTE FUNCTION screen_turn_private.guard_native_owner();`);
   await exec(await readFile(migration, 'utf8'));
-  await exec(await readFile(new URL('20261227172000_hr_onboard.sql',migration),'utf8'));
+  await exec(await readFile(new URL('20261229030100_hr_delegated_onboard.sql',migration),'utf8'));
 }
 before(() => install(sql => db.exec(sql)));
 after(async () => { await db.close(); });
@@ -161,16 +81,16 @@ beforeEach(async () => {
   action = await addAction();
 });
 
-test('only the service role can dispatch; even service_role cannot access drafts or call private routines directly', async () => {
+test('only authenticated callers can present a proof; no API role can access drafts or private routines', async () => {
   for (const role of ['anon','authenticated','service_role']) {
     const { rows: [acl] } = await db.query(`select has_function_privilege($1,$2,'execute') dispatch,
       has_function_privilege($1,'public.hr_mcp_check_item(text,jsonb)','execute') validator,
       has_function_privilege($1,'public.hr_mcp_purge_expired()','execute') purge,
       has_table_privilege($1,'public.hr_mcp_previews','select,insert,update,delete,truncate,references,trigger') draft,
       has_any_column_privilege($1,'public.hr_mcp_previews','select,insert,update,references') draft_columns`, [role,signature]);
-    assert.deepEqual(acl, { dispatch: role === 'service_role', validator: false, purge:false, draft:false, draft_columns:false }, role);
+    assert.deepEqual(acl, { dispatch: role === 'authenticated', validator: false, purge:false, draft:false, draft_columns:false }, role);
     await assert.rejects(as(role, tx => tx.query('select items from public.hr_mcp_previews')), {code:'42501'});
-    if (role !== 'service_role') await assert.rejects(call('employees.list',[{}],false,{role}), {code:'42501'});
+    if (role !== 'authenticated') await assert.rejects(call('employees.list',[{}],false,{role}), {code:'42501'});
   }
   await assert.rejects(as('service_role', tx => tx.query('select public.attendance_hr_roster($1,$2,true)',[site,'[]'])), {code:'42501'});
   assert.deepEqual(await call(), { results:[{rows:[{id:employee,employment_active:true,location_id:location,manager_id:null,needs_reassignment:false}]}] });
@@ -203,6 +123,7 @@ test('the installed session guard prevents client-forged and rewritten admission
   await assert.rejects(client(`insert into instance_logs (id,site_id,user_id,instance_id,log_type,trusted_user_action,details,message)
     values ($1,$2,$3,$4,'user_action',true,$5,'client')`, [randomUUID(),site,actor,instance,trusted]), {code:'42501'});
   await assert.rejects(client('update instance_logs set message=$1 where id=$2',['different',action]), {code:'42501'});
+  await assert.rejects(client(`update instance_logs set details=details || '{"assistant_owner_hash":"different"}' where id=$1`,[action]), {code:'42501'});
   await assert.rejects(client("update instance_logs set details=details-'lead_bulk_user_session' where id=$1",[action]), {code:'42501'});
   await call();
   await client("update instance_logs set details=details || '{\"status\":\"cancelled\"}' where id=$1",[action]);
@@ -228,9 +149,20 @@ test('live account, instance, membership, restrictions and owner-only payroll po
   await assert.rejects(call());
 });
 
-test('request claims and metadata are isolated inside dispatch and restored after success or failure', async () => {
-  const prior = {sub:randomUUID(),role:'service_role',untrusted_marker:randomUUID()};
-  await as('service_role', async tx => {
+test('requires the live proof, latest action, visible screen and non-anonymous actor', async () => {
+  await assert.rejects(call('employees.list',[{}],false,{proof:randomBytes(32).toString('hex')}),{code:'42501'});
+  for (const [key,value] of [['fixture.stale','true'],['fixture.blocked','["organizationChart"]'],
+    ['fixture.blocked','["robots"]'],['request.jwt.claims',JSON.stringify({...claims,is_anonymous:true})]]) {
+    await assert.rejects(as('authenticated',async tx=>{
+      await tx.query('select set_config($1,$2,true)',[key,value]);
+      return call('employees.list',[{}],false,{tx});
+    }),{code:'42501'});
+  }
+});
+
+test('keeps delegated request claims and metadata intact on success or failure', async () => {
+  const prior = {...claims,extra:randomUUID()};
+  await as('authenticated', async tx => {
     const keys = ['request.jwt.claims','request.jwt.claim','request.jwt.claim.sub','request.jwt.claim.role','request.headers','request.cookies'];
     const values = [JSON.stringify(prior),JSON.stringify(prior),prior.sub,prior.role,JSON.stringify({marker:randomUUID()}),JSON.stringify({marker:randomUUID()})];
     for (const [i,key] of keys.entries()) await tx.query('select set_config($1,$2,true)',[key,values[i]]);
@@ -328,9 +260,9 @@ test('onboard locks a new direct hire to reviewed terms, rolls back both writes 
   const row={name:'Direct hire',email:`${randomUUID()}@example.invalid`,branch:null,template:'Reviewed',
     starts:'2027-01-01',ends:null,rate:15,reason:privateText};
   await db.query('insert into attendance_private.pay_templates values ($1,$2,$3)',[site,row.template,assignment.template_id]);
-  const onboard=(id,items,role='service_role')=>as(role,async tx=>(await tx.query(dispatchSql.replace('hr_mcp_dispatch','hr_mcp_onboard'),
-    [site,actor,instance,id,'contracts.onboard',items && JSON.stringify(items),items===null])).rows[0].result);
-  await assert.rejects(onboard(action,[row],'authenticated'),{code:'42501'});
+  const onboard=(id,items,role='authenticated')=>as(role,async tx=>(await tx.query(dispatchSql.replace('hr_mcp_dispatch','hr_mcp_onboard'),
+    [site,proof,instance,id,'contracts.onboard',items && JSON.stringify(items),items===null])).rows[0].result);
+  await assert.rejects(onboard(action,[row],'service_role'),{code:'42501'});
   await assert.rejects(onboard(action,[{...row,employee_id:employee}]),{code:'22023'});
   const preview=await onboard(action,[row]);
   assert.match(preview.confirmation_message,/^Confirm HR contracts\.onboard \(1\): /);
@@ -374,7 +306,7 @@ test('only a later protected confirmation can consume exact stored rows; apply a
   for (const payload of [items,[...items].reverse(),[{...assignment,rate:100},items[1]],[],{},message]) {
     await assert.rejects(apply(id,payload),{code:'22023'});
   }
-  await assert.rejects(as('service_role', tx => tx.query(dispatchSql,[site,actor,instance,id,op,'null',true])),{code:'22023'}); // JSON null
+  await assert.rejects(as('authenticated', tx => tx.query(dispatchSql,[site,proof,instance,id,op,'null',true])),{code:'22023'}); // JSON null
   await db.exec("update site_members set role='admin'");
   await assert.rejects(apply(id),{code:'42501'});
   await db.exec("update site_members set role='owner'");
@@ -473,8 +405,8 @@ test('correction mutations call the distinct canonical request/review functions 
 test('independent socket sessions overlap compatible reads but cannot consume the same draft twice', async () => {
   await withSocketPostgres(async ({sql,asyncSql,whileHolding}) => {
     await install(sql);
-    const statement = (op,items,apply=false,logId=action) => `set role service_role;
-      select public.hr_mcp_dispatch('${site}','${actor}','${instance}','${logId}',
+    const statement = (op,items,apply=false,logId=action) => `set role authenticated; set request.jwt.claims='${JSON.stringify(claims)}';
+      select public.hr_mcp_dispatch('${site}','${proof}','${instance}','${logId}',
         '${op}',${items===null?'NULL':`'${JSON.stringify(items)}'::jsonb`},${apply});`;
     sql(`${seed}
       insert into instance_logs (id,site_id,user_id,instance_id,log_type,trusted_user_action,details,message)

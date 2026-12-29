@@ -11,7 +11,7 @@ const MINUTE = 60_000;
 export const CRON_JOBS = [
   { key: 'web-mail', path: '/api/cron/web-mail', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'lead-bulk', path: '/api/cron/lead-bulk', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
-  { key: 'catalog-index', path: '/api/cron/catalog-index', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE, enabledEnv: 'CATALOG_INDEXING_ENABLED' },
+  { key: 'catalog-index', path: '/api/cron/catalog-index', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'marketplace', path: '/api/cron/marketplace', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },
   { key: 'credit-auto-top-up', path: '/api/cron/credit-auto-top-up', schedule: '*/5 * * * *', cadenceMs: 5 * MINUTE, freshnessMs: 15 * MINUTE },
   { key: 'requirements-apps', path: '/api/cron/requirements-apps', schedule: '* * * * *', cadenceMs: MINUTE, freshnessMs: 3 * MINUTE },

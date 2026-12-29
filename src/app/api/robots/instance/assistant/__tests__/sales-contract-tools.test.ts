@@ -4,12 +4,6 @@ import * as policy from '@/app/api/agents/tools/router/tool-routing-policy';
 import * as contracts from '@/lib/sales-contracts/tools';
 import { catalog } from './helpers/assistant-tool-catalog';
 
-const original = process.env;
-beforeEach(() => {
-  process.env = { ...original, SALES_CONTRACTS_ASSISTANT_ENABLED: 'true', ASSISTANT_DRAFT_WRITES_ENABLED: 'false' };
-});
-afterEach(() => { process.env = original; });
-
 const names = ['sales_contracts', 'sales_contract_review', 'sales_contract_draft', 'sales_contract_billing'];
 const siteId = randomUUID(), userId = randomUUID(), instanceId = randomUUID(), id = randomUUID();
 const source = { siteId, userId, instanceId, actionId: randomUUID() };
@@ -45,7 +39,7 @@ it('only discovers enabled, host-bound tools behind the current admin policy, ne
   const enabled = await router(live);
   const offered = await enabled.execute(list);
   expect(offered.tools.map((t: { name: string }) => t.name)).toEqual(names);
-  const actions = [['list', 'renewals_due', 'get', 'for_quote'], ['check', 'summarize', 'compare', 'prepare_send'], ['preview', 'propose_revision', 'templates'], ['status']];
+  const actions = [['list', 'renewals_due', 'get', 'for_quote'], ['check', 'summarize', 'compare', 'prepare_send'], ['preview', 'propose_revision', 'templates', 'create_draft'], ['status']];
   for (const [index, name] of names.entries()) {
     const description = await enabled.execute({ action: 'describe', name });
     expect(description).toMatchObject({ success: true, category: 'commerce', relevantScreens: ['salesContracts'], parameters: { type: 'object' } });
@@ -58,9 +52,7 @@ it('only discovers enabled, host-bound tools behind the current admin policy, ne
   expect(await enabled.execute(list)).toMatchObject({ tools: [] });
   expect(await enabled.execute(call)).toMatchObject({ success: false });
   isAdmin = true;
-  process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = '1';
-  expect(await (await router(live)).execute(list)).toMatchObject({ tools: [] });
-  expect(await enabled.execute(call)).toMatchObject({ success: false });
+  expect((await enabled.execute(list)).tools.map((t: { name: string }) => t.name)).toEqual(names);
   expect(read.mock.calls).toHaveLength(1);
   for (const tool of injected) expect(tool.execute).not.toHaveBeenCalled();
 });

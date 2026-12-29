@@ -83,7 +83,7 @@ function receipt(status: TelemetryRecord['status'] = 'up', ageMs = 0): Telemetry
 
 beforeEach(() => {
   secret = randomBytes(32).toString('hex');
-  process.env = { NODE_ENV: 'test', CRON_SECRET: secret, CATALOG_INDEXING_ENABLED: 'true' };
+  process.env = { NODE_ENV: 'test', CRON_SECRET: secret };
   recordTelemetry.mockReset().mockResolvedValue(undefined);
   getLatestTelemetry.mockReset().mockResolvedValue(null);
   observeCatalogIndexQueue.mockReset().mockResolvedValue(undefined);
@@ -162,14 +162,6 @@ describe('execution/accepted dispatch receipts', () => {
       rpc: 'assistant_lead_job_select_tick', reason: 'rpc_missing_from_schema_cache', code: 'PGRST202',
     }]]);
     expect(recordTelemetry).toHaveBeenCalledWith('cron_lead-bulk', 'down', expect.any(String), expect.any(Number));
-  });
-  it('the actual catalog route skips disabled work with no business call or receipt', async () => {
-    process.env.CATALOG_INDEXING_ENABLED = 'false';
-    const response = await routes.find(job => job.key === 'catalog-index')!.GET(request());
-    expect(await response.json()).toEqual({ success: true, disabled: true });
-    expect(businessCall).not.toHaveBeenCalled();
-    expect(recordTelemetry).not.toHaveBeenCalled();
-    expect(observeCatalogIndexQueue).not.toHaveBeenCalled();
   });
 
   it('limits the read and only dispatches exact IDs, once per tick, without claiming', async () => {
@@ -431,17 +423,6 @@ describe('passive per-job freshness and aggregate health', () => {
     expect(isCriticalFailure(health, ['cron'])).toBe(false);
   });
 
-  it.each(['false', undefined])('disabled catalog is explicitly exempt (%s), not healthy execution evidence', async enabled => {
-    if (enabled === undefined) delete process.env.CATALOG_INDEXING_ENABLED;
-    else process.env.CATALOG_INDEXING_ENABLED = enabled;
-    getLatestTelemetry.mockImplementation(async () => receipt());
-    const health = await cronHandler.runCheck();
-    expect(health.status).toBe('up');
-    expect(health.checks).toMatchObject({ expectedJobs: CRON_JOBS.length - 1, observedJobs: CRON_JOBS.length - 1, unknownJobs: 0, verification: 'passive' });
-    expect(health.checks.jobs).toMatchObject({ 'catalog-index': { status: 'skipped', disabled: true, expected: false, reason: 'disabled' } });
-    expect(getLatestTelemetry).not.toHaveBeenCalledWith('cron_catalog-index', expect.anything());
-    expect(getLatestTelemetry).not.toHaveBeenCalledWith('catalog_index_queue', expect.anything());
-  });
 
   it('reports a degraded catalog queue even when every cron receipt is up', async () => {
     getLatestTelemetry.mockImplementation(async key => ({

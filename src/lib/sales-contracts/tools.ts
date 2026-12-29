@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { withDraft, type DraftInput } from '@/lib/tools/confirmed-drafts';
-import { salesContractsEnabled as enabled } from '@/lib/tools/assistant-tool-flags';
 
 const id = z.string().uuid().toLowerCase();
 const revision = z.number().int().positive().safe();
@@ -126,12 +125,11 @@ function parameters(name: Name) {
 
 /** Only registered behind the live assistant's native router and screen guard. */
 export function createSalesContractTools(dispatch: SalesContractDispatch): RoutedTool[] {
-  if (!enabled() || typeof dispatch !== 'function') return [];
+  if (typeof dispatch !== 'function') return [];
   const tools = (Object.keys(inputs) as Name[]).map<RoutedTool>(name => ({
     name, description: descriptions[name], effect: 'read',
     parameters: parameters(name),
     async execute(raw: unknown) {
-      if (!enabled()) return unavailable();
       const input = inputs[name].safeParse(raw);
       if (!input.success) return { success: false, executed: false, error: 'Invalid contract request. Describe the tool and check the action and fields.' };
       try {
@@ -145,5 +143,5 @@ export function createSalesContractTools(dispatch: SalesContractDispatch): Route
     },
   }));
   return tools.map(tool => tool.name === 'sales_contract_draft'
-    ? withDraft(tool, 'sales_contract_draft', enabled, input => dispatch('sales_contract_draft', input)) : tool);
+    ? withDraft(tool, 'sales_contract_draft', input => dispatch('sales_contract_draft', input)) : tool);
 }

@@ -1,11 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { runWorkflowConnectorRead } from '@/lib/connectors/workflow-read';
-import { connectorReadsEnabled, scheduledConnectorJob, type ScheduledConnectorJob } from './connector-admission';
+import { scheduledConnectorJob, type ScheduledConnectorJob } from './connector-admission';
 
 export async function executeScheduledConnectorStep(job: ScheduledConnectorJob): Promise<'completed' | 'blocked'> {
   'use step';
-  if (!connectorReadsEnabled()) return 'blocked';
   const scope = scheduledConnectorJob.safeParse(job);
   if (!scope.success) return 'blocked';
   const keys = { p_run: scope.data.run_id, p_job: scope.data.job_id };
@@ -15,9 +14,8 @@ export async function executeScheduledConnectorStep(job: ScheduledConnectorJob):
     if (bound.error?.code === '42501') return 'blocked';
     if (bound.error || !bound.data) throw new Error();
     const result = await runWorkflowConnectorRead(bound.data, async () => {
-      if (!connectorReadsEnabled()) throw new Error();
       const dispatched = await rpc('workflow_connector_dispatch', keys);
-      if (!connectorReadsEnabled() || dispatched.error || !isDeepStrictEqual(bound.data, dispatched.data)) throw new Error();
+      if (dispatched.error || !isDeepStrictEqual(bound.data, dispatched.data)) throw new Error();
     });
     const finished = await rpc('workflow_connector_finish', { ...keys, p_result: result });
     if (finished.error || finished.data !== true) throw new Error();

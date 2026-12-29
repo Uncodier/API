@@ -94,7 +94,7 @@ export function toolBinding(name: string) { return bindings.get(name)?.binding; 
 export function isBoundRead(name: string) { return bindings.get(name)?.readOnly === true; }
 
 export type ToolRequest = {
-  hr?: { beforeOnboard?: () => Promise<void> };
+  hr?: { dispatch: import('@/lib/hr/transport').HrDispatch; beforeOnboard?: () => Promise<void> };
   recruitment?: import('@/lib/hr/recruitment').RecruitmentDispatch;
   adapter?: import('@/lib/tools/resource-binding').ResourceRegistration;
   salesContracts?: import('@/lib/sales-contracts/tools').SalesContractDispatch;

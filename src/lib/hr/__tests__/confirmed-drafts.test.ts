@@ -9,12 +9,6 @@ jest.mock('@/app/api/agents/tools/router/screen-access', () => ({
   ...jest.requireActual('@/app/api/agents/tools/router/screen-access'), assertToolScreenAccess: jest.fn(),
   loadToolScreenAccess: async () => ({ isAdmin: true, isSiteOwner: true, blockedScreens: [] }),
 }));
-const env = process.env;
-beforeEach(() => {
-  process.env = { ...env, HR_ADMIN_ASSISTANT_ENABLED: 'true', RECRUITMENT_ASSISTANT_ENABLED: 'true',
-    SALES_CONTRACTS_ASSISTANT_ENABLED: 'true', ASSISTANT_DRAFT_WRITES_ENABLED: 'true', HR_ONBOARD_ASSISTANT_ENABLED: 'true' };
-});
-afterEach(() => { process.env = env; });
 const scope = { siteId: randomUUID(), userId: randomUUID(), instanceId: randomUUID(), actionId: randomUUID() };
 const job = { action: 'create_draft', title: 'Support', description: 'Helping customers', department: 'Care',
   location: 'Remote', branch: 'North', slug: 'support', capacity: 1 };
@@ -59,8 +53,7 @@ it.each([['hr_jobs', job], ['sales_contract_draft', sales]] as const)('routes %s
   expect(dispatch.mock.calls).toEqual([[name, input], [name, confirm]]);
   dispatch.mockResolvedValueOnce({ nonce, email: 'private' });
   expect(await call(input)).toMatchObject({ success: false, result: { automatic_retry: false } });
-  process.env.ASSISTANT_DRAFT_WRITES_ENABLED = 'false';
-  expect(await call(confirm)).toMatchObject({ success: false });
+  expect(await call({ ...confirm, items: [input] })).toMatchObject({ success: false });
   expect(dispatch).toHaveBeenCalledTimes(3);
 });
 
@@ -83,8 +76,7 @@ it('only onboards one confirmed direct employee and returns an aggregate', async
   expect(await contracts.execute({ action, apply: true })).toEqual({ applied: true, success: true, count: 1,
     counts: { created: 1 }, operation: 'contracts.onboard', details_screen: '/hr/contracts' });
   expect(dispatch.mock.calls).toEqual([[scope, 'contracts.onboard', [item], false], [scope, 'contracts.onboard', null, true]]);
-  process.env.HR_ONBOARD_ASSISTANT_ENABLED = 'false';
-  expect(createHrTools(scope, dispatch, beforeOnboard).find(t => t.name === 'hr_contracts')!.parameters.properties.action.enum).not.toContain('onboard');
+  beforeOnboard.mockRejectedValueOnce(new Error('Detached'));
   expect(await contracts.execute({ action, apply: true })).toMatchObject({ executed: false });
   expect(dispatch).toHaveBeenCalledTimes(2);
 });

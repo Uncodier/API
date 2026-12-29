@@ -19,7 +19,7 @@ export class OpenRouterError extends Error {
 }
 /** Explicit deployment admission; database site approval is an additional, independent gate. */
 export function rolloutEnabled(): boolean {
-  return routingStorageEnabled() && process.env.CUSTOMER_OPENROUTER_ENABLED === 'true';
+  return routingStorageEnabled();
 }
 /** Once deployed, keep storage reads enabled during rollback so pinned customer work cannot change payer. */
 export function routingStorageEnabled(): boolean { return process.env.OPENROUTER_ROUTING_STORAGE_READY === 'true'; }

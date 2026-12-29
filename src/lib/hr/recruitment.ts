@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { withDraft, type DraftInput } from '@/lib/tools/confirmed-drafts';
-import { recruitmentEnabled as enabled } from '@/lib/tools/assistant-tool-flags';
 
 const operations = {
   hr_jobs: ['list'],
@@ -34,7 +33,7 @@ const stages = z.object({ Applied: count, Screening: count, Interview: count, Of
 const denied = { success: false, error: 'Recruitment summary unavailable.' };
 
 export function createRecruitmentTools(dispatch: RecruitmentDispatch): RoutedTool[] {
-  if (typeof dispatch !== 'function' || !enabled()) return [];
+  if (typeof dispatch !== 'function') return [];
   const tools = (Object.keys(operations) as Name[]).map<RoutedTool>(name => ({
     name, effect: 'read',
     description: `${descriptions[name]} Owner-only workspace totals. Null means suppressed (fewer than five), not zero. Review details in Recruitment.`,
@@ -48,7 +47,7 @@ export function createRecruitmentTools(dispatch: RecruitmentDispatch): RoutedToo
       required: ['action'], additionalProperties: false },
     async execute(raw: unknown) {
       const input = request.safeParse(raw);
-      if (!enabled() || !input.success ||
+      if (!input.success ||
           (name==='hr_candidates' && Object.keys(input.data).length!==1) ||
           (input.data.days!==undefined && !['upcoming','expiring'].includes(input.data.action)) ||
           !operations[name].some(action => action === input.data.action)) return denied;
@@ -74,5 +73,5 @@ export function createRecruitmentTools(dispatch: RecruitmentDispatch): RoutedToo
     },
   }));
   return tools.map(tool => tool.name === 'hr_jobs'
-    ? withDraft(tool, 'hr_jobs', enabled, input => dispatch('hr_jobs', input)) : tool);
+    ? withDraft(tool, 'hr_jobs', input => dispatch('hr_jobs', input)) : tool);
 }

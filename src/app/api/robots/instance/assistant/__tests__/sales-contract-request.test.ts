@@ -11,6 +11,9 @@ import { executeLiveAsk, type LiveAsk } from '../request-bound-ask';
 import { processAssistantTurn } from '../assistant-turn-core';
 
 jest.mock('@/lib/canvas/assistant/store', () => ({ delegatedStore: jest.fn() }));
+jest.mock('@/app/api/agents/tools/router/screen-access', () => ({
+  ...jest.requireActual('@/app/api/agents/tools/router/screen-access'), assertToolScreenAccess: jest.fn(),
+}));
 jest.mock('@/lib/database/supabase-client', () => ({}));
 jest.mock('@/lib/services/robot-instance/assistant-recovery', () => ({
   assertAssistantRecoveryActive: jest.fn(), initializeAssistantRecovery: jest.fn(),
@@ -41,12 +44,6 @@ const args = { action: 'list' };
 const request = new Request('https://example.invalid');
 beforeEach(() => {
   jest.resetAllMocks();
-  process.env = { ...original };
-  delete process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
-  delete process.env.HR_ADMIN_ASSISTANT_ENABLED;
-  delete process.env.RECRUITMENT_ASSISTANT_ENABLED;
-  delete process.env.HR_ONBOARD_ASSISTANT_ENABLED;
-  delete process.env.ASSISTANT_DRAFT_WRITES_ENABLED;
   (delegatedStore as jest.Mock).mockResolvedValue({ actor: actorId, rpc });
   rpc.mockResolvedValue({ rows: [], more: false });
 });
@@ -71,10 +68,17 @@ async function liveRouter(input: LiveAsk, req = request) {
   return router!;
 }
 
-it('offers hiring, HR and commercial contracts by default in each live workspace', async () => {
+it('offers all 13 tools and confirmed writes in every live workspace even with legacy switches set to false', async () => {
+  process.env = { ...original, HR_ADMIN_ASSISTANT_ENABLED: 'false', RECRUITMENT_ASSISTANT_ENABLED: 'false',
+    SALES_CONTRACTS_ASSISTANT_ENABLED: 'false', HR_ONBOARD_ASSISTANT_ENABLED: 'false', ASSISTANT_DRAFT_WRITES_ENABLED: 'false' };
   for (const workspace of [siteId, randomUUID()]) {
     const router = await liveRouter({ ...scope, siteId: workspace, routing: { siteId: workspace, payer: 'platform' } });
-    for (const [name, action] of [['hr_jobs', 'create_draft'], ['hr_contracts', 'onboard'], ['sales_contract_draft', 'create_draft']]) {
+    for (const [name, action] of [
+      ['hr_jobs', 'create_draft'], ['hr_applications', 'stage_counts'], ['hr_candidates', 'pool_counts'],
+      ['hr_interviews', 'upcoming'], ['hr_offers', 'review_hire'], ['hr_employees', 'list'], ['hr_contracts', 'onboard'],
+      ['hr_attendance', 'open_shifts'], ['hr_corrections', 'list'], ['sales_contracts', 'list'],
+      ['sales_contract_review', 'prepare_send'], ['sales_contract_draft', 'create_draft'], ['sales_contract_billing', 'status'],
+    ]) {
       const description = await router.execute({ action: 'describe', name });
       expect(description).toMatchObject({ success: true });
       expect(description.parameters.properties.action.enum).toContain(action);
@@ -82,7 +86,28 @@ it('offers hiring, HR and commercial contracts by default in each live workspace
     rpc.mockResolvedValueOnce({ count: null });
     await router.execute({ action: 'call', name: 'hr_jobs', args: JSON.stringify(args) });
     expect(rpc).toHaveBeenLastCalledWith('recruitment_assistant', expect.objectContaining({ p_site: workspace, p_tool: 'hr_jobs' }));
+    rpc.mockResolvedValueOnce({ saved: true });
+    const result = await router.execute({ action: 'call', name: 'hr_jobs', args: JSON.stringify({ action: 'create_draft', apply: true }) });
+    expect(result).toMatchObject({ success: true, result: { saved: true, published: false } });
+    expect(rpc).toHaveBeenLastCalledWith('assistant_create_draft', expect.objectContaining({ p_site: workspace, p_tool: 'hr_jobs' }));
   }
+});
+
+it('delegates both HR RPCs only through the admitted actor and never returns the proof', async () => {
+  const router = await liveRouter(scope);
+  for (const [action, name] of [['list', 'hr_mcp_dispatch'], ['onboard', 'hr_mcp_onboard']]) {
+    const apply = action === 'onboard';
+    rpc.mockResolvedValueOnce({ results: [apply ? { outcome: 'created' } : { page_count: 2 }] });
+    const result = await router.execute({ action: 'call', name: 'hr_contracts',
+      args: JSON.stringify(apply ? { action, apply } : { action, items: [{}] }) });
+    expect(rpc).toHaveBeenLastCalledWith(name, { p_site: siteId, p_action: actionId, p_instance: instanceId,
+      p_proof: scope.ownerProof, p_apply: apply, p_items: apply ? null : [{}], p_operation: `contracts.${action}` });
+    expect(result).toMatchObject({ success: true });
+    expect(JSON.stringify(result)).not.toContain(scope.ownerProof);
+  }
+  (delegatedStore as jest.Mock).mockResolvedValueOnce({ actor: randomUUID(), rpc });
+  await router.execute({ action: 'call', name: 'hr_contracts', args: JSON.stringify({ action: 'list', items: [{}] }) });
+  expect(rpc).toHaveBeenCalledTimes(2);
 });
 
 async function run(input = scope, req = request, detached = () => false, draft = false) {
@@ -114,20 +139,13 @@ it('binds template, quote and readiness lookups to the delegated read-only conte
 });
 
 it('delegates draft confirmation only with the live proof and no model-supplied source rows', async () => {
-  const old = process.env.ASSISTANT_DRAFT_WRITES_ENABLED;
-  try {
-    process.env.ASSISTANT_DRAFT_WRITES_ENABLED = 'true';
-    const id = randomUUID();
-    rpc.mockResolvedValueOnce({ id, revision: 1 });
-    expect(await run(scope, request, () => false, true)).toMatchObject({ saved: true, id, sent: false });
-    expect(rpc.mock.calls).toEqual([['assistant_create_draft', { p_site: siteId, p_instance: instanceId,
-      p_action: actionId, p_proof: scope.ownerProof, p_tool: 'sales_contract_draft', p_input: { action: 'create_draft', apply: true } }]]);
-    expect(await run(scope, request, () => true, true)).toMatchObject({ success: false, automatic_retry: false });
-    expect(rpc).toHaveBeenCalledTimes(1);
-  } finally {
-    if (old === undefined) delete process.env.ASSISTANT_DRAFT_WRITES_ENABLED;
-    else process.env.ASSISTANT_DRAFT_WRITES_ENABLED = old;
-  }
+  const id = randomUUID();
+  rpc.mockResolvedValueOnce({ id, revision: 1 });
+  expect(await run(scope, request, () => false, true)).toMatchObject({ saved: true, id, sent: false });
+  expect(rpc.mock.calls).toEqual([['assistant_create_draft', { p_site: siteId, p_instance: instanceId,
+    p_action: actionId, p_proof: scope.ownerProof, p_tool: 'sales_contract_draft', p_input: { action: 'create_draft', apply: true } }]]);
+  expect(await run(scope, request, () => true, true)).toMatchObject({ success: false, automatic_retry: false });
+  expect(rpc).toHaveBeenCalledTimes(1);
 });
 
 it('keeps bearer and owner proof off the conversation, binding the exact delegated RPC to the live action', async () => {
@@ -141,22 +159,14 @@ it('keeps bearer and owner proof off the conversation, binding the exact delegat
   expect(serialized).not.toContain('salesContracts');
 });
 
-it('withholds all three modules when pinned or in demo mode, and honors explicit opt-outs', async () => {
+it('withholds all three modules when pinned, in demo mode or without a valid action proof', async () => {
   const demo = new Request(request.url, { headers: { cookie: `market_fit_demo_site_id=${siteId}` } });
   const pinned = await liveRouter({ ...scope, context: { type: 'fixture', target: {} } });
-  for (const router of [pinned, await liveRouter(scope, demo)]) {
+  for (const router of [pinned, await liveRouter(scope, demo), await liveRouter({ ...scope, ownerProof: '' })]) {
     for (const name of ['hr_jobs', 'hr_employees', 'hr_contracts', 'sales_contracts']) {
       expect(await router.execute({ action: 'describe', name })).toMatchObject({ success: false });
     }
   }
-  process.env.HR_ADMIN_ASSISTANT_ENABLED = 'false';
-  const commercial = await liveRouter(scope);
-  for (const name of ['hr_jobs', 'hr_contracts']) {
-    expect(await commercial.execute({ action: 'describe', name })).toMatchObject({ success: false });
-  }
-  expect(await commercial.execute({ action: 'describe', name: 'sales_contracts' })).toMatchObject({ success: true });
-  process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = 'false';
-  expect(await run()).toBeUndefined();
   expect(delegatedStore).not.toHaveBeenCalled();
 });
 

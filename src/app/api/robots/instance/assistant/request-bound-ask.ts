@@ -13,7 +13,7 @@ import { withAssistantRouting } from './execution-routing';
 import { prepareInteractiveContext, runOrdinaryRequest } from './request-ordinary';
 import type { AssistantSkillSelection } from './skill-selection';
 import type { SalesContractDispatch } from '@/lib/sales-contracts/tools';
-import { draftsEnabled, hrAdminAssistantEnabled, hrOnboardEnabled, recruitmentEnabled, salesContractsEnabled } from '@/lib/tools/assistant-tool-flags';
+import { bindHrDispatch } from '@/lib/hr/transport';
 import { assistantRuntimeProvenance } from '@/lib/services/robot-instance/assistant-context-version';
 import { setUserMessageStatus } from './user-message-log';
 
@@ -131,13 +131,14 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       await ensureLive();
       return rpc;
     };
-    const hr = ordinary && hrAdminAssistantEnabled()
-      ? { ...(hrOnboardEnabled() && { beforeOnboard: async () => { await delegate(); } }) } : undefined;
-    const salesContracts: SalesContractDispatch | undefined = ordinary && salesContractsEnabled()
+    const hr = ordinary
+      ? { dispatch: bindHrDispatch({siteId, instanceId, userId: actorId, actionId}, input.ownerProof, delegate, ensureLive),
+          beforeOnboard: ensureLive } : undefined;
+    const salesContracts: SalesContractDispatch | undefined = ordinary
       ? async (name, args) => {
         const rpc = await delegate();
         const draft = args.action === 'create_draft';
-        if (draft && (!draftsEnabled() || name !== 'sales_contract_draft')) throw Error('Draft unavailable');
+        if (draft && name !== 'sales_contract_draft') throw Error('Draft unavailable');
         const contextRead = ['templates', 'for_quote', 'prepare_send'].includes(args.action);
         const result = await rpc(draft ? 'assistant_create_draft' : contextRead ? 'assistant_contract_context' : 'sales_contract_assistant', {
           p_site: siteId, p_instance: instanceId, p_action: actionId, p_proof: input.ownerProof,
@@ -146,11 +147,11 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         await ensureLive();
         return result;
       } : undefined;
-    const recruitment: import('@/lib/hr/recruitment').RecruitmentDispatch | undefined = ordinary && recruitmentEnabled()
+    const recruitment: import('@/lib/hr/recruitment').RecruitmentDispatch | undefined = ordinary
       ? async (name, args) => {
         const rpc = await delegate();
         const draft = args.action === 'create_draft';
-        if (draft && (!draftsEnabled() || name !== 'hr_jobs')) throw Error('Draft unavailable');
+        if (draft && name !== 'hr_jobs') throw Error('Draft unavailable');
         const summary = await rpc(draft ? 'assistant_create_draft' : 'recruitment_assistant', {
           p_site: siteId, p_instance: instanceId, p_action: actionId, p_proof: input.ownerProof, p_tool: name, p_input: args,
         });

@@ -13,7 +13,7 @@ const jwt=(role:string,exp:unknown=Math.floor(Date.now()/1000)+600)=>[
 const send=(userProject=origin)=>attestScreenBindings(args,userProject,new AbortController().signal);
 let savedEnv:NodeJS.ProcessEnv;
 beforeEach(()=>{
-  savedEnv=process.env;process.env={...savedEnv,CANVAS_BINDING_ATTESTATION_ENABLED:'true',CANVAS_SOURCE_ATTESTER_JWT:jwt('canvas_source_attester'),NEXT_PUBLIC_SUPABASE_URL:origin,
+  savedEnv=process.env;process.env={...savedEnv,CANVAS_SOURCE_ATTESTER_JWT:jwt('canvas_source_attester'),NEXT_PUBLIC_SUPABASE_URL:origin,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:`sb_publishable_${randomBytes(18).toString('hex')}`};
   delete process.env.SUPABASE_URL;
   jest.spyOn(global,'fetch').mockImplementation(async()=>Response.json(true));
@@ -35,10 +35,6 @@ it.each([0,null,'never'])('denies expired or missing expiry (%p)',async(exp)=>{
 it('requires the dedicated token even when other server secrets are configured',async()=>{
   delete process.env.CANVAS_SOURCE_ATTESTER_JWT;
   process.env.CANVAS_MEDIA_WORKER_JWT=jwt('canvas_media_worker');process.env.SUPABASE_SERVICE_ROLE_KEY=jwt('service_role');
-  expect(await send()).toBe(false);expect(fetch).not.toHaveBeenCalled();
-});
-it('requires explicit binding enablement; permission to attest uploads alone is not enough',async()=>{
-  delete process.env.CANVAS_BINDING_ATTESTATION_ENABLED;process.env.CANVAS_SOURCE_ATTESTATION_ENABLED='true';
   expect(await send()).toBe(false);expect(fetch).not.toHaveBeenCalled();
 });
 it('rejects a service credential as the configured public key',async()=>{

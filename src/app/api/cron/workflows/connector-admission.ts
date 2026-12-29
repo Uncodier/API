@@ -5,7 +5,6 @@ import { deadline } from './cron-control';
 
 export const scheduledConnectorJob = z.object({ run_id: z.string().uuid(), job_id: z.string().uuid() }).strict();
 export type ScheduledConnectorJob = z.infer<typeof scheduledConnectorJob>;
-export const connectorReadsEnabled = () => process.env.WORKFLOW_CONNECTOR_READS_ENABLED === 'true';
 
 export async function isConnectorWorkflow(instance: string, signal = AbortSignal.timeout(5000)): Promise<boolean> {
   signal.throwIfAborted();
@@ -16,7 +15,6 @@ export async function isConnectorWorkflow(instance: string, signal = AbortSignal
 
 export async function prepareScheduledConnector(instance: string, trigger: string, occurrence: string, signal: AbortSignal) {
   if (!await isConnectorWorkflow(instance, signal)) return { kind: 'legacy' } as const;
-  if (!connectorReadsEnabled()) return { kind: 'connector_disabled' } as const;
   signal.throwIfAborted();
   const bound = await supabaseAdmin.rpc('workflow_connector_bind', {
     p_instance: instance, p_trigger: trigger, p_occurrence: occurrence, p_run: randomUUID(), p_job: randomUUID(),

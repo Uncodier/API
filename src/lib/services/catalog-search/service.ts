@@ -91,11 +91,11 @@ async function visibleCandidates(input: CatalogSearchInput, candidates: CatalogC
   return ids.flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
 }
 
-async function buildWindow(input: CatalogSearchInput, semantic: boolean, embedding: () => Promise<number[]>): Promise<CandidateWindow> {
+async function buildWindow(input: CatalogSearchInput, embedding: () => Promise<number[]>): Promise<CandidateWindow> {
   const textPromise = retrieve(input, 'text');
   // No-query browsing is deliberately not part of this service. Pure codes do not need semantics.
   const exactCode = /^[\p{L}\p{N}._-]+$/u.test(input.query) && /\d/.test(input.query);
-  const semanticPromise = semantic && !exactCode
+  const semanticPromise = !exactCode
     ? embedding().then(vector => retrieve(input, 'semantic', vector))
       .then(candidates => ({ candidates, degraded: false }))
       .catch(error => ({ candidates: [] as CatalogCandidate[], degraded: true,
@@ -105,12 +105,12 @@ async function buildWindow(input: CatalogSearchInput, semantic: boolean, embeddi
   const candidates = fuseCatalogCandidates(text, vector.candidates);
   // Alternative discovery is explicit, bounded and preserves the original query,
   // filters and authorization. Do not invent matches on provider failures or codes.
-  if (!candidates.length && semantic && !exactCode && !vector.degraded) {
+  if (!candidates.length && !exactCode && !vector.degraded) {
     return relatedWindow(input, embedding);
   }
   return {
     candidates, result_kind: 'matched', candidate_window_truncated: candidates.length > CATALOG_CANDIDATE_LIMIT,
-    mode: semantic && !exactCode && !vector.degraded ? 'hybrid' : 'text', degraded: vector.degraded,
+    mode: !exactCode && !vector.degraded ? 'hybrid' : 'text', degraded: vector.degraded,
     ...('degradationReason' in vector ? { degradationReason: vector.degradationReason } : {}),
   };
 }
@@ -120,7 +120,7 @@ export async function searchCatalog(rawInput: unknown, principal: CatalogPrincip
   const input = catalogSearchSchema.parse(rawInput);
   input.query = normalizeCatalogQuery(input.query);
   if (!principal.scope) throw new Error('Catalog principal is required');
-  const semantic = process.env.CATALOG_SEMANTIC_SEARCH_ENABLED === 'true';
+  const semantic = true;
   // Reuse one request-local vector, including the bounded post-visibility recovery.
   // Cache hits load it lazily only if all normal candidates become ineligible.
   let queryEmbedding: Promise<number[]> | undefined;
@@ -148,7 +148,7 @@ export async function searchCatalog(rawInput: unknown, principal: CatalogPrincip
     window = await catalogSingleFlight(key, async () => {
       const cached = windowSchema.safeParse(await readCatalogCache(key));
       if (cached.success && !cached.data.degraded) { cacheHit = true; return cached.data; }
-      const result = await buildWindow(input, semantic, embedding);
+      const result = await buildWindow(input, embedding);
       // Never label a provider failure as a complete negative/hybrid cache entry.
       if (!result.degraded && await revisionFor(input) === revision) {
         await writeCatalogCache(key, result, result.candidates.length ? 45 : 8);
@@ -163,7 +163,7 @@ export async function searchCatalog(rawInput: unknown, principal: CatalogPrincip
   if (input.search_id && eligible.length !== window.candidates.length) throw new CatalogSearchChangedError();
   // Only recover a normal first page emptied by live visibility, never an expired
   // continuation or an already-attempted related/empty window. No retry loop.
-  if (!input.search_id && input.offset === 0 && semantic && window.mode === 'hybrid' && !window.degraded
+  if (!input.search_id && input.offset === 0 && window.mode === 'hybrid' && !window.degraded
     && window.result_kind === 'matched' && window.candidates.length > 0 && !eligible.length) {
     window = await relatedWindow(input, embedding);
     eligible = await visibleCandidates(input, window.candidates);
