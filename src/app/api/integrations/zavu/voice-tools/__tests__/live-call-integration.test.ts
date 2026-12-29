@@ -5,6 +5,7 @@ const mockFrom = jest.fn();
 const mockGetVoiceCall = jest.fn();
 let mockSecret: string;
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: {
+  from: (table: string) => mockFrom(table),
   rpc: () => jest.requireActual('@/lib/services/zavu/__tests__/licensed-voice-test-rpc').licensedVoiceTestRpc(),
 } }));
 jest.mock("@/lib/database/supabase-server", () => ({
@@ -71,9 +72,11 @@ describe("live inbound call through signed POST, real identity/executor/catalog 
     encryptedSecret = randomBytes(48).toString("base64");
     process.env.NEXT_PUBLIC_API_URL = "https://backend.example.test";
     process.env.SERVICE_API_KEY = randomBytes(32).toString("hex");
+    const agentId = randomUUID();
     state = inboundDatabase(mockFrom, {
-      agents: [{ id: randomUUID(), site_id: SITE, role: "Customer Support",
+      agents: [{ id: agentId, site_id: SITE, role: "Customer Support", status: "active",
         configuration: { zavu: { tool_webhook_secret: encryptedSecret } } }],
+      agent_mcp_tools: [{ site_id: SITE, agent_id: agentId, tool_name: "scheduling", active: true, initial_scope: true }],
     });
     // Match database defaults for the real webhook's intentionally minimal insert.
     state.beforeInsert = row => { row.email ??= null; row.company ??= {}; };
@@ -102,6 +105,18 @@ describe("live inbound call through signed POST, real identity/executor/catalog 
     expect(await response.json()).toMatchObject({ code: 'VOICE_TOOL_AUTH_FAILED' });
     expect(transport).not.toHaveBeenCalled();
     expect(state.operations.map(operation => operation.table)).toEqual(['agents']);
+  });
+
+  it('rejects a revoked scheduling assignment even when another agent still has access', async () => {
+    const assignment = state.tables.agent_mcp_tools[0];
+    const otherAgent = { ...state.tables.agents[0], id: randomUUID(), role: 'Sales' };
+    state.tables.agents.push(otherAgent);
+    state.tables.agent_mcp_tools.push({ ...assignment, agent_id: otherAgent.id });
+    assignment.active = false;
+    const response = await POST(request('scheduling', { action: 'list' }));
+    expect(response.status).toBe(403);
+    expect(transport).not.toHaveBeenCalled();
+    expect(state.operations.map(op => op.table)).toEqual(['agents', 'agent_mcp_tools']);
   });
 
   async function initiate() {

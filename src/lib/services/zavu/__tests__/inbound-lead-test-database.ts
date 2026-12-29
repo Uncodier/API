@@ -85,7 +85,12 @@ export function inboundDatabase(mockFrom: jest.Mock, initial: Record<string, Row
       if (upsert) {
         for (const row of upsert) if (!tables[table].some(saved => saved.id === row.id)) tables[table].push(structuredClone(row));
       }
-      let rows = tables[table].filter(row => filters.every(([key, value]) => equal(field(row, key), value)));
+      let rows = tables[table].filter(row => filters.every(([key, value]) => {
+        if (table === 'agent_mcp_tools' && key === 'agents.status') {
+          return tables.agents.some(agent => agent.id === row.agent_id && agent.site_id === row.site_id && agent.status === value);
+        }
+        return equal(field(row, key), value);
+      }));
       if (alternatives.length) rows = rows.filter(row => alternatives.some(([key, value]) => equal(field(row, key), value)));
       rows = rows.filter(row => included.every(([key, values]) => values.some(value => equal(field(row, key), value))));
       rows = rows.filter(row => excluded.every(([key, value]) => (field(row, key) ?? null) !== value));
@@ -108,6 +113,7 @@ export function inboundDatabase(mockFrom: jest.Mock, initial: Record<string, Row
     };
     const q: any = {
       select: () => q,
+      abortSignal: (signal: AbortSignal) => { signal.throwIfAborted(); return q; },
       contains: (key: string, value: unknown) => { contains.push([key, value]); return q; },
       or: (filter: string) => {
         if (filter.startsWith('custom_data->')) {
