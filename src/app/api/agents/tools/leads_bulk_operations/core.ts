@@ -14,7 +14,7 @@ const rejected = {
   invalid_assignee: 'No changes applied. Choose a team member with active access to this site.',
   invalid_preview: 'Preview not found, expired, or does not match this exact batch. If a previous write outcome is unknown, reconcile before starting a new preview.',
   selection_changed: 'No changes applied. The selected leads or their revisions changed. Preview and review again.',
-  confirmation_required: 'Ask the user to review the preview and send its exact confirmation message in the same chat.',
+  confirmation_required: 'Ask the user to review the preview and explicitly approve the unchanged deletion in their own words in the same chat.',
 } as const;
 
 function noWrite(code: string, error: string) {
@@ -36,7 +36,7 @@ export async function executeLeadBulkOperation(host: RequirementCommandSource, i
   try {
     const { data, error } = await supabaseAdmin.rpc('assistant_leads_bulk', {
       p_site_id: host.siteId, p_user_id: host.userId, p_instance_id: host.instanceId, p_action_id: host.actionId,
-      p_operation: action, p_payload: payload, p_preview_id: previewId ?? null, p_expected_count: input.expected_count ?? null,
+      p_operation: action, p_payload: input.approved ? { ...payload, approved: true } : payload, p_preview_id: previewId ?? null, p_expected_count: input.expected_count ?? null,
     }).abortSignal(AbortSignal.timeout(15_000));
     if (error) {
       if (error.code === '42501') return noWrite('LEAD_BULK_ACCESS_DENIED', rejected.access_denied);
@@ -50,6 +50,8 @@ export async function executeLeadBulkOperation(host: RequirementCommandSource, i
       return noWrite(`LEAD_BULK_${data.code.toUpperCase()}`, rejected[data.code as keyof typeof rejected]);
     }
     if (dry_run) {
+      // Fail closed during a rolling upgrade; never relay legacy chat commands.
+      if (action === 'delete' && data?.preview_id && data.requires_confirmation !== true) return unavailable();
       const receipt = previewReceipt.safeParse(data);
       return receipt.success && (action !== 'assign_to_member' || receipt.data.assignee_id === input.assignee_id)
         ? receipt.data : unavailable();

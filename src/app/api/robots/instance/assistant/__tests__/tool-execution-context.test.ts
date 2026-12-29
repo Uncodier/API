@@ -179,7 +179,7 @@ describe('assistant private execution context wiring', () => {
       expect(tools.some(tool => tool.name === action)).toBe(false);
       expect(await router.execute({ action: 'call', name: action })).toMatchObject({ success: false });
     }
-    expect(recordTool).toHaveBeenCalledWith(siteId, userId);
+    expect(recordTool).toHaveBeenCalledWith(siteId, userId, undefined, undefined, undefined);
     expect(guardToolScreen).toHaveBeenCalledWith(expect.objectContaining({ name: 'record' }), { siteId, userId });
     expect(injected.execute).not.toHaveBeenCalled();
   });

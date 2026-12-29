@@ -40,6 +40,8 @@ async function call(op = 'employees.list', items = [{}], apply = false, opts = {
 }
 async function addAction(message = 'Look up the roster', details = trusted) {
   const id = randomUUID();
+  // PGlite's clock has millisecond precision. Simulate distinct HTTP turns.
+  await new Promise(resolve => setTimeout(resolve, 3));
   await db.query(`insert into instance_logs (id,site_id,user_id,instance_id,log_type,trusted_user_action,details,message)
     values ($1,$2,$3,$4,'user_action',true,$5,$6)`, [id, site, actor, instance, details, message]);
   return id;
@@ -61,8 +63,10 @@ async function install(exec) {
   await exec(`${guard[0]}
     CREATE TRIGGER native_canvas_proof_guard BEFORE INSERT OR UPDATE ON public.instance_logs
     FOR EACH ROW EXECUTE FUNCTION screen_turn_private.guard_native_owner();`);
+  await exec(await readFile(new URL('20261229031000_review_turn.sql',migration),'utf8'));
   await exec(await readFile(migration, 'utf8'));
   await exec(await readFile(new URL('20261229030100_hr_delegated_onboard.sql',migration),'utf8'));
+  await exec(await readFile(new URL('20261229031200_hr_intent.sql',migration),'utf8'));
 }
 before(() => install(sql => db.exec(sql)));
 after(async () => { await db.close(); });
@@ -246,13 +250,10 @@ test('a correction batch cannot reuse a punch, request ID or review target, even
 });
 
 async function preview(op,items) {
+  action=await addAction('Revisemos el lote');
   const result = await call(op,items);
-  assert.deepEqual(Object.keys(result).sort(),['confirmation_message','count']);
-  assert.equal(result.count,items.length);
-  const prefix = `Confirm HR ${op} (${items.length}): `;
-  assert.ok(result.confirmation_message.startsWith(prefix));
-  assert.match(result.confirmation_message.slice(prefix.length),/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
-  return result.confirmation_message;
+  assert.deepEqual(result,{count:items.length,requires_confirmation:true});
+  return 'De acuerdo, aplica esos cambios';
 }
 const assignment = {template_id:randomUUID(),employee_id:employee,starts:'2026-02-01',ends:null,rate:12.34,reason:privateText};
 
@@ -265,10 +266,10 @@ test('onboard locks a new direct hire to reviewed terms, rolls back both writes 
   await assert.rejects(onboard(action,[row],'service_role'),{code:'42501'});
   await assert.rejects(onboard(action,[{...row,employee_id:employee}]),{code:'22023'});
   const preview=await onboard(action,[row]);
-  assert.match(preview.confirmation_message,/^Confirm HR contracts\.onboard \(1\): /);
+  assert.deepEqual(preview,{count:1,requires_confirmation:true});
   assert.deepEqual(await effects(),[]);
-  await assert.rejects(onboard(await addAction('yes'),null),{code:'42501'});
-  const id=await addAction(preview.confirmation_message);
+  await assert.rejects(onboard(action,null),{code:'42501'});
+  const id=await addAction('Sí, procede con el alta');
   await db.exec("update site_members set role='admin'");
   await assert.rejects(onboard(id,null),{code:'42501'});
   await db.exec("update site_members set role='owner'");
@@ -295,9 +296,12 @@ test('only a later protected confirmation can consume exact stored rows; apply a
   await db.query("update instance_logs set created_at=created_at-interval '1 minute' where id=$1",[old]);
   await assert.rejects(apply(action),{code:'42501'});
   await assert.rejects(apply(old),{code:'42501'});
-  await assert.rejects(apply(await addAction(`Please ${message}`)),{code:'42501'});
+
+  const untrusted=await addAction(message,{...trusted,lead_bulk_user_session:false});
+  await assert.rejects(apply(untrusted),{code:'42501'});
+  await assert.rejects(apply(await addAction(message)),{code:'42501'});
+  await preview(op,items);
   const id = await addAction(message);
-  await assert.rejects(apply(await addAction(message,{...trusted,lead_bulk_user_session:false})),{code:'42501'});
   await assert.rejects(call('corrections.review',null,true,{action:id}),{code:'42501'});
   const otherInstance = randomUUID(), otherAction = await addAction(message);
   await db.query('insert into remote_instances(id,site_id,user_id) values ($1,$2,$3)',[otherInstance,site,actor]);
@@ -320,10 +324,10 @@ test('only a later protected confirmation can consume exact stored rows; apply a
 
 test('a new preview replaces the prior challenge; old or expired confirmations do not mutate', async () => {
   const op = 'contracts.assign_template',items = [assignment];
-  const prior = await preview(op,[{...assignment,rate:1111.11}]), latest = await preview(op,items);
-  assert.notEqual(prior,latest);
+  const prior = await addAction(await preview(op,[{...assignment,rate:1111.11}]));
+  const latest = await preview(op,items);
   assert.deepEqual((await db.query('select items from hr_mcp_previews')).rows,[{items}]);
-  await assert.rejects(call(op,null,true,{action:await addAction(prior)}),{code:'42501'});
+  await assert.rejects(call(op,null,true,{action:prior}),{code:'42501'});
   await db.exec("update hr_mcp_previews set issued_at=clock_timestamp()-interval '10 minutes 1 second'");
   await assert.rejects(call(op,null,true,{action:await addAction(latest)}),{code:'42501'});
   const {rows:[job]} = await db.query('select schedule,command from cron.job');
@@ -437,10 +441,10 @@ test('independent socket sessions overlap compatible reads but cannot consume th
     });
 
     const op = 'contracts.assign_template', confirmation = randomUUID();
-    const {confirmation_message} = JSON.parse(sql(statement(op,[assignment])));
+    assert.equal(JSON.parse(sql(statement(op,[assignment]))).requires_confirmation,true);
     sql(`insert into instance_logs(id,site_id,user_id,instance_id,log_type,trusted_user_action,details,message)
       values ('${confirmation}','${site}','${actor}','${instance}','user_action',true,'${JSON.stringify(trusted)}',
-        '${confirmation_message.replaceAll("'","''")}');`);
+        'Adelante');`);
     const consume = statement(op,null,true,confirmation);
     let contender;
     await whileHolding(consume,async () => {

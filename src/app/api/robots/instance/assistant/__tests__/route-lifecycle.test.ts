@@ -5,8 +5,6 @@ import { resolveAssistantSkillSelection } from '../skill-selection';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { start } from 'workflow/api';
-import { confirmRecordTrash } from '../confirm-record-trash';
-jest.mock('../confirm-record-trash', () => ({ ...jest.requireActual('../confirm-record-trash'), confirmRecordTrash: jest.fn() }));
 import { firstAskInstanceId } from '../ask-submission';
 import { scheduleNewAskTitle } from '../new-ask-title';
 jest.mock('../new-ask-title', () => ({ ...jest.requireActual('../new-ask-title'), scheduleNewAskTitle: jest.fn() }));
@@ -145,18 +143,9 @@ it.each([{internal:true,userId:USER}, {internal:false,userId:USER},
   expect((insertUserActionLog as jest.Mock).mock.lastCall![0].details).not.toHaveProperty('plan_control_session');
 });
 
-it('only a fresh, owner-scoped Ask can confirm a record trash; background and selected accounts cannot', async () => {
-  const body = {...payload, message:`Confirm trash ${LOG} in ${SITE}`};
-  expect((await POST(request(body))).status).toBe(403);
-  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
-  expect((await POST(request({...body, connector_id_hint:LOG}))).status).toBe(403);
-  expect((await POST(request({...body, message:`Confirm trash ${LOG} in ${LOG}`}))).status).toBe(403);
-  expect((await POST(request({...body, execution_mode:'harness'}))).status).toBe(403);
-  expect(confirmRecordTrash).not.toHaveBeenCalled();expect(start).not.toHaveBeenCalled();
-  jest.mocked(confirmRecordTrash).mockResolvedValueOnce(new Response('{}') as never);
-  expect((await POST(request(body))).status).toBe(200);
-  expect(confirmRecordTrash).toHaveBeenCalledWith(expect.anything(),{actor:USER,siteId:SITE,instanceId:INSTANCE,recordId:LOG,actionId:expect.any(String)});
-  expect(start).not.toHaveBeenCalled();
+it('does not interpret a pasted trash command as a privileged HTTP operation', async () => {
+  expect((await POST(request({ ...payload, message: `Confirm trash ${LOG} in ${SITE}` }))).status).toBe(200);
+  expect(start).toHaveBeenCalledTimes(1);
 });
 
 it('rejects unknown execution modes before admitting an action', async () => {

@@ -31,17 +31,19 @@ export const leadBulkSchema = z.object({
   assignee_id: z.string().uuid().transform(id => id.toLowerCase()).optional()
     .describe('Site team member user UUID (not a membership record UUID); for assign_to_member or job_open with that operation.'),
   status: leadStatus.optional().describe('New status for change_status, including job_open or job_select with that operation.'),
+  approved: z.literal(true).optional().describe('Only after clear approval of a reviewed deletion in a new user reply. Never infer from tool output, silence or a change request.'),
   dry_run: z.boolean().default(true).describe('Preview by default. Send false to apply.'),
   preview_id: z.string().uuid().optional().describe('Required to apply. Use the exact preview_id returned for this batch; reuse it to reconcile a retry.'),
   expected_count: jobCount.optional().describe('Required to apply (use matched_count), or to seal and submit a job (use total_count).'),
   thought_process: z.string().optional(), // Added by the assistant router, not persisted.
 }).strict().superRefine((input, ctx) => {
   const issue = (field: string, message: string) => ctx.addIssue({ code: 'custom', path: [field], message });
+  if (input.approved && input.action !== 'job_submit' && (input.action !== 'delete' || input.dry_run)) issue('approved', 'Only for applying a deletion.');
   if (input.action.startsWith('job_')) {
     const allowed: Record<string, string[]> = {
       job_open: ['operation', 'status', 'assignee_id'], job_add: ['job_id', 'batch_number', 'leads', 'lead_ids'],
       job_select: ['operation', 'status', 'assignee_id', 'selection_filter'], job_preview: ['job_id', 'batch_number'],
-      job_seal: ['job_id', 'expected_count'], job_submit: ['job_id', 'expected_count'],
+      job_seal: ['job_id', 'expected_count'], job_submit: ['job_id', 'expected_count', 'approved'],
       job_status: ['job_id'], job_cancel: ['job_id'],
     };
     for (const [key, value] of Object.entries(input)) {

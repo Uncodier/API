@@ -140,6 +140,7 @@ export const getAssistantToolDefinitions = (
   definitionOnly = false,
   beforeEffect?: BeforeEffect,
   planRecordWrite?: PlanRecordWriter,
+  trash?: ToolRequest['trash'],
 ) => {
   const allowedMediaTool = uiMediaOutputType === 'image'
     ? 'generate_image'
@@ -214,7 +215,7 @@ export const getAssistantToolDefinitions = (
     // Raw definitions are exported too. Keep the service-backed handler guarded
     // even if a consumer invokes it without the instance's discovery router.
     guardToolScreen(beforeEffect ? recordTool(siteId, userId, op => beforeEffect('record', op)) : planRecordWrite
-      ? recordTool(siteId, userId, undefined, planRecordWrite) : recordTool(siteId, userId), { siteId, userId }),
+      ? recordTool(siteId, userId, undefined, planRecordWrite) : recordTool(siteId, userId, undefined, undefined, trash), { siteId, userId }),
     workflowsTool(siteId, userId),
     copywritingTool(siteId, userId),
     sendWhatsAppTool(siteId),
@@ -410,7 +411,7 @@ export async function getInstanceAssistantTools(
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
     agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext,
-    directAsk !== undefined, decorateHostTools?.beforeEffect, planRecordWrite);
+    directAsk !== undefined, decorateHostTools?.beforeEffect, planRecordWrite, live?.trash);
   const planControl = directAsk?.planControl;
   const bound = planControl && connectorHost === 'assistant' && !decorateHostTools && connectorIdHint === undefined &&
     agentType === undefined && userPhone === undefined && requirementId === undefined && uiMediaOutputType === undefined &&

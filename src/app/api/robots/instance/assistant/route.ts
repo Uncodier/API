@@ -19,7 +19,6 @@ import { isNodeSpecificContext, NODE_CONTEXT_REQUIRES_NODE, NODE_CONTEXT_REQUIRE
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { assistantInstanceAccess } from '@/lib/security/assistant-instance-access';
 import { isPlainPlanControlContext } from './plan-control-admission';
-import { confirmRecordTrash, parseRecordTrashConfirmation } from './confirm-record-trash';
 import { resolveAssistantRequestMode } from './execution-mode';
 
 // ------------------------------------------------------------------------------------
@@ -128,14 +127,6 @@ export async function POST(request: NextRequest) {
     const liveEligible = catalogUserSession && !parsedBody.connector_id_hint && !customTools.length && !use_sdk_tools &&
       !parsedBody.tool_overrides && (!system_prompt || system_prompt === 'answer');
     if (resourceContext && (!liveEligible || !verifiedUserId || !request.headers.has('authorization'))) return NextResponse.json({execution_started:false,error:'A pinned resource requires a signed-in Robots Ask.'},{status:403});
-    const trashCommand = parseRecordTrashConfirmation(message);
-    if (trashCommand && (!catalogUserSession || !providedInstanceId || !verifiedUserId ||
-        trashCommand.siteId !== selectionSiteId || parsedBody.connector_id_hint || customTools.length || use_sdk_tools ||
-        parsedBody.tool_overrides || (system_prompt && system_prompt !== 'answer'))) {
-      return NextResponse.json({success:false,execution_started:false,error:{code:'RECORD_TRASH_SESSION_REQUIRED',
-        message:'Confirm from your signed-in Ask conversation in the same workspace.'}}, {status:403});
-    }
-    if (resourceContext && trashCommand) return NextResponse.json({execution_started:false,error:'Conflicting request targets.'},{status:400});
     let recordIds: string[] = [];
     if (catalogUserSession) {
       try { recordIds = linkedAskRecordIds(message); }
@@ -266,9 +257,9 @@ export async function POST(request: NextRequest) {
       // made during this human turn may request a specific plan transition.
       planControlSession = Boolean(providedInstanceId && catalogUserSession && verifiedUserId && instance.user_id === verifiedUserId &&
         (!system_prompt || system_prompt === 'answer') && !connectorIdHint && !customTools.length && !use_sdk_tools &&
-        !normalizedToolOverrides && !recordIds.length && !trashCommand && !approvedImport && selectedSkills.skill_mode === 'auto' &&
+        !normalizedToolOverrides && !recordIds.length && !approvedImport && selectedSkills.skill_mode === 'auto' &&
         !selectedSkills.skills.length && isPlainPlanControlContext(parsedBody.context));
-      if ((recordIds.length || trashCommand) && instance.user_id !== principal.userId) {
+      if (recordIds.length && instance.user_id !== principal.userId) {
         return NextResponse.json({ success: false, execution_started: false, error: {
           code: 'ASK_RECORDS_REQUIRE_OWNER', message: 'Use your own Ask conversation to reference private Records.',
         } }, { status: 403 });
@@ -290,7 +281,7 @@ export async function POST(request: NextRequest) {
     if (resourceContext && (recordIds.length || approvedImport)) return NextResponse.json({execution_started:false,error:'Conflicting private targets.'},{status:400});
     // The verified live bearer, not the wording of the message, admits discovery.
     // A pinned editor cannot fall back to an unbound conversation.
-    const eligible = liveEligible && verifiedUserId && !trashCommand && !recordIds.length && !approvedImport && executionRouting;
+    const eligible = liveEligible && verifiedUserId && !recordIds.length && !approvedImport && executionRouting;
     const ownerProof = eligible && request.headers.has('authorization') ? randomBytes(32).toString('hex') : undefined;
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
       details: { ...(ownerProof && resourceOwnership(ownerProof)), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
@@ -303,9 +294,6 @@ export async function POST(request: NextRequest) {
         code: 'ASSISTANT_REQUEST_RECORDED' }, { status: 202, headers: { 'Cache-Control': 'private, no-store' } });
     }
     claimedTurn = turn;
-    if (trashCommand && verifiedUserId) return await confirmRecordTrash(request, {
-      actor: verifiedUserId, siteId, instanceId, actionId:userAction.id, recordId:trashCommand.recordId,
-    });
     if (ownerProof && executionRouting && verifiedUserId) {
       const { requestBoundAsk } = await import('./request-bound-ask');
       // Start only for the winning admission. The workflow receives an action

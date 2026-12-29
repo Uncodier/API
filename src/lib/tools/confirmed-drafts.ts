@@ -4,13 +4,13 @@ import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol
 
 const text = z.string().trim().min(1).max(120);
 const job = z.object({
-  action: z.literal('create_draft'), title: text, department: text, location: text,
+  action: z.literal('create_draft'), save: z.literal(true).optional(), title: text, department: text, location: text,
   branch: text.describe('Exact active branch name.'), capacity: z.number().int().min(1).max(500),
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/).refine(v => !['apply', 'talent', 'privacy'].includes(v)),
   description: z.string().trim().min(1).max(4000),
 }).strict();
 const contract = z.object({
-  action: z.literal('create_draft'), quotation_id: z.string().uuid().toLowerCase(),
+  action: z.literal('create_draft'), save: z.literal(true).optional(), quotation_id: z.string().uuid().toLowerCase(),
   template: text.describe('Exact approved commercial template title. Includes all linked clauses.'),
 }).strict();
 const confirm = z.object({ action: z.literal('create_draft'), apply: z.literal(true) }).strict();
@@ -29,7 +29,7 @@ export function withDraft(tool: RoutedTool, name: Name,
   const unavailable = { success: false, automatic_retry: false, error: 'Draft not verified. Check the private workspace before retrying.' };
   return {
     ...tool, effect: 'write',
-    description: `create_draft: ${name === 'hr_jobs' ? 'prepare an unpublished vacancy from public job copy' : 'prepare a private draft from an accepted quote and approved template'}. Preview first. Show confirmation_message verbatim. Only after a new exact user reply call create_draft with only action and apply=true within 10 minutes. Never publishes or sends. ${tool.description}`,
+    description: `create_draft: ${name === 'hr_jobs' ? 'prepare an unpublished vacancy from public job copy' : 'prepare a private draft from an accepted quote and approved template'}. If the user clearly asks to save or create the draft, provide its fields with save=true now. Otherwise omit save for a preview, summarize it and ask naturally. Only when the next user reply clearly approves that unchanged preview use action and apply=true alone. Never ask for codes; clarify ambiguity or changes. Never publishes or sends. ${tool.description}`,
     parameters: { ...base, properties: { ...properties, ...object, apply: { type: 'boolean' },
       action: { type: 'string', enum: [...properties.action.enum, 'create_draft'] } },
       oneOf: [...readShapes, shape, zodToJsonSchema(confirm, { $refStrategy: 'none' })] },
@@ -39,9 +39,9 @@ export function withDraft(tool: RoutedTool, name: Name,
       if (!input.success) return { success: false, executed: false, error: 'Invalid draft action.' };
       try {
         const result = await dispatch(input.data);
-        if (!('apply' in input.data)) {
-          const preview = z.object({ nonce: z.string().uuid() }).strict().parse(result);
-          return { success: true, saved: false, confirmation_message: `Confirm draft ${name}: ${preview.nonce}` };
+        if (!('apply' in input.data) && !input.data.save) {
+          z.object({ nonce: z.string().uuid() }).strict().parse(result);
+          return { success: true, saved: false, requires_confirmation: true };
         }
         if (name === 'hr_jobs') {
           z.object({ saved: z.literal(true) }).strict().parse(result);

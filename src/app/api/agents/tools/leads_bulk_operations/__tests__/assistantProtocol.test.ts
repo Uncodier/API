@@ -140,3 +140,10 @@ it.each([
   expect(JSON.stringify(result)).not.toContain(detail);
   expect(rpc).toHaveBeenCalledTimes(1);
 });
+it('does not relay legacy copy-paste commands during an upgrade', async () => {
+  response({ success: true, dry_run: true, matched_count: 1, affected_count: 0, missing_lead_ids: [],
+    preview_id: previewId, confirmation_message: 'legacy command' });
+  const result = await execute({ action: 'delete', lead_ids: [leadId] });
+  expect(result).toMatchObject({ success: false, executed: false });
+  expect(JSON.stringify(result)).not.toContain('legacy command');
+});

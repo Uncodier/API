@@ -20,7 +20,7 @@ before(async () => {
     insert into sites values('${site}',null);
     create table remote_instances(id uuid primary key,site_id uuid,user_id uuid,is_archived boolean);
     insert into remote_instances values('${instance}','${site}','${actor}',false);
-    create table instance_logs(id uuid,site_id uuid,user_id uuid,instance_id uuid,message text,created_at timestamptz default clock_timestamp());
+    create table instance_logs(id uuid,site_id uuid,user_id uuid,instance_id uuid,message text,log_type text default 'user_action',trusted_user_action boolean default true,created_at timestamptz default clock_timestamp());
     create table locations(id uuid,site_id uuid,is_active boolean,name text);
     insert into locations values('${branch}','${site}',true,'North');
     create table recruitment_private.openings(site_id uuid,slug text,payload jsonb);
@@ -53,10 +53,15 @@ before(async () => {
     grant insert on sales_contracts to authenticated;
   `);
   await db.exec(await readFile(migration,'utf8'));
+  for (const file of ['20261229031000_review_turn.sql','20261229031100_draft_intent.sql','20261229031400_record_intent.sql']) {
+    await db.exec(await readFile(new URL(file,migration),'utf8'));
+  }
   await db.exec(await readFile(new URL('20261227173100_assistant_contract_context.sql',migration),'utf8'));
 });
 after(async () => db.close());
 async function turn(message) {
+  // Do not collapse distinct turns onto one PGlite clock tick.
+  await new Promise(resolve => setTimeout(resolve, 3));
   const action = randomUUID();
   await db.query('insert into instance_logs(id,site_id,user_id,instance_id,message) values($1,$2,$3,$4,$5)',[action,site,actor,instance,message]);
   return action;
@@ -103,13 +108,14 @@ test('a job stays unpublished, and consent is scoped, single use and time limite
   const a=await turn('Prepare');
   await assert.rejects(call(tool,{...job,internal:true},a));
   await assert.rejects(call(tool,job,a,randomBytes(32).toString('hex')));
-  const old=await call(tool,job,a);
+  await call(tool,job,a);
   await db.exec("update sales_contract_private.assistant_drafts set issued=now()-interval '11 minutes'");
-  await assert.rejects(call(tool,apply,await turn(`Confirm draft ${tool}: ${old.nonce}`)));
-  const {nonce}=await call(tool,job,a);
+  await assert.rejects(call(tool,apply,await turn('Guárdala')));
+  const next=await turn('Prepara otra');
+  await call(tool,job,next);
   await assert.rejects(call(tool,apply,a));
-  await assert.rejects(call(tool,apply,await turn('yes')));
-  const b=await turn(`Confirm draft ${tool}: ${nonce}`);
+  await assert.rejects(call(tool,apply,next));
+  const b=await turn('Sí, adelante');
   await assert.rejects(call('sales_contract_draft',apply,b));
   assert.equal((await db.query('select * from recruitment_private.openings')).rows.length,0);
   assert.deepEqual(await call(tool,apply,b),{saved:true});
@@ -121,8 +127,8 @@ test('draft uses pinned quote, template revision, layout and clauses under invok
   const tool='sales_contract_draft';
   const input={action:'create_draft',template:'Standard',quotation_id:quote};
   const preview=async()=>{
-    const {nonce}=await call(tool,input,await turn('Draft'));
-    return turn(`Confirm draft ${tool}: ${nonce}`);
+    await call(tool,input,await turn('Draft'));
+    return turn('Sí, adelante');
   };
   await assert.rejects(call(tool,{...input,body:'Not approved'},await turn('Draft')));
   const changed=await preview();
@@ -140,4 +146,36 @@ test('draft uses pinned quote, template revision, layout and clauses under invok
   assert.deepEqual((await db.query('select id,status,body,paper_size from sales_contracts')).rows,
     [{id,status:'draft',body:'First\n\nNext\n\nLast',paper_size:'Letter'}]);
   await assert.rejects(call(tool,apply,allowed));
+});
+test('explicit save creates an unpublished vacancy immediately, without a second message',async()=>{
+  const input={action:'create_draft',save:true,slug:'sales',branch:'North',capacity:1,title:'Sales',location:'Remote',department:'Sales',description:'Sell'};
+  const id=await turn('Crea y guarda la vacante');
+  assert.deepEqual(await call('hr_jobs',input,id),{saved:true});
+  await assert.rejects(call('hr_jobs',input,id));
+  await assert.rejects(call('hr_jobs',apply,await turn('Dale')));
+});
+test('direct commercial save cannot duplicate a quote draft in one turn',async()=>{
+  const id=await turn('Guarda un borrador de contrato');
+  const input={action:'create_draft',save:true,quotation_id:quote,template:'Standard'};
+  const saved=await call('sales_contract_draft',input,id);
+  assert.equal(saved.revision,1);
+  await assert.rejects(call('sales_contract_draft',input,id),{code:'23505'});
+});
+test('trash binds one exact set to the next authenticated turn and consumes it once',async()=>{
+  await db.exec(`create function public.assistant_trash_record(uuid,uuid) returns jsonb language sql as $$ select jsonb_build_object('id',$2) $$`);
+  const trash=(id,ids,apply)=>db.transaction(async tx=>{
+    await tx.exec('set local role authenticated');
+    return (await tx.query('select assistant_review_record_trash($1,$2,$3,$4,$5,$6) result',[site,instance,id,proof,ids,apply])).rows[0].result;
+  });
+  const ids=[randomUUID(),randomUUID()];
+  const a=await turn('Mueve estos dos a la papelera');
+  assert.deepEqual(await trash(a,ids,false),{review_count:2});
+  await assert.rejects(trash(a,ids,true));
+  const b=await turn('Sí, ambos');
+  await assert.rejects(trash(b,[ids[0]],true));
+  assert.deepEqual(await trash(b,ids,true),ids.map(id=>({id})));
+  await assert.rejects(trash(b,ids,true));
+  await trash(b,ids,false);
+  await turn('No, cancela');
+  await assert.rejects(trash(await turn('Otra cosa'),ids,true));
 });

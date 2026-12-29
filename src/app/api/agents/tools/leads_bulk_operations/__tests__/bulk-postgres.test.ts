@@ -108,6 +108,8 @@ beforeAll(() => {
   db.migrate('20261123180000_assistant_lead_bulk_jobs.sql');
   db.migrate('20261123181000_assistant_lead_bulk_selection_index.sql');
   db.migrate('20261123181100_assistant_lead_bulk_selection_review.sql');
+  db.migrate('20261229031000_review_turn.sql');
+  db.migrate('20261229031300_lead_intent.sql');
 }, 30000);
 
 beforeEach(() => {
@@ -122,8 +124,8 @@ beforeEach(() => {
       ('${a}','${site}','${owner}',null,'Lead A','new'),
       ('${b}','${site}','${owner}','${member}','Lead B','new'),
       ('${foreign}','${otherSite}','${member}',null,'Lead C','new');
-    ${userAction(ownerAction)} ${userAction(memberAction, { user: member })}
-    ${userAction(otherAction, { at: otherInstance })} ${userAction(keyAction, { admitted: false })}`);
+    ${userAction(memberAction, { user: member })}
+    ${userAction(otherAction, { at: otherInstance })} ${userAction(keyAction, { admitted: false })} ${userAction(ownerAction)}`);
 });
 afterAll(() => db?.stop());
 
@@ -159,7 +161,7 @@ it('stages 1,001 matching leads with one filtered request, freezes membership, a
   expect(db.query(`SELECT status FROM leads WHERE id='${a}';`)).toBe('contacted');
 });
 
-it('paginates a sealed delete preview, marks changed leads, and still requires a separate exact chat confirmation', () => {
+it('paginates a sealed delete preview, marks changed leads, and still requires a separate chat confirmation', () => {
   const { job_id: id } = job('job_open', { operation: 'delete' });
   job('job_add', { batch_number: 1, lead_ids: [a] }, id);
   job('job_add', { batch_number: 2, lead_ids: [b] }, id);
@@ -220,10 +222,12 @@ it('rejects missing and duplicate IDs without altering the manifest; a stale lat
   expect(db.query(`SELECT status FROM leads WHERE id='${b}';`)).toBe('new');
 });
 
-it('requires an exact deletion confirmation and stops on live permission revocation', () => {
+it('requires explicit deletion approval after review and stops on live permission revocation', () => {
   const { job_id: id } = job('job_open', { operation: 'delete' });
   job('job_add', { batch_number: 1, lead_ids: [a] }, id);
   const review = job('job_seal', { expected_count: 1 }, id);
+  expect(review.requires_confirmation).toBe(true);
+  job('job_preview', { batch_number: 1 }, id);
   expect(job('job_submit', { expected_count: 1 }, id)).toMatchObject({ code: 'confirmation_required' });
   expect(db.result(`SET ROLE authenticated; ${jobSql('job_status', {}, id)}`).stderr).toContain('42501');
   expect(db.result('SET ROLE authenticated; SELECT assistant_lead_job_tick();').stderr).toContain('42501');
@@ -231,8 +235,9 @@ it('requires an exact deletion confirmation and stops on live permission revocat
   scope.instance = otherInstance;
   expect(job('job_status', {}, id)).toMatchObject({ code: 'access_denied' });
   scope = { site, instance, user: owner, action: randomUUID() };
-  db.query(userAction(scope.action, { message: review.confirmation_message }));
-  expect(job('job_submit', { expected_count: 1 }, id)).toMatchObject({ state: 'queued' });
+  db.query(userAction(scope.action, { message: 'Sí, elimina la selección' }));
+  expect(job('job_submit', { expected_count: 1 }, id)).toMatchObject({ code: 'confirmation_required' });
+  expect(job('job_submit', { expected_count: 1, approved: true }, id)).toMatchObject({ state: 'queued' });
   db.query(`UPDATE sites SET user_id='${member}' WHERE id='${site}';`);
   expect(tick()).toMatchObject({ outcome: 'failed' });
   expect(count()).toBe(3);
@@ -371,24 +376,24 @@ it('rejects the entire assignment when the teammate loses access during apply', 
 
 it('does not apply a stale delete when a lead changes without advancing updated_at, even if restored', () => {
   const preview = call('delete', targets);
-  expect(call('delete', targets, preview.preview_id)).toMatchObject({ code: 'confirmation_required' });
-  scope.action = randomUUID(); db.query(userAction(scope.action, { message: preview.confirmation_message }));
+  expect(call('delete', { ...targets, approved: true }, preview.preview_id)).toMatchObject({ code: 'confirmation_required' });
+  scope.action = randomUUID(); db.query(userAction(scope.action, { message: 'Adelante, bórralos' }));
   db.query(`UPDATE leads SET status='lost' WHERE id='${a}'; UPDATE leads SET status='new' WHERE id='${a}';`);
-  expect(call('delete', targets, preview.preview_id)).toMatchObject({ code: 'selection_changed' });
+  expect(call('delete', { ...targets, approved: true }, preview.preview_id)).toMatchObject({ code: 'selection_changed' });
   expect(count()).toBe(3);
 });
 
 it('rolls back the entire delete on a conflicting reference and replays the successful receipt once', () => {
   const preview = call('delete', targets);
-  scope.action = randomUUID(); db.query(userAction(scope.action, { message: preview.confirmation_message }));
+  scope.action = randomUUID(); db.query(userAction(scope.action, { message: 'Adelante, bórralos' }));
   db.query(`INSERT INTO lead_links VALUES('${b}');`);
-  expect(db.result(service(sql('delete', targets, preview.preview_id))).stderr).toContain('23503');
+  expect(db.result(service(sql('delete', { ...targets, approved: true }, preview.preview_id))).stderr).toContain('23503');
   expect(count()).toBe(3);
   expect(count('lead_events')).toBe(3);
   db.query('DELETE FROM lead_links;');
-  const deleted = call('delete', targets, preview.preview_id);
+  const deleted = call('delete', { ...targets, approved: true }, preview.preview_id);
   expect(deleted).toMatchObject({ success: true, affected_count: 2, replayed: false });
-  expect(call('delete', targets, preview.preview_id)).toEqual({ ...deleted, replayed: true });
+  expect(call('delete', { ...targets, approved: true }, preview.preview_id)).toEqual({ ...deleted, replayed: true });
   expect(count()).toBe(1);
   expect(count('lead_events')).toBe(5);
 });
@@ -432,9 +437,9 @@ it('serializes concurrent retries of a create preview and writes once', async ()
 
 it('compares the locked row after a concurrent edit and deletes nothing', async () => {
   const preview = call('delete', targets);
-  scope.action = randomUUID(); db.query(userAction(scope.action, { message: preview.confirmation_message }));
+  scope.action = randomUUID(); db.query(userAction(scope.action, { message: 'Adelante, bórralos' }));
   const [, result] = await raceWithCommittedChange(`UPDATE leads SET status='qualified' WHERE id='${a}';`,
-    service(sql('delete', targets, preview.preview_id)));
+    service(sql('delete', { ...targets, approved: true }, preview.preview_id)));
   expect(result).toMatchObject({ code: 'selection_changed' });
   expect(count()).toBe(3);
 }, 12000);
@@ -443,9 +448,9 @@ it('rechecks the role after a concurrent revocation before deleting', async () =
   db.query(`UPDATE site_members SET role='admin',restrict_to_assigned_only=false WHERE id='${memberId}';`);
   scope = { ...scope, user: member, action: memberAction };
   const preview = call('delete', targets);
-  scope.action = randomUUID(); db.query(userAction(scope.action, { user: member, message: preview.confirmation_message }));
+  scope.action = randomUUID(); db.query(userAction(scope.action, { user: member, message: 'Adelante, bórralos' }));
   const [, result] = await raceWithCommittedChange(`UPDATE site_members SET role='collaborator' WHERE id='${memberId}';`,
-    service(sql('delete', targets, preview.preview_id)));
+    service(sql('delete', { ...targets, approved: true }, preview.preview_id)));
   expect(result).toMatchObject({ code: 'access_denied' });
   expect(count()).toBe(3);
 }, 12000);

@@ -158,7 +158,10 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         await ensureLive();
         return summary;
       } : undefined;
-    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context,{salesContracts,recruitment,hr});
+    const trash = ordinary && context.instance?.user_id === actorId
+      ? (await import('./confirm-record-trash')).bindRecordTrash({ siteId, instanceId, actionId, actorId, proof: input.ownerProof }, delegate, ensureLive)
+      : undefined;
+    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context,{salesContracts,recruitment,hr,trash});
     if (result.released) return { released: true };
     enrolled = input.planControlSession ? result.enrolledPlanIds : undefined;
     if(!document || result.planId || result.logged){

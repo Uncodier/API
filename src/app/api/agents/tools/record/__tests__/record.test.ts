@@ -101,11 +101,21 @@ it('returns the created IDs and uses the trusted site for each insert', async ()
   expect(create.insert).toHaveBeenCalledWith({ title: 'First', category_id, description: 'Body', site_id: site, created_by_user_id: actor, status: 'draft', data: {}, relations: {} });
 });
 
+it('only binds a batch approval to the live host; no per-row command is required', async () => {
+  const trash = jest.fn().mockResolvedValue({ success: true });
+  const live = recordTool(site, actor, undefined, undefined, trash);
+  const items = [{ record_id: first }, { record_id: second }];
+  await live.execute({ action: 'bulk_delete', items });
+  await live.execute({ action: 'bulk_delete', items, apply: true });
+  expect(trash.mock.calls).toEqual([[[first, second], false], [[first, second], true]]);
+  expect(await tool.execute({ action: 'delete', record_id: first, apply: true })).toMatchObject({ success: false });
+});
+
 it('requires explicit IDs for bulk delete; no filter-based deletion', async () => {
   await expect(tool.execute({ action: 'bulk_delete', items: [{ category_id: first }] })).rejects.toThrow();
   expect(supabaseAdmin.rpc).not.toHaveBeenCalled();
   const result = await tool.execute({action:'bulk_delete',items:[{record_id:first},{record_id:second}]});
-  expect(result).toMatchObject({success:false,executed:false,results:[{record_id:first,confirmation:`Confirm trash ${first} in ${site}`},{record_id:second}]});
+  expect(result).toMatchObject({success:false,executed:false,results:[{record_id:first},{record_id:second}]});
   expect(await tool.execute({action:'delete',record_id:first})).toMatchObject({success:false,executed:false,code:'RECORD_TRASH_CONFIRMATION_REQUIRED'});
   expect(supabaseAdmin.rpc).not.toHaveBeenCalled(); expect(fireWorkflowDispatch).not.toHaveBeenCalled();
 });

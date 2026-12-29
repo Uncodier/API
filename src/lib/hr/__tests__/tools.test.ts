@@ -49,9 +49,8 @@ it.each([
 
 it('rechecks access and dispatches one normalized batch in preview mode by default', async () => {
   const items = [item, { ...item, name: 'Second Employee' }];
-  const message = `Confirm HR employees.roster_import (2): ${randomUUID()}`;
-  dispatch.mockResolvedValue({ count: 2, confirmation_message: message });
-  expect(await employees.execute({ action: 'roster_import', items })).toEqual({ success: true, operation: 'employees.roster_import', applied: false, confirmation_message: message, count: 2 });
+  dispatch.mockResolvedValue({ count: 2, requires_confirmation: true });
+  expect(await employees.execute({ action: 'roster_import', items })).toEqual({ success: true, operation: 'employees.roster_import', applied: false, requires_confirmation: true, count: 2 });
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(dispatch).toHaveBeenCalledWith(host, 'employees.roster_import', items, false);
   (assertToolScreenAccess as jest.Mock).mockRejectedValueOnce(new Error('denied'));
@@ -101,9 +100,8 @@ it('routes preview and confirmation from separate actions without passing the ro
   const preview = routeTools(tools, host).find(tool => tool.name === 'tools')!;
   const confirm = routeTools(createHrTools(confirmHost, dispatch), confirmHost).find(tool => tool.name === 'tools')!;
   const args = { action: 'roster_import', items: [item, { ...item, name: 'Second Employee' }] };
-  const confirmation_message = `Confirm HR employees.roster_import (2): ${randomUUID()}`;
-  dispatch.mockResolvedValueOnce({ count: 2, confirmation_message });
-  expect(await preview.execute({ action: 'call', name: employees.name, args: JSON.stringify(args) })).toMatchObject({ success: true, result: { applied: false, confirmation_message } });
+  dispatch.mockResolvedValueOnce({ count: 2, requires_confirmation: true });
+  expect(await preview.execute({ action: 'call', name: employees.name, args: JSON.stringify(args) })).toMatchObject({ success: true, result: { applied: false, requires_confirmation: true } });
   dispatch.mockResolvedValueOnce({ results: [{ outcome: 'existing' }, { outcome: 'created' }] });
   expect(await confirm.execute({ action: 'call', name: employees.name, args: JSON.stringify({ action: args.action, apply: true }) })).toMatchObject({ success: true, result: { applied: true, counts: { existing: 1, created: 1 } } });
   expect(dispatch.mock.calls).toEqual([[host, 'employees.roster_import', args.items, false], [confirmHost, 'employees.roster_import', null, true]]);

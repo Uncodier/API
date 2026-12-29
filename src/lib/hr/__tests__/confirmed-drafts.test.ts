@@ -47,7 +47,7 @@ it.each([['hr_jobs', job], ['sales_contract_draft', sales]] as const)('routes %s
   expect(dispatch).not.toHaveBeenCalled();
   const nonce = randomUUID(), id = randomUUID();
   dispatch.mockResolvedValueOnce({ nonce }).mockResolvedValueOnce(name === 'hr_jobs' ? { saved: true } : { id, revision: 1 });
-  expect(await call(input)).toMatchObject({ success: true, result: { saved: false, confirmation_message: `Confirm draft ${name}: ${nonce}` } });
+  expect(await call(input)).toMatchObject({ success: true, result: { saved: false, requires_confirmation: true } });
   expect(await call(confirm)).toMatchObject({ success: true, result: name === 'hr_jobs'
     ? { saved: true, published: false } : { saved: true, sent: false, path: `/contracts/${id}` } });
   expect(dispatch.mock.calls).toEqual([[name, input], [name, confirm]]);
@@ -55,6 +55,9 @@ it.each([['hr_jobs', job], ['sales_contract_draft', sales]] as const)('routes %s
   expect(await call(input)).toMatchObject({ success: false, result: { automatic_retry: false } });
   expect(await call({ ...confirm, items: [input] })).toMatchObject({ success: false });
   expect(dispatch).toHaveBeenCalledTimes(3);
+  dispatch.mockResolvedValueOnce(name === 'hr_jobs' ? { saved: true } : { id, revision: 1 });
+  expect(await call({ ...input, save: true })).toMatchObject({ success: true, result: { saved: true } });
+  expect(dispatch).toHaveBeenLastCalledWith(name, { ...input, save: true });
 });
 
 it('only onboards one confirmed direct employee and returns an aggregate', async () => {
@@ -68,11 +71,10 @@ it('only onboards one confirmed direct employee and returns an aggregate', async
   for (const items of [[item, { ...item, name: 'Other' }], [{ ...item, employee_id: randomUUID() }], [{ ...item, ends: '2026-12-31' }]]) {
     expect(await contracts.execute({ action, items })).toMatchObject({ executed: false });
   }
-  const confirmation_message = `Confirm HR contracts.onboard (1): ${randomUUID()}`;
   beforeOnboard.mockRejectedValueOnce(new Error('Detached'));
   expect(await contracts.execute({ action, apply: true })).toMatchObject({ executed: false });
-  dispatch.mockResolvedValueOnce({ confirmation_message, count: 1 }).mockResolvedValueOnce({ results: [{ outcome: 'created' }] });
-  expect(await contracts.execute({ action, items: [item] })).toMatchObject({ applied: false, confirmation_message });
+  dispatch.mockResolvedValueOnce({ requires_confirmation: true, count: 1 }).mockResolvedValueOnce({ results: [{ outcome: 'created' }] });
+  expect(await contracts.execute({ action, items: [item] })).toMatchObject({ applied: false, requires_confirmation: true });
   expect(await contracts.execute({ action, apply: true })).toEqual({ applied: true, success: true, count: 1,
     counts: { created: 1 }, operation: 'contracts.onboard', details_screen: '/hr/contracts' });
   expect(dispatch.mock.calls).toEqual([[scope, 'contracts.onboard', [item], false], [scope, 'contracts.onboard', null, true]]);

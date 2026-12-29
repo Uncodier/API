@@ -10,7 +10,7 @@ const receipt = z.object({
   total_count: count, affected_count: count, remaining_count: count, batch_count: count, completed_batches: count,
   error_code: z.string().nullable(), failed_batch: count.nullable(),
   status: z.string().optional(), assignee_id: z.string().uuid().optional(), expires_at: z.string().optional(),
-  confirmation_message: z.string().optional(), batch_number: count.optional(), added_count: count.optional(), replayed: z.boolean().optional(),
+  requires_confirmation: z.literal(true).optional(), batch_number: count.optional(), added_count: count.optional(), replayed: z.boolean().optional(),
   selection_filter: z.union([z.object({ all: z.literal(true) }), z.object({ status: z.string() })]).optional(),
   next_batch_number: count.nullable().optional(),
   preview_items: z.array(z.union([
@@ -27,7 +27,7 @@ const messages: Record<z.infer<typeof rejection>['code'], string> = {
   access_denied: 'This job is not available to this session or user.',
   invalid_job_state: 'Check the job state, next batch number, expiration, and expected total before retrying.',
   invalid_assignee: 'Choose a team member with active access to this site.',
-  confirmation_required: 'The user must send the exact confirmation from the reviewed job in the same chat.',
+  confirmation_required: 'The user must explicitly approve the reviewed deletion in their own words in the same chat.',
   missing_leads: 'The batch was not added. Some leads are missing or unavailable. Resolve the selection before continuing.',
   duplicate_leads: 'The batch was not added. Some lead IDs are already in this job.',
 };
@@ -44,7 +44,7 @@ export async function executeLeadBulkJob(host: RequirementCommandSource, input: 
         p_data: {
           operation: input.operation, status: input.status, assignee_id: input.assignee_id,
           batch_number: input.batch_number, leads: input.leads, lead_ids: input.lead_ids, expected_count: input.expected_count,
-          selection_filter: input.selection_filter,
+          selection_filter: input.selection_filter, approved: input.approved,
         },
       }).abortSignal(AbortSignal.timeout(15_000));
     } catch {

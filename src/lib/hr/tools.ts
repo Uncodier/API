@@ -36,7 +36,7 @@ export function createHrTools(host: RequirementCommandSource, dispatch: HrDispat
     });
     const variants = schemas.map(s => zodToJsonSchema(s, { $refStrategy: 'none' }));
     return {
-      name, description: `${onboard ? 'onboard creates one NEW direct HR employee and assigns a reviewed template by exact label atomically. Preflight first. Never for Recruitment applicants. ' : ''}${definition.description} Returns counts, not individual records. To write: preview with items, present the confirmation_message, then after the user sends that exact message call with only action and apply=true. Never reconstruct or resend rows.`,
+      name, description: `${onboard ? 'onboard creates one NEW direct HR employee and assigns a reviewed template by exact label atomically. Preflight first. Never for Recruitment applicants. ' : ''}${definition.description} Returns counts, not individual records. To write: preview with items, summarize the scope and count without sensitive data and ask naturally. Only if the next user reply clearly approves this unchanged batch call with only action and apply=true. Never reconstruct or resend rows.`,
       parameters: { type: 'object', required: ['action'], additionalProperties: false,
         properties: { action: { type: 'string', enum: Object.keys(actions) }, items: { type: 'array', minItems: 1, maxItems: 25 }, apply: { type: 'boolean' } }, oneOf: variants },
       execute: async (raw: unknown) => {
@@ -67,9 +67,8 @@ export function createHrTools(host: RequirementCommandSource, dispatch: HrDispat
           return { success: false, code: error.code, error: error.message, automatic_retry: false };
         }
         if (!reads.includes(action) && items) {
-          const preview = z.object({ confirmation_message: z.string(), count: z.literal(items.length) }).strict().safeParse(response);
-          const prefix = `Confirm HR ${operation} (${items.length}): `;
-          if (!preview.success || !preview.data.confirmation_message.startsWith(prefix) || !uuid.safeParse(preview.data.confirmation_message.slice(prefix.length)).success) return unverified();
+          const preview = z.object({ requires_confirmation: z.literal(true), count: z.literal(items.length) }).strict().safeParse(response);
+          if (!preview.success) return unverified();
           return { success: true, operation, applied: false, ...preview.data };
         }
         const results = z.array(resultSchemas[action]).min(1).max(25);
