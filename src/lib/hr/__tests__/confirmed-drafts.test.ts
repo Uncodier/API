@@ -59,7 +59,7 @@ it.each([['hr_jobs', job], ['sales_contract_draft', sales]] as const)('routes %s
   expect(dispatch.mock.calls).toEqual([[name, input], [name, confirm]]);
   dispatch.mockResolvedValueOnce({ nonce, email: 'private' });
   expect(await call(input)).toMatchObject({ success: false, result: { automatic_retry: false } });
-  delete process.env.ASSISTANT_DRAFT_WRITES_ENABLED;
+  process.env.ASSISTANT_DRAFT_WRITES_ENABLED = 'false';
   expect(await call(confirm)).toMatchObject({ success: false });
   expect(dispatch).toHaveBeenCalledTimes(3);
 });
@@ -83,4 +83,8 @@ it('only onboards one confirmed direct employee and returns an aggregate', async
   expect(await contracts.execute({ action, apply: true })).toEqual({ applied: true, success: true, count: 1,
     counts: { created: 1 }, operation: 'contracts.onboard', details_screen: '/hr/contracts' });
   expect(dispatch.mock.calls).toEqual([[scope, 'contracts.onboard', [item], false], [scope, 'contracts.onboard', null, true]]);
+  process.env.HR_ONBOARD_ASSISTANT_ENABLED = 'false';
+  expect(createHrTools(scope, dispatch, beforeOnboard).find(t => t.name === 'hr_contracts')!.parameters.properties.action.enum).not.toContain('onboard');
+  expect(await contracts.execute({ action, apply: true })).toMatchObject({ executed: false });
+  expect(dispatch).toHaveBeenCalledTimes(2);
 });

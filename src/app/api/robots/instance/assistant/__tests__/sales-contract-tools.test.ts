@@ -4,12 +4,11 @@ import * as policy from '@/app/api/agents/tools/router/tool-routing-policy';
 import * as contracts from '@/lib/sales-contracts/tools';
 import { catalog } from './helpers/assistant-tool-catalog';
 
-const original = process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
-beforeEach(() => { process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = 'true'; });
-afterEach(() => {
-  if (original === undefined) delete process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
-  else process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = original;
+const original = process.env;
+beforeEach(() => {
+  process.env = { ...original, SALES_CONTRACTS_ASSISTANT_ENABLED: 'true', ASSISTANT_DRAFT_WRITES_ENABLED: 'false' };
 });
+afterEach(() => { process.env = original; });
 
 const names = ['sales_contracts', 'sales_contract_review', 'sales_contract_draft', 'sales_contract_billing'];
 const siteId = randomUUID(), userId = randomUUID(), instanceId = randomUUID(), id = randomUUID();

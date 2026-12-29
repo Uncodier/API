@@ -14,7 +14,7 @@ const mockXreadgroup: any = jest.fn();
 const mockXlen: any = jest.fn();
 const mockEval: any = jest.fn();
 
-jest.mock('@/lib/utils/tracking-redis-client', () => ({
+jest.unstable_mockModule('@/lib/utils/tracking-redis-client', () => ({
   getTrackingRedisClient: () => ({
     set: mockSet,
     xadd: mockXadd,
@@ -25,14 +25,14 @@ jest.mock('@/lib/utils/tracking-redis-client', () => ({
     eval: mockEval,
   }),
 }));
-jest.mock('@/lib/database/supabase-client', () => ({
+jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
   supabaseAdmin: {},
 }));
 
-import {
+const {
   drainTrackingEventQueue,
   enqueueTrackingEvents,
-} from '../tracking-event-queue';
+} = await import('../tracking-event-queue');
 import type { QueuedTrackingEvent } from '../tracking-event-ingest';
 
 function event(id: string): QueuedTrackingEvent {
@@ -122,6 +122,16 @@ describe('tracking event queue', () => {
       'tracking-database',
       '1-0',
     );
+  });
+
+  it('persists attributed visits and regular events in one atomic call', async () => {
+    const first = { ...event('11111111-1111-4111-8111-111111111111'), attribution_hash: 'a'.repeat(64) };
+    const second = event('22222222-2222-4222-8222-222222222222');
+    mockXautoclaim.mockResolvedValue(['0-0', [streamEntry('1-0', [first, second])]]);
+    const rpc = jest.fn(async (_name: string, _args: unknown) => ({ error: null }));
+    await drainTrackingEventQueue({ rpc } as never);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('persist_attributed_tracking_batch', { p_events: [first, second] });
   });
 
   it('combines small stream messages into one database batch', async () => {

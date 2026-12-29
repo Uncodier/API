@@ -54,12 +54,21 @@ export function askStorage(siteId: string, instanceId: string) {
       default: throw Error(`Unexpected public table: ${table}`);
     }
   }};
-  let clip: {bytes:Buffer;info:Record<string,unknown>} | undefined;
+  let clip: {info:Record<string,unknown>} | undefined;
   const installVideo=(bytes:Buffer)=>{
     const hash=createHash('sha256').update(bytes).digest('hex');
-    clip={bytes,info:{id:asset,digest:hash,mime:'video/mp4',bytes:bytes.length,object_id:randomUUID(),object_version:'1'}};
+    clip={info:{id:asset,digest:hash,mime:'video/mp4',bytes:bytes.length,object_id:randomUUID(),object_version:'1'}};
     versions[0]=source.replace(`><video data-asset-id="${asset}"></video>`,` data-workspace-video="${asset}:${hash}" data-in="0" data-out="3000">`);
     state.media=false;
+    // Interrupt the first GET, then serve just the missing bytes to the real reader.
+    const url=`https://db.example.invalid/storage/v1/object/canvas-sources/${siteId}/${asset}/${hash}.mp4`;
+    const ranges=['bytes=0-'+(bytes.length-1),'bytes=1024-'+(bytes.length-1)];
+    for(const start of [0,1024])jest.mocked(globalThis.fetch).mockImplementationOnce(async (target,init)=>{
+      if(String(target)!==url || new Headers(init?.headers).get('Authorization')!==`Bearer ${token}`)throw Error('Unexpected media');
+      const part=start===0?bytes.subarray(0,1024):bytes.subarray(start);
+      return new Response(new Uint8Array(part),{status:206,headers:{'Content-Range':`bytes ${start}-${bytes.length-1}/${bytes.length}`}});
+    });
+    return ranges.map(range=>({url,method:'GET',range}));
   };
   const rpc = jest.fn(async (name:string, args:any) => {
     const ok = (data:unknown) => ({data,error:null});
@@ -101,11 +110,7 @@ export function askStorage(siteId: string, instanceId: string) {
   });
   const client = jest.fn((_url:string, _publicKey:string, options:any) => {
     if (options.global.headers.Authorization !== `Bearer ${token}`) throw Error('Missing original delegation');
-    const storage={from:(bucket:string)=>({download:(key:string)=>({asStream:async()=>{
-      if(!clip || bucket!=='canvas-sources' || key!==`${siteId}/${asset}/${clip.info.digest}.mp4`)throw Error('Unexpected media');
-      return {data:new Response(new Uint8Array(clip.bytes)).body,error:null};
-    }})})};
-    return {auth,storage,rpc:(name:string,args:any)=>{
+    return {auth,rpc:(name:string,args:any)=>{
       const result=rpc(name,args);return Object.assign(result,{abortSignal:()=>result});
     },from:(table:string) => {
       if (table==='remote_instances') return query(instance);

@@ -403,9 +403,10 @@ export async function getInstanceAssistantTools(
     gateway,
     // Bulk CRM writes need a verified interactive action, not an actor supplied by a background job.
     ...(interactiveAction ? [leadBulkOperationsTool(interactiveAction)] : []),
-    // Personnel data must not enter Gear, MCP, workflow or API-key catalogs.
-    ...(interactiveAction && freshHrUserSession === true && !connectorIdHint && agentType !== 'gear' && hrAdminAssistantEnabled()
-      ? live?.beforeOnboard ? createHrTools(interactiveAction, undefined, live.beforeOnboard) : createHrTools(interactiveAction) : []),
+    // A live request must also admit HR explicitly: demo and pinned requests omit it.
+    ...(interactiveAction && freshHrUserSession === true && !connectorIdHint && agentType !== 'gear' &&
+      (!candidate || live?.hr) && hrAdminAssistantEnabled()
+      ? live?.hr?.beforeOnboard ? createHrTools(interactiveAction, undefined, live.hr.beforeOnboard) : createHrTools(interactiveAction) : []),
   ];
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,

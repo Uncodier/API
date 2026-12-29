@@ -16,13 +16,14 @@ import {
 } from '@/lib/security/visitor-session-token';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { MAX_UTM_LENGTH, normalizeSessionAttribution } from './session-attribution';
+import { withoutAttributionRef } from '@/lib/services/tracking-url';
 
 export const createSessionSchema = z.object({
   site_id: z.string().uuid('site_id must be a valid UUID'),
   id: z.string().uuid('id must be a valid UUID').optional(),
   fingerprint: z.string().max(512).optional(),
-  url: z.string().url('url must be valid').optional(),
-  referrer: z.string().max(2_048).optional(),
+  url: z.string().url('url must be valid').transform(withoutAttributionRef).optional(),
+  referrer: z.string().max(2_048).transform(withoutAttributionRef).optional(),
   // The tracking script sends device_data; normalize its safe fields into the
   // canonical device/browser columns rather than dropping the entire object.
   device_data: z.object({
@@ -85,7 +86,7 @@ export const updateSessionSchema = z.object({
   session_id: z.string().uuid('session_id must be a valid UUID'),
   site_id: z.string().uuid('site_id must be a valid UUID'),
   last_activity_at: z.number().optional(),
-  current_url: z.string().url('current_url must be valid').optional(),
+  current_url: z.string().url('current_url must be valid').transform(withoutAttributionRef).optional(),
   page_views: z.number().int().nonnegative().optional(),
   active_time: z.number().int().nonnegative().optional(),
   custom_data: z.record(z.any()).optional(),

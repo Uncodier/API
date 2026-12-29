@@ -5,6 +5,7 @@ import { assertAppsPublicKey } from '@/lib/database/apps-public-key';
 import { dbResult, fail, ScreenError, uuid, type Submission } from './contract';
 import type { BindingAttestation } from '../media/binding-challenge';
 import type { PriorAttempt } from './speech-retry';
+import { downloadVideoParts } from './video-download';
 
 export interface ScreenStore {
   actor: string;
@@ -51,18 +52,15 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
       if(prior.user_id!==actor || prior.protected!=='true' || prior.status!=='failed' || typeof fingerprint!=='string')return;
       return {id:prior.id,fingerprint};
     },
-    downloadVideo:async(key,size,signal)=>{
-      if(!Number.isInteger(size)||size<1||size>16777216||!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9]{64}\.(mp4|webm)$/.test(key))fail('asset_unavailable');
-      const opts={cache:'no-store',redirect:'error',signal} satisfies RequestInit;
-      const {data,error}=await db.storage.from('canvas-sources').download(key,{},opts).asStream();
-      if(error||!data)fail('asset_unavailable');
-      const bytes=new Uint8Array(size), reader=data.getReader();let offset=0;
-      try {
-        for(;;){const {done,value}=await reader.read();if(done)break;
-          if(offset+value.length>size){await reader.cancel();fail('asset_unavailable');}
-          bytes.set(value,offset);offset+=value.length;}
-      } finally {reader.releaseLock();}
-      if(offset!==size)fail('asset_unavailable');return bytes;
+    downloadVideo:async(path,size,signal)=>{
+      if(!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9]{64}\.(mp4|webm)$/.test(path))fail('asset_unavailable');
+      // The SDK's asStream drops status and Content-Range. Use the same private
+      // object endpoint and actor, independently of the 6s Auth/RPC deadline.
+      const object=new URL(`storage/v1/object/canvas-sources/${path}`,url.endsWith('/')?url:`${url}/`);
+      return downloadVideoParts(size,AbortSignal.any([request.signal,signal]),(range,partSignal)=>fetch(object,{
+        method:'GET',redirect:'error',cache:'no-store',signal:partSignal,
+        headers:{apikey:key,Authorization:authorization,Range:range},
+      }));
     },
     attestBindings:async args=>{
       if(args.p_actor!==actor) return false;

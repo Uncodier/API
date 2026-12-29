@@ -15,7 +15,7 @@ export async function exerciseEditorSpeech(db:ReturnType<typeof askStorage>,site
   process.env.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT=model;
   process.env.AZURE_OPENAI_TRANSCRIPTION_ENDPOINT='https://fixture.openai.azure.com';
   process.env.AZURE_OPENAI_TRANSCRIPTION_API_KEY=randomBytes(32).toString('hex');
-  db.installVideo(execFileSync(process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-nostdin','-f','lavfi','-i','color=s=64x64:d=4',
+  const downloads=db.installVideo(execFileSync(process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-nostdin','-f','lavfi','-i','color=s=64x64:d=4',
     '-f','lavfi','-i','sine=frequency=500:duration=4','-threads','1','-c:v','mpeg4','-c:a','aac','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']));
   const timeline={start:0.4,end:1.5,text:db.speech};
   jest.mocked(transcribeAudioBuffer).mockResolvedValueOnce({success:true,model,text:db.speech,segments:[timeline]});
@@ -43,7 +43,9 @@ export async function exerciseEditorSpeech(db:ReturnType<typeof askStorage>,site
   const stream=await (await send()).text();
   expect(stream).toContain('Guardado.');expect(stream).toContain('resource_receipt');
   expect((await send()).status).toBe(202);
-  audit.verify();
+  audit.verify(downloads);
+  expect(db.rpc.mock.calls.filter(([name])=>name==='claim_native_canvas_audio')).toHaveLength(1);
+  expect(db.rpc.mock.calls.filter(([name])=>name==='write_native_canvas')).toHaveLength(1);
   expect(db.versions).toHaveLength(2);
   expect(parseCanvasDocument(db.versions[1]).layers.slice(1)).toMatchObject([
     {id:'note',inMs:400,outMs:1500,attrs:{'data-enter':'fade'}},{text:db.speech,inMs:400,outMs:1500}]);

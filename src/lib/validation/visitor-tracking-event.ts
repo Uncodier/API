@@ -178,7 +178,10 @@ const errorEventSchema = baseEventSchema.extend({
 });
 
 export const visitorTrackingEventSchema = z.discriminatedUnion('event_type', [
-  baseEventSchema.extend({ event_type: z.literal('pageview') }),
+  baseEventSchema.extend({
+    event_type: z.literal('pageview'),
+    attribution_ref: z.string().uuid().optional().catch(undefined),
+  }),
   clickEventSchema,
   customEventSchema,
   purchaseEventSchema,

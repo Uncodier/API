@@ -13,7 +13,7 @@ import { withAssistantRouting } from './execution-routing';
 import { prepareInteractiveContext, runOrdinaryRequest } from './request-ordinary';
 import type { AssistantSkillSelection } from './skill-selection';
 import type { SalesContractDispatch } from '@/lib/sales-contracts/tools';
-import { draftsEnabled } from '@/lib/tools/confirmed-drafts';
+import { draftsEnabled, hrAdminAssistantEnabled, hrOnboardEnabled, recruitmentEnabled, salesContractsEnabled } from '@/lib/tools/assistant-tool-flags';
 import { assistantRuntimeProvenance } from '@/lib/services/robot-instance/assistant-context-version';
 import { setUserMessageStatus } from './user-message-log';
 
@@ -131,9 +131,9 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       await ensureLive();
       return rpc;
     };
-    const beforeOnboard = ordinary && process.env.HR_ADMIN_ASSISTANT_ENABLED === 'true' &&
-      process.env.HR_ONBOARD_ASSISTANT_ENABLED === 'true' ? async () => { await delegate(); } : undefined;
-    const salesContracts: SalesContractDispatch | undefined = ordinary && process.env.SALES_CONTRACTS_ASSISTANT_ENABLED === 'true'
+    const hr = ordinary && hrAdminAssistantEnabled()
+      ? { ...(hrOnboardEnabled() && { beforeOnboard: async () => { await delegate(); } }) } : undefined;
+    const salesContracts: SalesContractDispatch | undefined = ordinary && salesContractsEnabled()
       ? async (name, args) => {
         const rpc = await delegate();
         const draft = args.action === 'create_draft';
@@ -146,8 +146,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         await ensureLive();
         return result;
       } : undefined;
-    const recruitment: import('@/lib/hr/recruitment').RecruitmentDispatch | undefined = ordinary &&
-      process.env.HR_ADMIN_ASSISTANT_ENABLED === 'true' && process.env.RECRUITMENT_ASSISTANT_ENABLED === 'true'
+    const recruitment: import('@/lib/hr/recruitment').RecruitmentDispatch | undefined = ordinary && recruitmentEnabled()
       ? async (name, args) => {
         const rpc = await delegate();
         const draft = args.action === 'create_draft';
@@ -158,7 +157,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         await ensureLive();
         return summary;
       } : undefined;
-    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context,salesContracts,recruitment,beforeOnboard);
+    const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context,{salesContracts,recruitment,hr});
     if (result.released) return { released: true };
     enrolled = input.planControlSession ? result.enrolledPlanIds : undefined;
     if(!document || result.planId || result.logged){

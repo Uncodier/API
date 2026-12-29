@@ -16,7 +16,7 @@ export function observeDispatches(provider:jest.Mock) {
     return provider(payload);
   });
   jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:dispatch}}} as any);
-  function verify() {
+  function verify(expectedDownloads:{url:string;method:string;range:string}[] = []) {
     if (roots.mock.calls.length!==1 || snapshots.length!==transport.mock.calls.length ||
       transport.mock.contexts.some(owner=>owner!==roots.mock.contexts[0])) throw Error('Unaccounted inference');
     expect(snapshots.length).toBeGreaterThan(0);
@@ -27,7 +27,9 @@ export function observeDispatches(provider:jest.Mock) {
       expect(additions.map(m=>m.role)).toEqual(['assistant','tool']);
       expect(additions[0].tool_calls[0].id).toBe(additions[1].tool_call_id);
     }
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(jest.mocked(globalThis.fetch).mock.calls.map(([target,init])=>({
+      url:String(target),method:init?.method,range:new Headers(init?.headers).get('Range'),
+    }))).toEqual(expectedDownloads);
     expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(snapshots.length);
   }
   return {verify,dispatch};

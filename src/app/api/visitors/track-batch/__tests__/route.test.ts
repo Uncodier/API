@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const mockEnqueue: any = jest.fn();
 
-jest.mock('@/lib/services/tracking-event-queue', () => ({
+jest.unstable_mockModule('@/lib/services/tracking-event-queue', () => ({
   enqueueTrackingEvents: mockEnqueue,
 }));
-jest.mock('@/lib/security/site-access', () => ({
+jest.unstable_mockModule('@/lib/security/site-access', () => ({
   canAccessSite: jest.fn(async () => true),
   originBelongsToSite: jest.fn(async () => true),
 }));
-jest.mock('@/lib/security/visitor-session-token', () => ({
+jest.unstable_mockModule('@/lib/security/visitor-session-token', () => ({
   verifiedVisitorSessionClaims: jest.fn(async () => ({
     siteId,
     sessionId,
@@ -19,7 +19,7 @@ jest.mock('@/lib/security/visitor-session-token', () => ({
   visitorSessionTokenFromRequest: jest.fn(() => 'session-token'),
 }));
 
-import { POST } from '../route';
+const { POST } = await import('../route');
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
 const visitorId = '22222222-2222-4222-8222-222222222222';
@@ -97,6 +97,25 @@ describe('visitor tracking batch route', () => {
 
     expect(response.status).toBe(400);
     expect(mockEnqueue).not.toHaveBeenCalled();
+  });
+
+  it('only admits pageview references for verified sessions from the page origin', async () => {
+    const ref = '55555555-5555-4555-8555-555555555555';
+    const page = { site_id: siteId, visitor_id: visitorId, session_id: sessionId, event_type: 'pageview',
+      url: `https://example.com/?mk_ref=${ref}&utm_source=email`, attribution_ref: ref, lead_id: visitorId };
+    const send = (events: unknown[]) => POST(new Request('http://localhost/api/visitors/track-batch', {
+      method: 'POST', headers: { origin: 'https://example.com' }, body: JSON.stringify(events),
+    }) as never);
+    expect((await send([page, { ...page, event_type: 'click' }, { ...page, url: 'https://other.test/' },
+      { ...page, attribution_ref: 'invalid' }])).status).toBe(202);
+    const [first, ...ignored] = mockEnqueue.mock.calls[0][0];
+    expect(first).toMatchObject({ attribution_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      attribution_origin: 'https://example.com', url: 'https://example.com/?utm_source=email' });
+    expect(first.data).not.toHaveProperty('lead_id');
+    expect(JSON.stringify(mockEnqueue.mock.calls)).not.toContain(ref);
+    for (const event of ignored) expect(event).not.toHaveProperty('attribution_hash');
+    expect((await send([{ ...page, session_id: undefined }])).status).toBe(202);
+    expect(mockEnqueue.mock.calls[1][0][0]).not.toHaveProperty('attribution_hash');
   });
 
   it('rejects mixed session and sessionless events', async () => {

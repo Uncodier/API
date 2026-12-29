@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
   try {
     const [queuedEvent] = prepareTrackingEvents(
       [event],
-      trackingRequestContext(request),
+      trackingRequestContext(request, !authenticated && Boolean(event.session_id)),
     );
     const messageId = await enqueueTrackingEvents([queuedEvent]);
 

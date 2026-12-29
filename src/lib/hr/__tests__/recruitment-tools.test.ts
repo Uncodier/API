@@ -3,18 +3,12 @@ import * as recruitment from '@/lib/hr/recruitment';
 import * as policy from '@/app/api/agents/tools/router/tool-routing-policy';
 import { catalog } from '@/app/api/robots/instance/assistant/__tests__/helpers/assistant-tool-catalog';
 
-const original = process.env.HR_ADMIN_ASSISTANT_ENABLED;
-const originalRecruitment = process.env.RECRUITMENT_ASSISTANT_ENABLED;
+const original = process.env;
 beforeEach(() => {
-  process.env.HR_ADMIN_ASSISTANT_ENABLED = 'true';
-  process.env.RECRUITMENT_ASSISTANT_ENABLED = 'true';
+  process.env = { ...original, HR_ADMIN_ASSISTANT_ENABLED: 'true', RECRUITMENT_ASSISTANT_ENABLED: 'true',
+    ASSISTANT_DRAFT_WRITES_ENABLED: 'false' };
 });
-afterEach(() => {
-  if (originalRecruitment === undefined) delete process.env.RECRUITMENT_ASSISTANT_ENABLED;
-  else process.env.RECRUITMENT_ASSISTANT_ENABLED = originalRecruitment;
-  if (original === undefined) delete process.env.HR_ADMIN_ASSISTANT_ENABLED;
-  else process.env.HR_ADMIN_ASSISTANT_ENABLED = original;
-});
+afterEach(() => { process.env = original; });
 
 it('registers only for the bound fresh interactive session and denies injected substitutes', async () => {
   const siteId = randomUUID(), userId = randomUUID(), instanceId = randomUUID();
@@ -64,7 +58,7 @@ it('allows no model-selected scope, private data, small counts or write actions'
   expect(read).not.toHaveBeenCalled();
   read.mockResolvedValueOnce({count:null});
   expect(await tools[0].execute({action:'list'})).toMatchObject({count:null});
-  delete process.env.RECRUITMENT_ASSISTANT_ENABLED;
+  process.env.RECRUITMENT_ASSISTANT_ENABLED='false';
   expect(recruitment.createRecruitmentTools(read)).toEqual([]);
   expect(await tools[0].execute({action:'list'})).toMatchObject({success:false});
   process.env.RECRUITMENT_ASSISTANT_ENABLED='true';

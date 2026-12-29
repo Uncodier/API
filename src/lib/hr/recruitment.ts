@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { withDraft, type DraftInput } from '@/lib/tools/confirmed-drafts';
+import { recruitmentEnabled as enabled } from '@/lib/tools/assistant-tool-flags';
 
 const operations = {
   hr_jobs: ['list'],
@@ -31,7 +32,6 @@ const count = z.number().int().safe().min(5).nullable();
 const stages = z.object({ Applied: count, Screening: count, Interview: count, Offer: count, Hired: count,
   Rejected: count, Withdrawn: count, Declined: count }).strict();
 const denied = { success: false, error: 'Recruitment summary unavailable.' };
-const enabled = () => process.env.HR_ADMIN_ASSISTANT_ENABLED === 'true' && process.env.RECRUITMENT_ASSISTANT_ENABLED === 'true';
 
 export function createRecruitmentTools(dispatch: RecruitmentDispatch): RoutedTool[] {
   if (typeof dispatch !== 'function' || !enabled()) return [];

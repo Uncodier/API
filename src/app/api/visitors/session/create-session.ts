@@ -15,12 +15,13 @@ import {
 import { updateExistingSession } from './read-update-session';
 import { closeVisitorLiveState } from '@/lib/services/visitor-session-live-state';
 import type { SessionAttribution } from './session-attribution';
+import { withoutAttributionRef } from '@/lib/services/tracking-url';
 
 // The tracking script also POSTs session heartbeats to this URL. Keep those
 // updates separate from creation: the signed session must be authorized before
 // any existing session can be changed.
 const scriptSessionUpdateSchema = updateSessionSchema.extend({
-  url: z.string().url().optional(),
+  url: z.string().url().transform(withoutAttributionRef).optional(),
 });
 
 async function closePreviousSession(

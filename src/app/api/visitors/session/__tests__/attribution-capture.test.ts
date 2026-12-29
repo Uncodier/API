@@ -131,6 +131,14 @@ it('captures all five URL-only UTMs identically on the new session and visitor f
   });
 });
 
+it('does not persist a link reference or turn it into a verified identity', async () => {
+  const ref = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const result = await createSession({ url: `${landingUrl}&mk_ref=${ref}`, referrer: `https://example.test/?mk_ref=${ref}` });
+  expect(result.lead_id).toBeNull();
+  expect(sessions[0]).toMatchObject(attribution);
+  expect(JSON.stringify([visitors, sessions])).not.toContain(ref);
+});
+
 it('preserves explicit nonblank UTMs verbatim ahead of conflicting URL parameters', async () => {
   const explicit = {
     utm_source: ' Explicit Source ', utm_medium: 'Email', utm_campaign: 'Newsletter',

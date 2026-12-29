@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { withDraft, type DraftInput } from '@/lib/tools/confirmed-drafts';
+import { salesContractsEnabled as enabled } from '@/lib/tools/assistant-tool-flags';
 
 const id = z.string().uuid().toLowerCase();
 const revision = z.number().int().positive().safe();
@@ -105,7 +106,6 @@ function receipt(input: Input, result: unknown) {
   }
 }
 
-const enabled = () => process.env.SALES_CONTRACTS_ASSISTANT_ENABLED === 'true';
 const unavailable = () => ({ success: false, automatic_retry: false, error: 'Unable to verify this contract request. Check access and the current revision in Contracts.' });
 
 // Keep the exact variants for validation and a flat field index for discovery.

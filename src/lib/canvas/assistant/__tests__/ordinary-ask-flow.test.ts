@@ -248,6 +248,18 @@ it.each(['Move the headline higher', 'Repeat the previous calculation', 'Make a 
   expect(wire).not.toContain('resource_private');expect(wire).toContain('Which file?');
 });
 
+it('guides ordinary Ask to compose authorized tools without inventing a privacy denial',async()=>{
+  provider.mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:'Which spreadsheet?'}}]});
+  const wire=await (await ask('Import my spreadsheet into the CRM.')).text();
+  expect(wire).toContain('Which spreadsheet?');
+  const prompt=provider.mock.calls[0][0].messages.find((m:any)=>m.role==='system').content;
+  expect(prompt).not.toContain('Never transfer private data or derivatives');
+  expect(prompt).toContain('use authorized native tool results as inputs');
+  expect(prompt).toContain('preview the batch before writing');
+  expect(prompt).toContain('Never forward restricted resource or private connector data or its derivatives outside the allowed destination');
+  expect(prompt).toContain('Only report a technical rejection if a tool returned one');
+});
+
 it('never forwards private document arguments to direct, routed or search destinations, including batch siblings',async()=>{
   const {runAssistantRecoveryTool}=await import('@/lib/services/robot-instance/assistant-recovery');
   const calls=(pairs:[string,unknown][])=>({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:pairs.map(([name,args])=>({

@@ -364,7 +364,9 @@ export async function drainTrackingEventQueue(
       batchEntries: TrackingStreamEntry[],
     ): Promise<void> => {
       const batch = batchEntries.flatMap((entry) => entry.events);
-      const { error } = await client.rpc('persist_tracking_event_batch', {
+      const rpc = batch.some(event => event.attribution_hash)
+        ? 'persist_attributed_tracking_batch' : 'persist_tracking_event_batch';
+      const { error } = await client.rpc(rpc, {
         p_events: batch,
       });
       if (error) {

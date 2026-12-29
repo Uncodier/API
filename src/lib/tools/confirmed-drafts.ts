@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
+import { draftsEnabled } from './assistant-tool-flags';
 
 const text = z.string().trim().min(1).max(120);
 const job = z.object({
@@ -17,9 +18,8 @@ const confirm = z.object({ action: z.literal('create_draft'), apply: z.literal(t
 const schemas = { hr_jobs: job, sales_contract_draft: contract };
 type Name = keyof typeof schemas;
 export type DraftInput = z.infer<typeof job | typeof contract | typeof confirm>;
-export const draftsEnabled = () => process.env.ASSISTANT_DRAFT_WRITES_ENABLED === 'true';
 
-/** Preserve the read-only catalog until the delegated draft migration is enabled. */
+/** Keep the read-only catalog available when draft writes are disabled. */
 export function withDraft(tool: RoutedTool, name: Name, enabled: () => boolean,
   dispatch: (input: DraftInput) => Promise<unknown>): RoutedTool {
   if (!draftsEnabled()) return tool;

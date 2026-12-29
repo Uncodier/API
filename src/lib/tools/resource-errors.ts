@@ -7,6 +7,8 @@ export const errorCodes = {
   clip_ambiguous:[422,'More than one visible video matches. Inspect the layers and specify the intended layer_id.'],
   clip_too_long:[422,'The video layer exceeds the two-minute transcription limit.'],
   clip_out_of_range:[422,'The layer starts beyond the available source audio. Check its trim and media offset.'],
+  video_download_timeout:[504,'The video download timed out. No audio was sent for transcription and no edits were saved.'],
+  video_download_failed:[503,'The video download was interrupted. No audio was sent for transcription and no edits were saved.'],
   decoder_unavailable:[503,'The server audio decoder is unavailable. No audio was sent for transcription.'],
   audio_decode_failed:[422,'The video was found but its audio could not be decoded reliably. No audio was sent for transcription.'],
   no_audio:[422,'The clip has no usable audio in this interval.'],
@@ -35,5 +37,6 @@ export function uncertainResourceEffect(code: Code) {
 }
 export function stopAfterResourceFailure(code: Code) {
   return ['unknown_outcome','version_conflict','stale_selection','transcription_unconfirmed','speech_retry_unverified','unavailable',
-          'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable'].includes(code);
+          'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable',
+          'video_download_timeout','video_download_failed'].includes(code);
 }

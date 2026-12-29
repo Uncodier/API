@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { withoutAttributionRef } from '@/lib/services/tracking-url';
 import { supabaseAdmin } from '@/lib/database/supabase-client'
 import { v4 as uuidv4 } from 'uuid'
 import { hasAuthenticatedPrincipal } from '@/lib/security/request-rate-limit'
@@ -27,7 +28,7 @@ export const dynamic = 'force-dynamic';
 
 // Esquema para validar el cierre de sesión
 const EndSessionSchema = z.object({
-  exit_url: z.string().url("exit_url debe ser una URL válida").max(2_048).optional(),
+  exit_url: z.string().url("exit_url debe ser una URL válida").max(2_048).transform(withoutAttributionRef).optional(),
   exit_type: z.enum(["exit", "bounce", "timeout"]).optional(),
   duration: z.number().int().nonnegative().max(7 * 24 * 60 * 60 * 1_000).optional(),
   page_views: z.number().int().nonnegative().max(1_000_000).optional()

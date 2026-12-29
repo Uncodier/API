@@ -1,7 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { delegatedStore } from '@/lib/canvas/assistant/store';
 import { assertAssistantRecoveryActive, initializeAssistantRecovery } from '@/lib/services/robot-instance/assistant-recovery';
-import { createSalesContractTools } from '@/lib/sales-contracts/tools';
+import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
+import * as contracts from '@/lib/sales-contracts/tools';
+import * as hr from '@/lib/hr/tools';
+import * as recruitment from '@/lib/hr/recruitment';
+import { catalog } from './helpers/assistant-tool-catalog';
 import type { RequestExecutor } from '../request-catalog';
 import { executeLiveAsk, type LiveAsk } from '../request-bound-ask';
 import { processAssistantTurn } from '../assistant-turn-core';
@@ -31,26 +35,61 @@ const scope: LiveAsk = {
   siteId, instanceId, actorId, actionId, message: 'Inspect', ownerProof: randomBytes(32).toString('hex'),
   routing: { siteId, payer: 'platform' }, selectedSkills: { skills: [], skill_mode: 'auto' },
 };
-const original = process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
+const original = process.env;
 const rpc = jest.fn();
 const args = { action: 'list' };
 const request = new Request('https://example.invalid');
 beforeEach(() => {
   jest.resetAllMocks();
-  process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = 'true';
+  process.env = { ...original };
+  delete process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
+  delete process.env.HR_ADMIN_ASSISTANT_ENABLED;
+  delete process.env.RECRUITMENT_ASSISTANT_ENABLED;
+  delete process.env.HR_ONBOARD_ASSISTANT_ENABLED;
+  delete process.env.ASSISTANT_DRAFT_WRITES_ENABLED;
   (delegatedStore as jest.Mock).mockResolvedValue({ actor: actorId, rpc });
   rpc.mockResolvedValue({ rows: [], more: false });
 });
-afterEach(() => {
-  if (original === undefined) delete process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
-  else process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = original;
+afterEach(() => { process.env = original; });
+
+async function liveRouter(input: LiveAsk, req = request) {
+  const factory = catalog(undefined, {
+    '@/lib/hr/tools': hr, '@/lib/hr/recruitment': recruitment, '@/lib/sales-contracts/tools': contracts,
+    '@/app/api/agents/tools/router/tool-routing-policy': jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy'),
+  });
+  let router: RoutedTool | undefined;
+  (processAssistantTurn as jest.Mock).mockImplementation(async (_c, _m, _u, { access }: RequestExecutor) => {
+    const { siteId, instanceId, actorId, actionId } = input;
+    const source = { siteId, userId: actorId, instanceId, actionId };
+    const tools = await factory.getInstanceAssistantTools(siteId, actorId, instanceId, [], undefined, undefined,
+      undefined, undefined, undefined, undefined, source, undefined, 'assistant', undefined, undefined, undefined,
+      true, true, undefined, true, { live: access });
+    router = tools.find(t => t.name === 'tools');
+    return { text: 'Inspected' };
+  });
+  await executeLiveAsk(req, input, new AbortController().signal);
+  return router!;
+}
+
+it('offers hiring, HR and commercial contracts by default in each live workspace', async () => {
+  for (const workspace of [siteId, randomUUID()]) {
+    const router = await liveRouter({ ...scope, siteId: workspace, routing: { siteId: workspace, payer: 'platform' } });
+    for (const [name, action] of [['hr_jobs', 'create_draft'], ['hr_contracts', 'onboard'], ['sales_contract_draft', 'create_draft']]) {
+      const description = await router.execute({ action: 'describe', name });
+      expect(description).toMatchObject({ success: true });
+      expect(description.parameters.properties.action.enum).toContain(action);
+    }
+    rpc.mockResolvedValueOnce({ count: null });
+    await router.execute({ action: 'call', name: 'hr_jobs', args: JSON.stringify(args) });
+    expect(rpc).toHaveBeenLastCalledWith('recruitment_assistant', expect.objectContaining({ p_site: workspace, p_tool: 'hr_jobs' }));
+  }
 });
 
 async function run(input = scope, req = request, detached = () => false, draft = false) {
   let result: unknown;
   (processAssistantTurn as jest.Mock).mockImplementation(async (_context, _messages, _unused, { access }: RequestExecutor) => {
     if (access.salesContracts) {
-      const [lookup, , create] = createSalesContractTools(access.salesContracts);
+      const [lookup, , create] = contracts.createSalesContractTools(access.salesContracts);
       result = draft ? await create.execute({ action: 'create_draft', apply: true }) : await lookup.execute(args);
     }
     return { text: 'Inspected' };
@@ -64,7 +103,7 @@ it('binds template, quote and readiness lookups to the delegated read-only conte
   const operations = [ ['sales_contract_draft', { action: 'templates' }], ['sales_contracts', { action: 'for_quote', quotation_id: id }],
     ['sales_contract_review', { action: 'prepare_send', id, revision: 1 }] ] as const;
   (processAssistantTurn as jest.Mock).mockImplementation(async (_c, _m, _u, { access }: RequestExecutor) => {
-    const tools = createSalesContractTools(access.salesContracts!);
+    const tools = contracts.createSalesContractTools(access.salesContracts!);
     for (const [name, input] of operations) await tools.find(t => t.name === name)!.execute(input);
     return { text: 'Read' };
   });
@@ -102,11 +141,21 @@ it('keeps bearer and owner proof off the conversation, binding the exact delegat
   expect(serialized).not.toContain('salesContracts');
 });
 
-it('does not offer a read when pinned, disabled or in demo mode', async () => {
-  expect(await run({ ...scope, context: { type: 'fixture', target: {} } })).toBeUndefined();
+it('withholds all three modules when pinned or in demo mode, and honors explicit opt-outs', async () => {
   const demo = new Request(request.url, { headers: { cookie: `market_fit_demo_site_id=${siteId}` } });
-  expect(await run(scope, demo)).toBeUndefined();
-  delete process.env.SALES_CONTRACTS_ASSISTANT_ENABLED;
+  const pinned = await liveRouter({ ...scope, context: { type: 'fixture', target: {} } });
+  for (const router of [pinned, await liveRouter(scope, demo)]) {
+    for (const name of ['hr_jobs', 'hr_employees', 'hr_contracts', 'sales_contracts']) {
+      expect(await router.execute({ action: 'describe', name })).toMatchObject({ success: false });
+    }
+  }
+  process.env.HR_ADMIN_ASSISTANT_ENABLED = 'false';
+  const commercial = await liveRouter(scope);
+  for (const name of ['hr_jobs', 'hr_contracts']) {
+    expect(await commercial.execute({ action: 'describe', name })).toMatchObject({ success: false });
+  }
+  expect(await commercial.execute({ action: 'describe', name: 'sales_contracts' })).toMatchObject({ success: true });
+  process.env.SALES_CONTRACTS_ASSISTANT_ENABLED = 'false';
   expect(await run()).toBeUndefined();
   expect(delegatedStore).not.toHaveBeenCalled();
 });
