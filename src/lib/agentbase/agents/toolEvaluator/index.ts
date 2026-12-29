@@ -425,7 +425,8 @@ export class ToolEvaluator extends Base {
             possibleMatchCalls,
             command.site_id,
             rejectedFunctionCalls,
-            command.metadata
+            command.metadata,
+            command.task === 'create message'
           );
         } else if (possibleMatchCalls && possibleMatchCalls.length > 0) {
           console.log(`[ToolEvaluator] No hay herramientas para ejecutar, pero sí ${possibleMatchCalls.length} possible_match`);

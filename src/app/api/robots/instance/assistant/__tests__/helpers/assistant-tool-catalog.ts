@@ -27,6 +27,10 @@ export function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin
     dependencies[specifier] = exports;
   }
   dependencies['@/lib/services/tool-execution-context'] = contextModule;
+  dependencies['@/app/api/agents/tools/router/screen-access'] = routerScreens ?? {
+    ...jest.requireActual<typeof import('@/app/api/agents/tools/router/screen-access')>('@/app/api/agents/tools/router/screen-access'),
+    loadToolScreenAccess: loadScreenAccess, guardToolScreen: (tool: unknown) => tool,
+  };
   // Fragment factories return arrays. Use the native Canvas registration here:
   // it performs no I/O and a plan identity alone must not grant any operations.
   dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = jest.requireActual('@/app/api/agents/tools/canvas/assistantProtocol');
@@ -47,6 +51,8 @@ export function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin
   };
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      './router-wire': jest.requireActual('@/app/api/agents/tools/router/router-wire'),
+      '@/lib/tools/platform-knowledge': jest.requireActual('@/lib/tools/platform-knowledge'),
       '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
       '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),

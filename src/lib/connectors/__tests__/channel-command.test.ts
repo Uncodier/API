@@ -1,7 +1,7 @@
 import { sourceDigest } from '../approval-source';
 import { randomUUID } from 'node:crypto';
 import { isAssignedChannelCommand } from '../channel-command-row';
-import { emitBoundCommand, attachChannelRequestHost } from '../channel-command';
+import { emitBoundCommand, attachChannelRequestHost, pendingMemberActor, boundMemberActor } from '../channel-command';
 import { channelRequestReceipt, channelRequestTool } from '../channel-request';
 import { executeTools } from '@/lib/agentbase/agents/toolEvaluator/executor/executeTools';
 import { proposeConversationConnectorAction } from '../approval-proposals';
@@ -14,6 +14,21 @@ jest.mock('@/lib/agentbase/agents/toolEvaluator/executor/mcpNativeTools', () => 
 jest.mock('@/lib/services/workflow-service', () => ({}));
 const scope = { siteId: randomUUID(), agentId: randomUUID(), conversationId: randomUUID(), idempotencyKey: randomUUID() };
 const saved = { id: randomUUID(), site_id: scope.siteId, agent_id: scope.agentId };
+it('binds member-only tools to the live command, never a copied command or another agent', async () => {
+  const source = {};
+  const memberUserId = randomUUID();
+  attachChannelRequestHost(source, { ...scope, resolve: async () => ({...scope,memberUserId}) });
+  expect(await pendingMemberActor(source)).toBe(memberUserId);
+  const read = (agentId = scope.agentId) => boundMemberActor(saved.id,scope.siteId,agentId);
+  await emitBoundCommand({...source}, saved, async () => expect(await read()).toBeUndefined());
+  await emitBoundCommand(source, saved, async () => {
+    expect(await read()).toBe(memberUserId);
+    expect(await read(randomUUID())).toBeUndefined();
+    jest.mocked(isAssignedChannelCommand).mockResolvedValueOnce(false);
+    expect(await read()).toBeUndefined();
+  });
+  expect(await read()).toBeUndefined();
+});
 const proposal = { tool_slug: 'HUBSPOT_LIST_CONTACTS', arguments: { limit: 1 } };
 const forbidden = jest.fn();
 const invoke = async (id = saved.id, args: object = proposal) => (await executeTools([

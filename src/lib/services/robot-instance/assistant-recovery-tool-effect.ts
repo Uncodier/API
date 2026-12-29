@@ -57,7 +57,7 @@ function discoveryOnly(name: unknown, args: unknown): boolean {
   if (name === 'skill_lookup') return true;
   if (name !== 'tools' && name !== 'tool_lookup' && name !== 'use_composio_tools') return false;
   const action = field(envelope(args), 'action');
-  return action === 'search' || action === 'describe' || action === 'list';
+  return action === 'search' || action === 'describe' || action === 'list' || (name === 'tools' && action === 'explore');
 }
 
 export function hasUnknownToolEffect(result: unknown, name: unknown, args: unknown): boolean {

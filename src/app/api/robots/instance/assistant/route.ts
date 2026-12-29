@@ -259,11 +259,8 @@ export async function POST(request: NextRequest) {
         (!system_prompt || system_prompt === 'answer') && !connectorIdHint && !customTools.length && !use_sdk_tools &&
         !normalizedToolOverrides && !recordIds.length && !approvedImport && selectedSkills.skill_mode === 'auto' &&
         !selectedSkills.skills.length && isPlainPlanControlContext(parsedBody.context));
-      if (recordIds.length && instance.user_id !== principal.userId) {
-        return NextResponse.json({ success: false, execution_started: false, error: {
-          code: 'ASK_RECORDS_REQUIRE_OWNER', message: 'Use your own Ask conversation to reference private Records.',
-        } }, { status: 403 });
-      }
+      // Explicit Record links are lookup keys, not a grant. The linked-record
+      // gate rechecks this actor's instance, screen and row RLS on every use.
       if (connectorIdHint) {
         if (instance.user_id !== principal.userId) {
           return NextResponse.json({ error: 'Selected account unavailable for this conversation.' }, { status: 403 });

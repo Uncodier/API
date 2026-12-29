@@ -2,6 +2,8 @@
 
 Use `tools` with `action: "call"`, `name: "record"` and the arguments below encoded in `args`. `tools.search` discovers tools; it does not search records. `memories.list` searches saved agent memories only. The existing Records screen and actor permissions still apply. A private turn grounded in explicit Record links remains restricted to those links.
 
+Deploy `20261229031500_ask_record_actor` before the corresponding API. For explicit linked Records, a signed-in member of a shared instance can now request and reopen **their own** answer under current instance and Records RLS and screen access. Sharing an instance does not share a private answer. Mixed connector answers still require instance ownership. This is not a grant to the site-wide `record` or `verify_record_updates` tools.
+
 | Task | Native `record` arguments |
 | --- | --- |
 | List all records in a category | `{"action":"list","category_name":"Facturas"}` |

@@ -100,9 +100,9 @@ function callTool(name:string,args:object,action='call') {
   return {id:randomUUID(),choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{id:randomUUID(),type:'function',
     function:{name:'tools',arguments:JSON.stringify({action,name,args:JSON.stringify(args)})}}]}}]};
 }
-function assistant(f:ReturnType<typeof fixture>,history:string, message:string, reply:(messages:any[])=>unknown) {
+function assistant(f:ReturnType<typeof fixture>,history:string, message:string, reply:(messages:any[])=>unknown, get?:jest.Mock) {
   const provider=jest.fn(async (payload:any)=>reply(structuredClone(payload.messages)));
-  jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
+  jest.mocked(createOpenRouterClient).mockReturnValue({get,chat:{completions:{create:provider}}} as any);
   const result=runRequestAssistant({
     context:{systemPrompt:`You are Robots. Prior instructions: ${history}`,
       executionOptions:{instance_id:instanceId,site_id:siteId,user_id:actorId,provider:'openrouter',ai_model:'openai/gpt-6.3-astra',use_sdk_tools:false},
@@ -112,6 +112,27 @@ function assistant(f:ReturnType<typeof fixture>,history:string, message:string, 
   });
   return {provider,result};
 }
+
+it('recovers accepted usage by ID before a single settlement, without replaying the model',async()=>{
+  const f=fixture(null),id=`gen-${randomUUID()}`,model='openai/gpt-6.3-astra';
+  const get=jest.fn().mockResolvedValue({data:{id,model,total_cost:0.012,is_byok:false}});
+  const {result,provider}=assistant(f,'','Inspect the Canvas',()=>({...response('Ready'),id,model}),get);
+  await expect(result).resolves.toMatchObject({text:'Ready'});
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(1);
+  expect(chargeOpenRouterUsage).toHaveBeenCalledWith(expect.objectContaining({siteId,generationId:id,usage:{cost:0.012,is_byok:false}}));
+});
+
+it('reports unconfirmed inference billing without replaying the model or attempting a write',async()=>{
+  const f=fixture(null);
+  jest.mocked(chargeOpenRouterUsage).mockRejectedValueOnce(new Error('unconfirmed'));
+  const {result,provider}=assistant(f,'','Inspect the Canvas',()=>response('Not deliverable'));
+  await expect(result).rejects.toMatchObject({code:'inference_billing_unconfirmed'});
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(1);
+  expect(f.rpc.mock.calls.some(([name])=>name==='write_native_canvas')).toBe(false);
+});
 
 it.each([['slide-up',370,40],['fade',510,170]])('retains %s from previous instructions and saves captions plus animation in one revision',async(transition,duration,y)=>{
   const f=fixture(null), prior=`Use ${transition} for ${duration} ms at y=${y}. Do not edit or transcribe yet.`;

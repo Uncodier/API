@@ -14,6 +14,8 @@ import { CreditService } from '@/lib/services/billing/CreditService';
 import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { askStorage, digest } from './ordinary-ask-storage';
 import { AIAgentExecutor } from '@/lib/custom-automation/ai-agent-executor';
+import * as agentBinding from '@/app/api/robots/instance/assistant/direct-agent-step';
+import * as privateAnswers from '@/lib/services/robot-instance/owner-connector-answer';
 import { assertStandby, observeDispatches, assistantModel, nativeBatch } from './ordinary-ask-model';
 
 // Real admission, stream, executor, host router, argument checking and operation handlers.
@@ -48,6 +50,38 @@ async function ask(message: string, token:string|null=db.token, requestId=random
     body:JSON.stringify({instance_id:instanceId,site_id:siteId,request_id:requestId,message})}));
 }
 
+it.each(['new task','private followup','revoked'])('ordinary Ask with prior private evidence: %s',async mode=>{
+  jest.spyOn(agentBinding,'bindDirectPromptAgentStep').mockResolvedValue(true);
+  const prior={source_id:randomUUID(),answer:randomUUID(),record_ids:[randomUUID()],connector_ids:[],tool_context:[]};
+  const lookup=jest.spyOn(privateAnswers,'loadOwnerConnectorFollowup').mockResolvedValue(mode==='revoked'?{unavailable:true}:prior);
+  const read=jest.spyOn(privateAnswers,'loadOwnerAskRecords').mockResolvedValue([]);
+  const publish=jest.spyOn(privateAnswers,'publishOwnerConnectorAnswer').mockResolvedValue('Open your answer');
+  const follow=mode==='private followup';
+  if (follow) provider.mockResolvedValueOnce({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{
+    id:randomUUID(),type:'function',function:{name:'continue_private_answer',arguments:'{}'},
+  }]}}]});
+  else provider.mockResolvedValueOnce(nativeBatch(['list_canvases',{}]));
+  provider.mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:follow?prior.answer:'Checked.'}}]});
+  const wire=await (await ask(follow?'Explain that report.':'List my presentations.')).text();
+  expect(lookup).toHaveBeenCalled();
+  expect(wire).toContain(follow?'Open your answer':'Checked.');
+  const first=provider.mock.calls[0][0];
+  expect(first.tools.some((t:any)=>t.function.name==='continue_private_answer')).toBe(mode!=='revoked');
+  expect(JSON.stringify(first)).not.toContain(prior.answer);
+  expect(JSON.stringify(first)).not.toContain(prior.source_id);
+  expect(read).toHaveBeenCalledTimes(follow?1:0);
+  expect(publish).toHaveBeenCalledTimes(follow?1:0);
+  expect(provider).toHaveBeenCalledTimes(2);
+  expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(2);
+  if (follow) {
+    expect(JSON.stringify(provider.mock.calls[1][0].messages)).toContain(prior.answer);
+    expect(provider.mock.calls[1][0].tools.map((t:any)=>t.function.name)).toEqual(['read_linked_records']);
+    expect(db.rpc).not.toHaveBeenCalled();
+  } else expect(db.rpc.mock.calls.some(([name])=>name==='canvas_collection')).toBe(true);
+  expect(JSON.stringify([wire,db.published.mock.calls])).not.toContain(prior.answer);
+  expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
+});
+
 it('runs the original caption and animation request through ordinary Ask and one paid tool call',async()=>{
   await exerciseEditorSpeech(db,siteId,instanceId,provider);
 });
@@ -74,7 +108,8 @@ it.each(['timed edit','read only','uncertain journal','revoked after commit'] as
   expect(data.map(d=>d.type)).toEqual(['accepted',paused?'paused':'completed']);
   const terminal=data[1],delivery=terminal.data;
   expect(terminal).toMatchObject({instance_id:instanceId,user_log_id:db.state.actionId,success:!paused});
-  if (!paused) expect(delivery).toMatchObject({resource_private:true,resource_outcome:'completed',instance_id:instanceId,user_log_id:db.state.actionId});
+  expect(wire).not.toContain('resource_private');
+  if (!paused) expect(delivery).toMatchObject({resource_outcome:'completed',instance_id:instanceId,user_log_id:db.state.actionId});
   const writes=db.rpc.mock.calls.filter(([n])=>n==='write_native_canvas');
   expect(writes).toHaveLength(write?1:0);
   expect(db.versions).toHaveLength(write?2:1);
@@ -86,7 +121,6 @@ it.each(['timed edit','read only','uncertain journal','revoked after commit'] as
   if (mode==='timed edit') {
     expect(delivery).toMatchObject({execution_status:'conversation_completed',resource_receipt:db.saved});
     expect(delivery.assistant_response).toBe('Edit verified.');
-    expect(JSON.stringify(db.published.mock.calls)).not.toContain('Edit verified.');
   } else if (!write) {
     expect(delivery).not.toHaveProperty('resource_receipt');
     expect(delivery.assistant_response).toBe(`The clip says: ${db.speech}`);
@@ -96,16 +130,25 @@ it.each(['timed edit','read only','uncertain journal','revoked after commit'] as
   }
   expect(setUserMessageStatus).toHaveBeenCalledWith(db.state.actionId,paused?'paused':'completed',0,undefined,undefined,
     permits[0]);
-  expect(db.published).toHaveBeenCalledTimes(1);
+  const history = db.published.mock.calls.flat(2) as any[];
+  const tools = history.filter(row=>row.log_type==='tool_call');
+  expect(tools.map(row=>row.tool_name)).toEqual(['resolve_canvas_by_title','read_canvas','read_canvas_media_references',...(write?['write_on_canvas']:[])]);
+  expect(tools[0].tool_result).toEqual({success:true,operation_outcome:'passed'});
+  if (paused) expect(tools.at(-1).tool_result).toEqual({success:null,operation_outcome:'unknown'});
+  expect(history.every(row=>row.parent_log_id===db.state.actionId && row.instance_id===instanceId && row.site_id===siteId && row.user_id===db.actor)).toBe(true);
+  expect(history.filter(row=>row.log_type==='agent_action').map(row=>row.message)).toEqual(paused?[]:[delivery.assistant_response]);
+  expect(history.filter(row=>row.log_type==='system')).toHaveLength(write?1:0);
+  for (const value of [db.speech,db.sourceMarker,db.asset,db.locator]) expect(JSON.stringify(tools)).not.toContain(value);
   expect(markAssistantRecoveryInFlight).toHaveBeenCalledTimes(1);
   expect(db.ordinary.auth.getUser).toHaveBeenCalledWith(db.token);
   const proof=db.rpc.mock.calls.find(([n])=>n==='inspect_native_canvas')![1].p_owner;
   expect(digest(proof)).toBe(db.state.ownerHash);
-  const publicTrace=JSON.stringify([jest.mocked(start).mock.calls,jest.mocked(checkpointAssistantRecovery).mock.calls,db.insertAction.mock.calls,db.published.mock.calls,
+  const publicTrace=JSON.stringify([jest.mocked(start).mock.calls,jest.mocked(checkpointAssistantRecovery).mock.calls,db.insertAction.mock.calls,
     jest.mocked(markAssistantRecoveryInFlight).mock.calls,jest.mocked(initializeAssistantRecovery).mock.calls,(chargeOpenRouterUsage as jest.Mock).mock.calls]);
   for (const privateValue of [db.token,proof,db.canvas,db.speech,db.sourceMarker,db.asset,db.locator,'write_on_canvas','read_canvas_media_references']) {
     expect(publicTrace.includes(privateValue)).toBe(false);
   }
+  for (const value of [db.token,proof,db.canvas,db.sourceMarker,db.asset,db.locator]) expect(JSON.stringify(history)).not.toContain(value);
   expect(JSON.stringify(provider.mock.calls)).not.toContain(db.locator);
   expect(wire).not.toContain(proof);expect(wire).not.toContain(db.sourceMarker);
 });
@@ -232,7 +275,7 @@ it.each(['slide-up for 370 ms','fade for 510 ms'])('reads the prior user instruc
   expect(messages[0].content).toContain(prior);
   expect(messages[1].content).toBe(next);
   expect(JSON.stringify(messages)).not.toContain('Private reply.');
-  expect(JSON.stringify(db.published.mock.calls)).not.toContain('Private reply.');
+  expect(db.published).toHaveBeenCalledWith(expect.objectContaining({log_type:'agent_action',message:'Private reply.'}));
   expect(db.rpc.mock.calls.some(([name])=>['claim_native_canvas_audio','write_native_canvas'].includes(name))).toBe(false);
 });
 
@@ -271,10 +314,12 @@ it('never forwards private document arguments to direct, routed or search destin
       ['tools',{action:'call',name:'deliver_file',args:JSON.stringify({text:db.sourceMarker})}]]))
     .mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:db.sourceMarker}}]});
   const wire=await (await ask('Find my presentation')).text();
-  expect(wire).toContain('resource_private');expect(wire).toContain(db.sourceMarker);
+  expect(wire).not.toContain('resource_private');expect(wire).toContain(db.sourceMarker);
   const replies=provider.mock.calls.at(-1)![0].messages.filter((m:any)=>m.role==='tool').map((m:any)=>JSON.parse(m.content));
   expect(replies.map((r:any)=>r.code??r.success)).toEqual([true,'PRIVATE_DOCUMENT',true,'PRIVATE_DOCUMENT']);
-  expect(JSON.stringify(db.published.mock.calls)).not.toContain(db.sourceMarker);
+  const rows=db.published.mock.calls.flat(2) as any[];
+  expect(JSON.stringify(rows.filter(row=>row.log_type==='tool_call'))).not.toContain(db.sourceMarker);
+  expect(rows.filter(row=>row.log_type==='agent_action').map(row=>row.message)).toEqual([db.sourceMarker]);
   expect(globalThis.fetch).not.toHaveBeenCalled();
   expect(runAssistantRecoveryTool).not.toHaveBeenCalled();
 });
@@ -295,6 +340,31 @@ it('A6: one executor, one batch, Records → Canvas → Records with the origina
   expect(markAssistantRecoveryInFlight).toHaveBeenCalledTimes(1);
   expect(chargeOpenRouterUsage).toHaveBeenCalledTimes(2);
   assertStandby(instanceId,siteId,db.actor,db.state.actionId);
+  expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
+});
+
+it('isolates a proposed cross-destination query, then dispatches a fresh authorized file listing',async()=>{
+  const original=db.ordinary.rpc;
+  const calls:any[]=[];
+  jest.spyOn(supabaseAdmin,'rpc').mockImplementation(((name:string,args:any)=>{
+    if (name!=='cloud_file_store') return original(name,args);
+    calls.push(args);
+    return {data:{files:[],next_offset:null},error:null};
+  }) as any);
+  const list=(args:object)=>({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{
+    id:randomUUID(),type:'function',function:{name:'list_cloud_files',arguments:JSON.stringify(args)},
+  }]}}]});
+  provider.mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas}]))
+    .mockResolvedValueOnce(list({query:db.sourceMarker}))
+    .mockResolvedValueOnce(list({limit:3}))
+    .mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:'No files.'}}]});
+  const wire=await (await ask('Inspect the slides and independently list three files.')).text();
+  expect(wire).toContain('No files.');
+  expect(calls).toEqual([{p_site_id:siteId,p_user_id:db.actor,p_instance_id:instanceId,p_operation:'list',
+    p_requirement_id:null,p_input:{limit:3}}]);
+  const outputs=JSON.stringify([calls,db.published.mock.calls,provider.mock.calls.slice(3).map(([req])=>req.messages)]);
+  for (const value of [db.sourceMarker,db.canvas,db.token]) expect(outputs).not.toContain(value);
   expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
 });
 
@@ -392,6 +462,10 @@ it('A6: a denied unbound catalog does not suppress an independently authorized r
   expect(replies).toMatchObject([{executed:false,code:'TOOL_SCREEN_ACCESS_DENIED'},{success:true,name:'record'}]);
   expect(reads.mock.calls.filter(([name])=>name==='assistant_read_records')).toHaveLength(1);
   expect(wire).toContain('Records only.');
+  expect(db.published.mock.calls.flat(2)).toEqual(expect.arrayContaining([
+    expect.objectContaining({log_type:'tool_call',tool_name:'list_canvases',is_error:true,tool_result:{success:false,operation_outcome:'failed'}}),
+    expect.objectContaining({log_type:'tool_call',tool_name:'record',tool_result:{success:true,operation_outcome:'passed'}}),
+  ]));
   expect(db.rpc.mock.calls.every(([name])=>name==='inspect_native_canvas')).toBe(true);
 });
 

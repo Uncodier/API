@@ -31,6 +31,8 @@ function catalog(overrides: Record<string, unknown> = {}) {
   const screens = jest.requireActual<typeof import('@/app/api/agents/tools/router/screen-access')>('@/app/api/agents/tools/router/screen-access');
   const router = loadRuntimeModule<typeof import('@/app/api/agents/tools/router/assistantProtocol')>(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      './router-wire': jest.requireActual('@/app/api/agents/tools/router/router-wire'),
+      '@/lib/tools/platform-knowledge': jest.requireActual('@/lib/tools/platform-knowledge'),
       '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       './screen-access': { ...screens, loadToolScreenAccess: async () => permissions,
         // Direct wrappers use the same current role, without initializing the database.
@@ -48,6 +50,7 @@ function catalog(overrides: Record<string, unknown> = {}) {
       '@/lib/services/embeddings-service': {}, '../catalog_commerce/batch-admin-tool': { bindCatalogBatchActor: (tool: unknown) => tool },
     });
   const factory = instanceCatalog({
+    '@/app/api/agents/tools/router/screen-access': { ...screens, loadToolScreenAccess: async () => permissions },
     '@/app/api/agents/tools/router/assistantProtocol': router,
     './plan-control-tools': { planControlTools, PLAN_CONTROL_INSTRUCTION },
     './orphan-plan-readiness': jest.requireActual('../orphan-plan-readiness'),

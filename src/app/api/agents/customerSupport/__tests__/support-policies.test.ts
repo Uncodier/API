@@ -148,7 +148,7 @@ describe('agent task schema contracts', () => {
   // commerce tools. These declarations must survive strict argument validation.
   it.each([
     'src/lib/services/customer-support-tool-catalog.ts',
-    'src/app/api/agents/sales/message/route.ts',
+    'src/app/api/agents/sales/message/command-tools.ts',
   ])('requires stable identity and exposes usable pagination in %s', relativePath => {
     const source = readFileSync(path.resolve(process.cwd(), relativePath), 'utf8');
     const ast = ts.createSourceFile(relativePath, source, ts.ScriptTarget.Latest, true);
@@ -182,7 +182,9 @@ describe('agent task schema contracts', () => {
       expect((property(field, 'type') as ts.StringLiteral).text).toBe(type);
     }
     if (relativePath.includes('/sales/')) {
-      expect(source).toContain('contextMessage += getTaskDeduplicationPolicy()');
+      const route = readFileSync(path.resolve(process.cwd(), path.dirname(relativePath), 'route.ts'), 'utf8');
+      expect(route).toContain('tools: commandTools()');
+      expect(route).toContain('contextMessage += getTaskDeduplicationPolicy()');
     }
   });
 });

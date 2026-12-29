@@ -36,6 +36,7 @@ afterEach(()=>{expect(describeDirectTool).not.toHaveBeenCalled();expect(executeD
 async function build(pinned?:string) {
   const decorated=jest.fn();
   const factory=instanceCatalog({
+    '@/app/api/agents/tools/router/screen-access':{loadToolScreenAccess,canUseToolScreen:()=>true,guardToolScreen:(tool:unknown)=>tool},
     '@/lib/connectors/host-context':{assistantConnectorContext:()=>async()=>({...ctx,connectorIdHint:pinned})},
     '@/app/api/agents/tools/composio/assistantProtocol':{composioActionTool},
     '@/app/api/agents/tools/router/assistantProtocol':{routeTools},

@@ -79,7 +79,12 @@ The local turn-context implementation (`20261126010000_connector_ask_turn_contex
 retains the answer plus up to eight recent projected results (128 KiB database cap)
 in the owner's conversation. The next eligible turn resolves the latest answer within
 30 trusted user turns and rechecks parent visibility and the grants for **all** its
-sources. When there is a single eligible connection it can request fresh data rather
+sources. In fresh live Ask without explicit Record links this lookup does not inject
+the answer into a new task. `continue_private_answer` is a host-only transition:
+the Assistant can select it alone first, without arguments, to reauthorize the
+exact prior source and continue privately. It is not offered on pinned resources.
+An unavailable prior cannot supply evidence or authorize a replacement account.
+When there is a single eligible connection it can request fresh data rather
 than using yesterday's values as today's. During private inference the host checks the
 live read contract at describe and dispatch: bounded business reads require compatible
 schema, effect, and scopes, and project SQL requires the verified dedicated read-only

@@ -441,11 +441,9 @@ function getTasksTool(): CustomerSupportToolDefinition {
   };
 }
 
-export function buildCustomerSupportTools(
-  siteId?: string | null
-): CustomerSupportToolRegistration[] {
+export function supportNativeDefinitions(siteId?: string | null): CustomerSupportToolDefinition[] {
   const scopedSiteId = siteId || undefined;
-  const nativeTools = [
+  return [
     skillLookupDefinition(scopedSiteId),
     readDocumentTool(),
     catalogCommerceTool(scopedSiteId),
@@ -457,8 +455,11 @@ export function buildCustomerSupportTools(
     schedulingTool(scopedSiteId || ""),
     checkoutTool(scopedSiteId),
   ];
+}
 
-  const nativeRegistrations = nativeTools.map((tool) => ({
+export function buildCustomerSupportTools(siteId?: string | null): CustomerSupportToolRegistration[] {
+  const scopedSiteId = siteId || undefined;
+  const nativeRegistrations = supportNativeDefinitions(siteId).map((tool) => ({
     type: "function" as const,
     function: tool as CustomerSupportToolDefinition,
   }));

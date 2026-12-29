@@ -1,8 +1,15 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import ExcelJS from 'exceljs';
+import { readSpreadsheet } from '../../read_document/readers';
+import { leadBulkOperationsTool } from '../assistantProtocol';
+import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { freshPostgres, postgresBinDirectory } from '@/lib/procurement/__tests__/fixtures/workflow-postgres';
+
+jest.mock('@/lib/database/supabase-client',()=>({supabaseAdmin:{rpc:jest.fn()}}));
 
 const migration = '20261120233000_assistant_lead_bulk_operations.sql';
 const assignmentMigration = '20261123120000_assistant_lead_bulk_team_assignment.sql';
@@ -110,11 +117,43 @@ beforeAll(() => {
   db.migrate('20261123181100_assistant_lead_bulk_selection_review.sql');
   db.migrate('20261229031000_review_turn.sql');
   db.migrate('20261229031300_lead_intent.sql');
+  const scheduler=readFileSync(join(process.cwd(),'supabase/migrations/20261014030000_agent_driven_requirement_cron.sql'),'utf8');
+  const definition=(name:string)=>{
+    const start=scheduler.indexOf(`CREATE FUNCTION public.${name}(`);
+    if(start<0) throw Error('Scheduler definition missing');
+    return scheduler.slice(start,scheduler.indexOf('$$;',start)+3);
+  };
+  db.query(`CREATE TABLE requirements(id uuid,site_id uuid,user_id uuid,cron_lock_run_id text,metadata jsonb,
+      cron_lock_active boolean,cron_lock_expires_at timestamptz,status text);
+    CREATE TABLE harness_requirement_runs(requirement_id uuid,site_id uuid,session_id uuid,generation integer);
+    CREATE TABLE harness_sessions(id uuid,site_id uuid,user_id uuid,lease_owner text,lease_expires_at timestamptz,snapshot jsonb);
+    CREATE TABLE instance_plans(site_id uuid,instance_id uuid,status text,metadata jsonb);
+    ALTER TABLE remote_instances ADD COLUMN user_id uuid DEFAULT '${owner}', ADD COLUMN created_by uuid DEFAULT '${member}',
+      ADD COLUMN status text DEFAULT 'running';
+    GRANT authenticated TO service_role;
+    CREATE SCHEMA auth; GRANT USAGE ON SCHEMA auth TO authenticated;
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql AS $$SELECT current_setting('request.jwt.claims')::jsonb$$;
+    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$SELECT (auth.jwt()->>'sub')::uuid$$;
+    ALTER TABLE remote_instances ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT ON remote_instances TO service_role,authenticated;
+    GRANT SELECT ON requirements TO service_role;
+    CREATE POLICY service ON remote_instances FOR SELECT TO service_role USING(true);
+    CREATE POLICY shared ON remote_instances FOR SELECT TO authenticated USING(created_by=auth.uid() AND current_setting('fixture.denied',true) IS NULL);
+    CREATE FUNCTION instance_row_access(uuid,uuid,uuid) RETURNS boolean LANGUAGE sql AS $$SELECT $3=auth.uid()$$;
+    CREATE FUNCTION user_can(uuid,text) RETURNS boolean LANGUAGE sql AS $$SELECT $1='${site}' AND $2='insert'$$;
+    CREATE FUNCTION read_workspace_screen_scope(uuid) RETURNS jsonb LANGUAGE sql AS $$SELECT jsonb_build_object(
+      'site_id',$1,'actor_id',auth.uid(),'role','collaborator','location_restricted',false,'blocked_screens','[]'::jsonb)$$;
+    CREATE FUNCTION procurement_workflow_instance_can_read(uuid,uuid,uuid) RETURNS boolean LANGUAGE sql AS $$
+      SELECT ($1,$2,$3)=('${site}'::uuid,'${instance}'::uuid,'${member}'::uuid)$$;
+    ${definition('agent_requirement_runner_allowed')}
+    ${definition('assert_agent_requirement_run')}`);
+  db.migrate('20261229031600_requirement_runner_actor.sql');
+  db.migrate('20261229031700_business_lead_batches.sql');
 }, 30000);
 
 beforeEach(() => {
   scope = { site, instance, user: owner, action: ownerAction };
-  db.query(`TRUNCATE assistant_lead_bulk_job_items, assistant_lead_bulk_job_batches, assistant_lead_bulk_jobs,
+  db.query(`TRUNCATE requirements,harness_requirement_runs,harness_sessions,assistant_lead_bulk_job_items, assistant_lead_bulk_job_batches, assistant_lead_bulk_jobs,
     assistant_lead_bulk_previews, lead_links, leads, lead_events, instance_logs,
     site_member_location_restrictions, site_members, site_ownership, remote_instances, sites;
     INSERT INTO sites VALUES('${site}','${owner}'),('${otherSite}','${member}');
@@ -128,6 +167,127 @@ beforeEach(() => {
     ${userAction(otherAction, { at: otherInstance })} ${userAction(keyAction, { admitted: false })} ${userAction(ownerAction)}`);
 });
 afterAll(() => db?.stop());
+
+function scheduled(user=member) {
+  const req=randomUUID(),session=randomUUID(),lease=randomUUID(),worker=randomUUID();
+  const pending={call:{name:'tools',id:randomUUID()}};
+  db.query(`UPDATE instance_logs SET details=details || '{"status":"completed"}';
+    INSERT INTO requirements VALUES('${req}','${site}','${user}','${worker}',
+    '{"runner_instance_id":"${instance}","requirement_execution_generation":2}',true,now()+interval '5 minutes','in-progress');
+    INSERT INTO harness_requirement_runs VALUES('${req}','${site}','${session}',2);
+    INSERT INTO harness_sessions VALUES('${session}','${site}','${user}','${lease}',now()+interval '5 minutes',
+      ${quote(JSON.stringify({request:{requirementId:req},status:'running',pending}))});`);
+  const query=(op:string,body:object,preview?:string,n=1)=>{
+    const args=JSON.stringify({action:'call',name:'leads_bulk_operations',args:JSON.stringify({action:op,...body,
+      ...(preview?{dry_run:false,preview_id:preview,expected_count:n}:{})})});
+    db.query(`UPDATE harness_sessions SET snapshot=jsonb_set(snapshot,'{pending,call,arguments}',to_jsonb(${quote(args)}::text));`);
+    return `SELECT public.requirement_leads_bulk(
+    '${site}','${user}','${instance}','${req}','${session}','${worker}',2,'${lease}',${quote(op)},${quote(JSON.stringify(body))},
+    ${preview?quote(preview):'null'},${preview?n:'null'});`;
+  };
+  const run=(...args:Parameters<typeof query>)=>JSON.parse(db.query(service(query(...args))).split('\n').at(-1)!);
+  return {run,query,session,lease,worker,req};
+}
+
+it('reads a synthetic workbook and recovers after a partial import without duplicating a reviewed batch',async()=>{
+  const f=scheduled();
+  const workbook=new ExcelJS.Workbook();
+  for(const title of ['Students','Alumni']) {
+    const sheet=workbook.addWorksheet(title);
+    sheet.addRow(['name','email']);
+    for(let n=0;n<3;n++) sheet.addRow([`${title} ${n}`,`${title}${n}@example.test`]);
+  }
+  const parsed=await readSpreadsheet(Buffer.from(await workbook.xlsx.writeBuffer()),{});
+  const batches=parsed.sections.map(sheet=>sheet.tables![0].rows.slice(1).map(([name,email])=>({name,email})));
+  const tool=leadBulkOperationsTool({run:{siteId:site,userId:member,instanceId:instance,sessionId:f.session,
+    requirementId:f.req,runId:f.worker,executionGeneration:2},lease:f.lease,assertActive:async()=>{}});
+  (supabaseAdmin.rpc as jest.Mock).mockImplementation((name:string,p)=>({abortSignal:async()=>{
+    if(name!=='requirement_leads_bulk') throw Error('Unexpected RPC');
+    return {data:f.run(p.p_operation,p.p_payload,p.p_preview_id,p.p_expected_count)};
+  }}));
+  const preview=async(leads:unknown[])=>{
+    const input={action:'create',leads};
+    const result:any=await tool.execute(input);
+    expect(result).toMatchObject({success:true,matched_count:leads.length});
+    return {...input,dry_run:false,preview_id:result.preview_id,expected_count:leads.length};
+  };
+  const students=await preview(batches[0]);
+  const confirmed=await tool.execute(students);
+  expect(confirmed).toMatchObject({success:true,replayed:false,affected_count:3});
+  const conflict=await preview([...batches[1],{name:'Other name',email:'STUDENTS0@example.test'}]);
+  expect(await tool.execute(conflict)).toMatchObject({success:false,executed:false,code:'LEAD_BULK_CONTACT_CONFLICT',rows:[4]});
+  expect(count()).toBe(6);
+  const alumni=await preview(batches[1]);
+  db.query(`UPDATE site_members SET licensed=false;`);
+  expect(await tool.execute(alumni)).toMatchObject({success:false,executed:false,code:'LEAD_BULK_ACCESS_DENIED'});
+  expect(count()).toBe(6);
+  db.query(`UPDATE site_members SET licensed=true;`);
+  expect(await tool.execute(students)).toEqual({...confirmed,replayed:true});
+  expect(await tool.execute(alumni)).toMatchObject({success:true,replayed:false,affected_count:3});
+  expect(count()).toBe(9);
+  expect(count('lead_events')).toBe(9);
+});
+
+it('stops ambiguous family phone matches without returning CRM rows or silently dropping students',()=>{
+  const f=scheduled();
+  const payload={leads:[{name:'One',phone:'+1 (202) 555-0101',status:'new'},{name:'Two',phone:'12025550101',status:'new'}]};
+  const preview=f.run('create',payload);
+  expect(f.run('create',payload,preview.preview_id,2)).toEqual({success:false,code:'contact_conflict',rows:[1,2]});
+  expect(count()).toBe(3);
+});
+
+it('executes 51 drafts in consecutive batches with one receipt per batch across worker handoff',()=>{
+  const f=scheduled();
+  const leads=Array.from({length:51},(_,i)=>({name:`Contact ${i}`,email:`contact${i}@example.test`,status:'new'}));
+  for(const rows of [leads.slice(0,50),leads.slice(50)]) {
+    const payload={leads:rows};
+    const preview=f.run('create',payload);
+    expect(preview).toMatchObject({matched_count:rows.length,affected_count:0});
+    const apply=f.query('create',payload,preview.preview_id,rows.length);
+    const receipt=JSON.parse(db.query(service(apply)).split('\n').at(-1)!);
+    expect(receipt).toMatchObject({success:true,affected_count:rows.length,replayed:false});
+    expect(f.run('create',payload).preview_id).toBe(preview.preview_id);
+    f.query('create',payload,preview.preview_id,rows.length);
+    const replacement=randomUUID();
+    db.query(`UPDATE requirements SET cron_lock_run_id='${replacement}';`);
+    expect(db.result(service(apply)).stderr).toContain('42501');
+    expect(JSON.parse(db.query(service(apply.replace(f.worker,replacement))).split('\n').at(-1)!)).toEqual({...receipt,replayed:true});
+    db.query(`UPDATE requirements SET cron_lock_run_id='${f.worker}';`);
+  }
+  expect(count()).toBe(54);
+  expect(db.query(`SELECT count(*) FROM leads WHERE user_id='${member}' AND site_id='${site}'`)).toBe('51');
+  expect(count('assistant_lead_bulk_previews')).toBe(2);
+});
+
+it('keeps chat and objective previews separate and denies stale leases, grants, rows and human-only commands',()=>{
+  scope={...scope,user:member,action:memberAction};
+  const body={lead_ids:[b],status:'qualified'};
+  const chat=call('change_status',body);
+  const f=scheduled(),p=f.run('change_status',body);
+  expect(p.preview_id).toBeDefined();
+  expect(db.query(`BEGIN; UPDATE instance_logs SET details=details || '{"status":"running"}' WHERE id='${memberAction}';
+    ${service(sql('change_status',body,p.preview_id,1))} ROLLBACK;`)).toContain('invalid_preview');
+  expect(f.run('change_status',body,chat.preview_id)).toEqual({success:false,code:'invalid_preview'});
+  expect(f.run('assign_to_me',targets)).toMatchObject({missing_lead_ids:[a],matched_count:1});
+  const apply=f.query('change_status',body,p.preview_id);
+  expect(db.query(service(apply.replace(f.lease,randomUUID())))).toContain('access_denied');
+  for (const value of [f.req,f.session,site,instance,member]) {
+    expect(db.result(service(apply.replace(value,randomUUID()))).stderr).toContain('42501');
+  }
+  for(const q of [f.query('delete',targets),f.query('job_submit',{}),f.query('create',{approved:true}),`SET fixture.denied='true'; ${apply}`]) {
+    expect(db.result(service(q)).stderr).toContain('42501');
+  }
+  expect(db.result(`SET ROLE authenticated; ${apply}`).stderr).toContain('42501');
+  expect(db.result(service('SELECT * FROM assistant_business_private.dispatch;')).stderr).toContain('42501');
+  expect(db.query(service(apply))).toContain('access_denied'); // checkpoint now belongs to another call
+  f.query('change_status',body,p.preview_id);
+  db.query(`UPDATE site_members SET blocked_screens=ARRAY['leads'];`);
+  expect(f.run('change_status',body,p.preview_id)).toMatchObject({code:'access_denied'});
+  db.query(`UPDATE site_members SET blocked_screens='{}';`);
+  expect(f.run('change_status',body,p.preview_id)).toMatchObject({affected_count:1,replayed:false});
+  expect(f.run('change_status',body,p.preview_id)).toMatchObject({affected_count:1,replayed:true});
+  expect(count('lead_events')).toBe(4);
+});
 
 function jobSql(command: string, data: unknown = {}, id?: string) {
   return `SELECT assistant_lead_job_command(${[scope.site, scope.user, scope.instance, scope.action, command].map(quote).join(',')},

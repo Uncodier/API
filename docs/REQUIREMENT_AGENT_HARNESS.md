@@ -5,6 +5,8 @@
 
 ## Active code path
 
+**Shared runner deployment:** install `20261229031600_requirement_runner_actor` before deploying the cron workers. The assertion validates the exact live claim and assigned instance under the objective actor. The shared branch requires actual working access, not just a mention or view-only grant. Instance transfers, other sites and orphan plans do not grant authority. See [harness repair gates](ASSISTANT_HARNESS_REPAIR.md).
+
 `GET /api/cron/requirements-apps` → `runCronAppsWorkflow` → `executeRequirementCycle`
 → `assistant/requirement-runtime.ts::runRequirementCycle`
 → `assistant/requirement-workspace.ts::executeRequirementAssistantWorkspace`

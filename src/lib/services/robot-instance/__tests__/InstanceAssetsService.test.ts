@@ -308,6 +308,16 @@ describe('InstanceAssetsService + vision-message-images', () => {
     });
   });
 
+  it('only processes the authorized inventory for shared objective runs',async()=>{
+    const page=jest.fn(async()=>[{id:'visible',file_type:'text/plain',name:'class.csv',content:'Synthetic roster'}]);
+    const result=await InstanceAssetsService.getAssetsContext('shared',page);
+    expect(result.text).toContain('Synthetic roster');
+    expect(page).toHaveBeenCalledWith(0);
+    await expect(InstanceAssetsService.getAssetsContext('shared',async()=>{throw Error('Access changed');})).rejects.toThrow('Access changed');
+    expect(supabaseAdmin.from).not.toHaveBeenCalled();
+    expect(AgentService.getAgentFileContent).not.toHaveBeenCalled();
+  });
+
   it('retains upload/message identity in both image parts and the asset inventory', async () => {
     const query: any = {};
     for (const method of ['select', 'eq', 'order', 'range']) query[method] = jest.fn().mockReturnValue(query);

@@ -7,7 +7,6 @@ import { appendLeadRecordToContext } from '@/app/api/agents/customerSupport/lead
 import { appendActivePromotionsToContext } from '@/lib/promotions/context';
 import { getCompletedChannelMessageGuidance } from '@/lib/services/workflow-robot/channel-message';
 import { isInternalServiceRequest } from '@/lib/security/request-rate-limit';
-import { getCustomerSupportPolicies } from '@/app/api/agents/customerSupport/support-policies';
 import { getSupportLanguagePolicy } from './support-language';
 import { supportChannelContext } from './channel-context';
 import { supportResponseFormatContext } from './response-format';
@@ -186,7 +185,6 @@ const { request, message, name, email, phone, requestTimestamp, clientIP, userAg
         console.error('[CustomerSupport] Channel guidance lookup failed:', error);
       }
     }
-    contextMessage += getCustomerSupportPolicies();
     const inboundPhone = !input.browserIdentity && isInternalServiceRequest(request)
       ? input.custom_data?.zavu_from : undefined;
     contextMessage += await getSupportLanguagePolicy({

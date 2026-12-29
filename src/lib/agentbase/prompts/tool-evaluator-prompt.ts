@@ -206,12 +206,14 @@ export const formatToolEvaluatorPrompt = (
 ): string => {
   console.log(`[formatToolEvaluatorPrompt] Formatting ${tools.length} tools for prompt`);
   
-  // Format tools for the prompt without any special formatting - print them as is
+  // Serialize the model-facing tool definitions, not command metadata.
   const toolsDescription = tools.map((tool, index) => {
     console.log(`[formatToolEvaluatorPrompt] Processing tool #${index+1}:`, JSON.stringify(tool));
     
-    // Return the tool as a JSON string exactly as it is
-    return JSON.stringify(tool, null, 2);
+    // Keep server-side assignment markers out of the model schema.
+    if (!tool?.agent_mcp_host) return JSON.stringify(tool, null, 2);
+    const { agent_mcp_host, agent_mcp_private, agent_mcp_names, ...visible } = tool;
+    return JSON.stringify(visible, null, 2);
   }).join('\n\n');
 
   const connectorGuidance = tools.some(tool => (tool?.name ?? tool?.function?.name) === SUPPORT_CONNECTOR_TOOL)

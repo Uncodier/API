@@ -10,6 +10,7 @@ import * as argumentContract from '@/lib/tools/argument-contract';
 import * as screenRelevance from '@/lib/tools/screen-relevance';
 import * as publicSchema from '@/lib/tools/public-input-schema';
 import * as routingPolicy from '@/app/api/agents/tools/router/tool-routing-policy';
+import * as routerWire from '@/app/api/agents/tools/router/router-wire';
 import * as searchContext from '@/app/api/agents/tools/router/search-context';
 import * as connectorObservation from '@/lib/connectors/connector-observation';
 import * as historicalToolReference from '@/lib/connectors/historical-tool-reference';
@@ -72,6 +73,8 @@ function catalog() {
   dependencies['@/lib/services/harness-diagnostics/tools'] = { refreshHarnessToolManifest: (tools: unknown) => tools };
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      './router-wire': routerWire,
+      '@/lib/tools/platform-knowledge': {}, // MCP does not receive the Robots map.
       '@/lib/tools/public-input-schema': publicSchema,
       '@/lib/tools/schema-guidance': loadRuntimeModule('src/lib/tools/schema-guidance.ts', {}),
       '@/lib/tools/screen-relevance': screenRelevance,

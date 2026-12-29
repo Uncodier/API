@@ -1,3 +1,4 @@
+import { configureMessageTools } from '@/lib/services/agents/mcp-runtime';
 import { attachSupportConnectorHost } from '@/lib/connectors/channel-command';
 import { isAssignedChannelCommand } from '@/lib/connectors/channel-command-row';
 import { channelRequestTool } from '@/lib/connectors/channel-request';
@@ -48,7 +49,7 @@ const { effectiveUserId, effectiveAgentId, effectiveSiteId, effectiveLeadId, con
       ...(effectiveSiteId ? { site_id: effectiveSiteId } : {}),
       // Add lead_id as a basic property if it exists
       ...(effectiveLeadId ? { lead_id: effectiveLeadId } : {}),
-      description: 'Respond helpfully to the customer inquiries about your business. For any complex request, ALWAYS use the skill lookup tool at the beginning to search for relevant skills or procedures to follow BEFORE proceeding.',
+      description: 'Respond helpfully to the customer inquiries about your business.',
       // Set the target as a message with content
       targets: [
         {
@@ -101,6 +102,7 @@ const { effectiveUserId, effectiveAgentId, effectiveSiteId, effectiveLeadId, con
     });
     
     if (boundHost) attachSupportConnectorHost(command, boundHost);
+    if (!reusedCommandId) await configureMessageTools(command, 'support');
 
     // Submit the command for processing
     const internalCommandId = reusedCommandId || await commandService.submitCommand(command);

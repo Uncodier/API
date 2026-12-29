@@ -58,6 +58,15 @@ function fixture(options: { session?: Partial<HarnessSession>; tools?: HarnessTo
 }
 
 describe('canonical requirement execution durability boundary (offline)', () => {
+  test('keeps CRM batches out of shared call and result logs while preserving the private receipt',async()=>{
+    const f=fixture(); await f.adapter.initialize();
+    const contact=randomUUID(), preview=randomUUID();
+    const args={action:'call',name:'leads_bulk_operations',args:JSON.stringify({action:'create',leads:[{name:contact,email:'test@example.test'}]})};
+    await f.model([{name:'tools',id:'lead-preview',args}]);
+    await f.execute('tools','lead-preview',args,async()=>({success:true,result:{success:true,preview_id:preview,drafts:[{name:contact}]}}));
+    for(const value of [contact,preview,'test@example.test']) expect(JSON.stringify(f.logs)).not.toContain(value);
+    expect(JSON.stringify(f.adapter.getMessages())).toContain(preview);
+  });
   test('R8: an exact pre-debit refusal pauses without poisoning the same authorized search on explicit resume', async () => {
     const f = fixture(); await f.adapter.initialize();
     // Like renew_harness_session, a terminal snapshot is not a running lease.

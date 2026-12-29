@@ -125,6 +125,12 @@ export async function POST(request: NextRequest) {
     if (review && (parsed.data.tool !== toolName || !signature?.match(/^\s*(?:t=\d+,\s*v2=[a-f0-9]{64}|v2=[a-f0-9]{64},\s*t=\d+)\s*$/i)
       || agent.site_id !== siteId || !z.string().uuid().safeParse(agent.id).success)) return respond(channelRequestReceipt);
     try {
+      const { hasMcpNativeTool } = await import('@/lib/agentbase/agents/toolEvaluator/executor/mcpNativeTools');
+      if (hasMcpNativeTool(toolName)) {
+        const { activeAssignments } = await import('@/lib/services/agents/mcp-assignments');
+        const active = await activeAssignments({ siteId, agentId: agent.id }, 'voice');
+        if (!active.has(toolName)) return respond({ success: false, error: 'Tool not available.' }, 403);
+      }
       const result = await executeCustomerSupportVoiceTool({
         toolName,
         arguments: parsed.data.arguments,

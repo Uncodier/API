@@ -23,6 +23,8 @@ export const errorCodes = {
   asset_unavailable:[422,'A referenced asset is unavailable.'], invalid_binding:[422,'Cannot bind this source. Check marked layers for ambiguous HTML, unsupported markers, duplicate IDs or invalid clip timing.'],
   payload_too_large:[413,'The input is too large.'],
   insufficient_credits:[402,'Insufficient credits for this request.'], unavailable:[503,'Screen assistant is unavailable.'],
+  inference_billing_unconfirmed:[503,'Inference billing could not be confirmed. Check usage and revision history before any new request. Do not replay this turn.'],
+  unsupported_canvas_style:[422,'No write was attempted. Canvas drops unsupported styles. Use flat rules without @, escapes or comments, explicit font-size, font-weight, font-family and color, and native data-enter with data-enter-ms instead of CSS animation.'],
   unknown_outcome:[503,'The outcome is unconfirmed. Reconcile this request; do not start it again.'],
 } as const;
 export type Code = keyof typeof errorCodes;
@@ -33,10 +35,11 @@ export class ScreenError extends Error {
 export function fail(code: Code): never { throw new ScreenError(code); }
 
 export function uncertainResourceEffect(code: Code) {
-  return code === 'unknown_outcome' || code === 'transcription_unconfirmed';
+  return code === 'unknown_outcome' || code === 'transcription_unconfirmed' || code === 'inference_billing_unconfirmed';
 }
-export function stopAfterResourceFailure(code: Code) {
-  return ['unknown_outcome','version_conflict','stale_selection','transcription_unconfirmed','speech_retry_unverified','unavailable',
+export function stopAfterResourceFailure(code: Code, write = false) {
+  if (write && code !== 'invalid_input' && code !== 'unsupported_canvas_style') return true;
+  return uncertainResourceEffect(code) || ['version_conflict','stale_selection','speech_retry_unverified','unavailable',
           'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable',
           'video_download_timeout','video_download_failed'].includes(code);
 }

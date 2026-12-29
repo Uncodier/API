@@ -1,6 +1,6 @@
 import { normalizePhoneForStorage } from '@/lib/utils/phone-normalizer';
 import { assistantConnectorContext, type ConnectorContextResolver } from '@/lib/connectors/host-context';
-import { readToolExecutionContext, type ToolExecutionContext, type ToolRun } from '@/lib/services/tool-execution-context';
+import { businessToolHost, readToolExecutionContext, type ToolExecutionContext, type ToolRun } from '@/lib/services/tool-execution-context';
 import { hasInstanceHistoryScope } from '@/lib/services/robot-instance/instance-history-reader';
 
 // Tool imports
@@ -68,6 +68,7 @@ import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistant
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
 import { recordTool, type PlanRecordWriter } from '@/app/api/agents/tools/record/assistantProtocol';
 import { bindRequestTools, type ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
+import type { PlatformContext } from '@/lib/tools/platform-knowledge';
 import { createCanvasTools } from '@/app/api/agents/tools/canvas/assistantProtocol';
 import {
   canUseToolScreen, guardToolScreen, isScreenGuardRejection, loadToolScreenAccess,
@@ -150,7 +151,7 @@ export const getAssistantToolDefinitions = (
         ? 'generate_audio'
         : null;
   const mediaToolNames = new Set(['generate_image', 'generate_video', 'generate_audio']);
-  const filteredCustomTools = customTools.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && tool.name !== 'canvas' && tool.name !== 'record' && tool.name !== 'webSearch' && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool.name) &&
+  const filteredCustomTools = customTools.filter(tool => typeof tool?.name === 'string' && tool.name !== 'leads_bulk_operations' && !isChannelSetupName(tool.name) && tool.name !== 'canvas' && tool.name !== 'record' && tool.name !== 'webSearch' && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && !isPlanControlName(tool.name) &&
     !salesContractNames.has(tool.name) && !recruitmentNames.has(tool.name) && !(definitionOnly && tool?.name === 'instance_plan') &&
     (!uiMediaOutputType || !mediaToolNames.has(tool?.name) || tool.name === allowedMediaTool));
   const mediaTools = [
@@ -331,10 +332,10 @@ export const getAssistantTools = (
 const isChannelSetupName = (name: unknown) => name === 'configure_email' || name === 'configure_whatsapp';
 
 function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
-  decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: NativeTool[] = []) {
+  decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: NativeTool[] = [], platform?: PlatformContext) {
   const decorated = decorate ? decorate(definitions) : definitions;
   return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && !isPlanControlName(tool.name) &&
-    !salesContractNames.has(tool.name) && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas'), ...nativeTools], scope));
+    !salesContractNames.has(tool.name) && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas' && tool.name !== 'leads_bulk_operations'), ...nativeTools], scope, platform));
 }
 
 const skillTools = new Set(['skill_lookup', 'external_skill_lookup']);
@@ -402,8 +403,6 @@ export async function getInstanceAssistantTools(
   const instanceTools = [
     ...customTools.filter(tool => !(typeof tool?.name === 'string' && tool.name.startsWith('hr_')) && !['use_composio_tools', 'leads_bulk_operations'].includes(tool?.name)),
     gateway,
-    // Bulk CRM writes need a verified interactive action, not an actor supplied by a background job.
-    ...(interactiveAction ? [leadBulkOperationsTool(interactiveAction)] : []),
     // No background or service-role fallback: only a live HTTP request can delegate HR.
     ...(interactiveAction && freshHrUserSession === true && live?.hr?.dispatch
       ? createHrTools(interactiveAction, live.hr.dispatch, live.hr.beforeOnboard) : []),
@@ -439,12 +438,18 @@ export async function getInstanceAssistantTools(
     ? createRecruitmentTools(live.recruitment) : [];
   const contracts = live?.salesContracts ? createSalesContractTools(live.salesContracts) : [];
   const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;
+  const business = businessToolHost({ siteId, userId, instanceId, requirementId }, interactiveAction,
+    !commandSource && !agentType && !userPhone && !connectorIdHint && !uiMediaOutputType && !approvedImport ? run : undefined);
   const resourceSets = !userId || connectorIdHint || approvedImport ? []
     : candidate && interactiveAction && !agentType ? bindRequestTools({siteId,userId,instanceId,actionId:interactiveAction.actionId},candidate)
-    : run ? createCanvasTools({siteId,userId,instanceId},run) : [];
+    : run ? createCanvasTools({siteId,userId,instanceId}, { ...run, requirement: undefined }) : [];
   const scope = { siteId, userId };
-  const nativeTools = [...controls, ...support, ...channelSetup, ...contracts, ...recruitment, ...resourceSets];
-  if (connectorHost !== 'assistant' || !definitions.some(tool => skillTools.has(tool.name))) {
+  const nativeTools = [...controls, ...support, ...channelSetup, ...contracts, ...recruitment, ...resourceSets,
+    ...(business ? [leadBulkOperationsTool(business)] : [])];
+  const interactive = connectorHost === 'assistant';
+  const mapEnabled = userId && !connectorIdHint && !approvedImport && !agentType && !uiMediaOutputType &&
+    (interactive || run?.host === 'requirement');
+  if (!mapEnabled && (!interactive || !definitions.some(tool => skillTools.has(tool.name)))) {
     return routeAssistantCatalog(definitions, scope, decorateHostTools, nativeTools);
   }
   const access = await loadToolScreenAccess(scope).catch(error => {
@@ -452,5 +457,8 @@ export async function getInstanceAssistantTools(
     throw error;
   });
   const visible = definitions.filter(tool => !skillTools.has(tool.name) || canUseToolScreen(tool.name, access));
-  return routeAssistantCatalog(visible, scope, decorateHostTools, nativeTools).map(optionalSkill);
+  const platform = mapEnabled && access ? { access, intent: readToolExecutionContext(executionContext, siteId)?.intent,
+    skills: canUseToolScreen('skill_lookup', access) } : undefined;
+  const catalog = routeAssistantCatalog(visible, scope, decorateHostTools, nativeTools, platform);
+  return catalog.map(optionalSkill);
 }

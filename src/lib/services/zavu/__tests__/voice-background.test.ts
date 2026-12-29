@@ -1,4 +1,6 @@
 import { buildDateContextSection } from "@/lib/timezone/dateContext";
+import { activeAssignments } from '../../agents/mcp-assignments';
+jest.mock('../../agents/mcp-assignments', () => ({ activeAssignments: jest.fn() }));
 
 const mockGetSiteInfo = jest.fn();
 const mockGetActiveCampaigns = jest.fn();
@@ -95,6 +97,7 @@ function businessFixture() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(activeAssignments).mockResolvedValue(new Set(getCustomerSupportVoiceToolDefinitions(siteId).map(t => t.name)));
   jest.spyOn(console, "log").mockImplementation(() => {});
   mockGetSiteInfo.mockResolvedValue(businessFixture());
   mockGetActiveCampaigns.mockResolvedValue([
@@ -106,6 +109,14 @@ beforeEach(() => {
 });
 
 afterEach(() => jest.restoreAllMocks());
+
+it('does not reintroduce disabled registrations when rebuilding a prompt outside provider sync', async () => {
+  jest.mocked(activeAssignments).mockResolvedValueOnce(new Set());
+  const prompt = await buildCustomerSupportBackground(siteId, agent);
+  expect(prompt).not.toContain('`reservations`');
+  expect(prompt).not.toContain('`skill_lookup`');
+  expect(prompt).toContain('`IDENTIFY_LEAD`');
+});
 
 it("includes business and team facts with the real AgentBase builder and no call context", async () => {
   const prompt = await buildCustomerSupportBackground(siteId, agent);

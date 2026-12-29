@@ -55,7 +55,7 @@ const nextraConfig = withNextra({
     ],
     '/api/robots/instance/assistant/screen': [...canvasAudioFiles],
     '/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles],
-    '/api/cron/requirements-apps': [...harnessSourceFiles, ...migrationRecoveryFiles],
+    '/api/cron/requirements-apps': [...harnessSourceFiles, ...migrationRecoveryFiles, './src/skills/*/SKILL.md'],
     '/api/skills/system': ['./src/skills/*/SKILL.md'],
     '**/.well-known/workflow/v1/step': [
       './src/skills/*/SKILL.md',

@@ -102,6 +102,7 @@ export async function syncCustomerSupportVoiceAgentWithTools(params: {
   try {
     const voiceTools = await syncVoiceTools({
       agentId: synced.agent.id,
+      localAgentId: synced.localAgentId,
       siteId: params.siteId,
       webhookSecret: synced.webhookSecret,
     });

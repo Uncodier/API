@@ -17,6 +17,11 @@ Work on the actual workspace composition in this Robots conversation. Choose eac
 5. Read the required source ranges at one version before patching and the entire original before replacement or applying captions. Preserve unrelated tracks, locks, layers and video bindings. Time explanatory overlays to actual phrases in composition time, with the requested position, transition and duration.
 6. Report a save only from a verified receipt. Distinguish changed, unchanged, conflict, denied, failed and unconfirmed. Never silently rebase or repeat an uncertain edit or paid call. Do not substitute a file, preview, chat HTML or generated movie.
 
+## Rendering in Canvas runtime 1
+Design and Preview are not arbitrary browsers. Use a single `cv-stage` and direct `cv-layer` children with unique IDs, explicit `--x`, `--y`, `--w`, `--h` in px, and `data-in` / `data-out` in milliseconds. Give text layers explicit contrasting `color`, `font-size`, `font-weight`, `font-family` and `line-height`. Scale type for the actual stage, including 4K. Use inline styles or flat, simple class selectors. Never use `font` shorthand, CSS animations, scripts or external styles. An `@` rule such as `@keyframes`, a CSS comment or an escape discards the entire stylesheet, including colors.
+
+Use `data-enter="slide-up" data-enter-ms="500"`, `fade` or `zoom` on timed layers, or `data-keys` for local-time poses. Keep the first frame readable. For motion design, build the requested visuals, not just a sequence of captions. Check scene coverage, contrast, bounds and timing. A save receipt is not a visual check. A rejected `unsupported_canvas_style` was not dispatched; correct the proposed source before submitting it.
+
 ## Tools
 | Tool | When to use |
 | --- | --- |

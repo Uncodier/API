@@ -29,16 +29,33 @@ const receipt={canvas_id:id,version:2,changed:true,saved:true as const,editor_pa
 const insert=jest.fn();
 const noticeLog={parent_log_id:actionId,log_type:'system',details:{source:'resource_tool',response_type:'operational_notice',user_log_id:actionId}};
 beforeEach(()=>{jest.resetAllMocks();(supabaseAdmin.from as jest.Mock).mockReturnValue({insert});insert.mockResolvedValue({error:null});jest.mocked(setUserMessageStatus).mockResolvedValue(true);});
-it('returns private text only in the live response; no model text, document or admission proof in shared logs',async()=>{
+it('records the final answer like ordinary Ask without a placeholder or admission proof',async()=>{
   const speech=`Speech excerpt ${randomUUID()}`;jest.mocked(runRequestAssistant).mockResolvedValue({text:speech});
-  expect(await executeLiveAsk(request,scope,scope.signal)).toEqual({assistant_response:speech,resource_private:true,resource_outcome:'completed'});
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,details:{...noticeLog.details,event:'resource_private_reply'}}));
-  const log=JSON.stringify(insert.mock.calls);expect(log).not.toContain(speech);expect(log).not.toContain(scope.ownerProof);expect(log).not.toContain(scope.message);
+  expect(await executeLiveAsk(request,scope,scope.signal)).toEqual({assistant_response:speech,resource_outcome:'completed'});
+  expect(insert).toHaveBeenCalledTimes(1);
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({parent_log_id:actionId,log_type:'agent_action',message:speech,
+    details:expect.objectContaining({response_type:'assistant_step',execution_mode:'conversation',user_log_id:actionId})}));
+  const log=JSON.stringify(insert.mock.calls);expect(log).not.toContain(scope.ownerProof);expect(log).not.toContain(scope.message);
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'completed',0,undefined,undefined,expect.any(String));
+});
+it('redacts live credentials from the delivered and persisted answer',async()=>{
+  const token=randomBytes(32).toString('hex');
+  const req=new Request(request,{headers:{Authorization:`Bearer ${token}`}});
+  jest.mocked(runRequestAssistant).mockResolvedValue({text:`Answer: ${token} ${scope.ownerProof}`});
+  const delivery=await executeLiveAsk(req,scope,scope.signal);
+  expect(delivery).toMatchObject({assistant_response:'Answer: [REDACTED] [REDACTED]'});
+  for(const value of [token,scope.ownerProof])expect(JSON.stringify([delivery,insert.mock.calls])).not.toContain(value);
+});
+it('never acknowledges a completed edit when the history write failed',async()=>{
+  jest.mocked(runRequestAssistant).mockResolvedValue({text:'Edited',receipt});
+  insert.mockResolvedValueOnce({error:{message:'unavailable'}});
+  await expect(executeLiveAsk(request,scope,scope.signal)).rejects.toThrow('Ask history not confirmed');
+  expect(setUserMessageStatus).not.toHaveBeenCalled();
+  expect(runRequestAssistant).toHaveBeenCalledTimes(1);
 });
 it.each([true,false])('reports only the receipt, without invented prose (changed: %s)',async changed=>{
   const saved={...receipt,changed};mockReceipt.mockResolvedValue(saved);jest.mocked(runRequestAssistant).mockResolvedValue({text:'',receipt:saved});
-  expect(await executeLiveAsk(request,scope,scope.signal)).toEqual({resource_private:true,resource_receipt:saved,resource_outcome:'completed'});
+  expect(await executeLiveAsk(request,scope,scope.signal)).toEqual({resource_receipt:saved,resource_outcome:'completed'});
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,details:{...noticeLog.details,event:'resource_receipt'},message:changed?'Robots saved resource revision 2.':'Resource revision 2 was unchanged.'}));
   expect(JSON.stringify(insert.mock.calls)).not.toContain(id);
 });
@@ -53,12 +70,13 @@ it.each([true,false])('A8: settles a creator after private work even when the en
   expect(jest.mocked(notifyEnrolledPlans).mock.calls).toEqual(acknowledged?[[[enrolled]]]:[]);
   if (acknowledged) expect(jest.mocked(notifyEnrolledPlans).mock.invocationCallOrder[0])
     .toBeGreaterThan(jest.mocked(setUserMessageStatus).mock.invocationCallOrder[0]);
-  expect(JSON.stringify(insert.mock.calls)).not.toContain('Only the authorized reply');
+  expect(insert).toHaveBeenCalledWith([expect.objectContaining({log_type:'system'}),
+    expect.objectContaining({log_type:'agent_action',message:'Only the authorized reply'})]);
   expect(runRequestAssistant).toHaveBeenCalledTimes(1);
 });
 it('delivers a public Canvas diagnostic as an error, not as model text or a shared detail',async()=>{
   const conflict=new ScreenError('version_conflict',11);jest.mocked(runRequestAssistant).mockRejectedValueOnce(conflict);
-  expect(await executeLiveAsk(request,scope,scope.signal)).toMatchObject({resource_private:true,resource_outcome:'failed',error:{code:'version_conflict',current_version:11,stage:'discovery'}});
+  expect(await executeLiveAsk(request,scope,scope.signal)).toMatchObject({resource_outcome:'failed',error:{code:'version_conflict',current_version:11,stage:'discovery'}});
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({...noticeLog,message:expect.stringContaining('version_conflict')}));
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'failed',0,undefined,undefined,expect.any(String));
   expect(runRequestAssistant).toHaveBeenCalledTimes(1);
@@ -83,7 +101,7 @@ it('returns a safe actionable denial and the failed stage without private data',
 });
 it('a lost response is never retried or logged as saved; cancellation withholds even already-computed private text',async()=>{
   jest.mocked(runRequestAssistant).mockRejectedValueOnce(new ScreenError('unknown_outcome'));
-  expect(await executeLiveAsk(request,scope,scope.signal)).toMatchObject({resource_private:true,resource_outcome:'paused',error:{code:'unknown_outcome',message:expect.stringMatching(/check revision history/i)}});
+  expect(await executeLiveAsk(request,scope,scope.signal)).toMatchObject({resource_outcome:'paused',error:{code:'unknown_outcome',message:expect.stringMatching(/check revision history/i)}});
   expect(insert).toHaveBeenCalledWith(expect.objectContaining(noticeLog));
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'paused',0,undefined,undefined,expect.any(String));expect(runRequestAssistant).toHaveBeenCalledTimes(1);
   insert.mockClear();jest.mocked(runRequestAssistant).mockResolvedValue({text:'private text'});

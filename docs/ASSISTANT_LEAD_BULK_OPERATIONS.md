@@ -1,6 +1,16 @@
 # Bulk lead operations in the assistant
 
-In an interactive assistant conversation authenticated with a verified user session, discover `leads_bulk_operations` in the `crm` category of `tools`. The tool uses the site's Leads permissions and the current conversation's user. It is not a public REST endpoint and isn't exposed to API-key callers, background jobs, or node executions.
+Ask and an actively leased autonomous objective discover `leads_bulk_operations` in the `crm` category of `tools`. Both use the same batch parser, current Leads permissions, preview checks, row locks and atomic receipts. No public REST, API key, generic workflow, orphan plan, Gear or node admission. A tool name, goal ID or model flag is not a delegation.
+
+## Autonomous objectives
+
+Deploy `20261229031600_requirement_runner_actor` then `20261229031700_business_lead_batches` after the existing interactive migrations, before the workers. The objective must have a current authorized actor, assigned instance, generation, worker and session lease, and a pending native tool call. The runner cannot claim a chat preview or approve a deletion. Chat cannot apply an objective's preview.
+
+For `create`, `assign_to_me`, `assign_to_member` and `change_status`, preview and apply **1–50** rows at a time. Continue larger tasks as consecutive batches in the same durable objective, using the verified results to track progress. Never start a second scheduler. An interrupted write can only be reconciled using its original preview and exact payload. Count each receipt once. Deletions and `job_*` commands below are interactive only.
+
+After receipt lookup, delegated creation checks the batch and actor-visible CRM contacts at apply time. Matching email (trimmed, case-insensitive) or phone digits rejects the **whole** batch with `LEAD_BULK_CONTACT_CONFLICT` and one-based input row positions. Review these rows separately. Shared family numbers may identify several people: never merge or discard them automatically. This guard serializes delegated imports within a site; it is not a site-wide uniqueness constraint on other writers. Ask's existing insert-only semantics do not change.
+
+## Interactive Ask
 
 | `action` | Input |
 | --- | --- |

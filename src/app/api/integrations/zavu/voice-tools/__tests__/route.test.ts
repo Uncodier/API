@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import { activeAssignments } from '@/lib/services/agents/mcp-assignments';
+jest.mock('@/lib/services/agents/mcp-assignments', () => ({activeAssignments: jest.fn()}));
 
 const mockDecryptToken = jest.fn();
 const mockExecuteCustomerSupportVoiceTool = jest.fn();
@@ -48,6 +50,7 @@ function request(body: unknown, signature?: string, toolName: string | null = "r
 describe("Zavu Voice tools webhook", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(activeAssignments).mockResolvedValue(new Set(['reservations', 'calendars', 'scheduling', 'checkout', 'catalog_commerce']));
     mockExecuteCustomerSupportVoiceTool.mockReset();
     mockFrom.mockImplementation((table: string) => {
       if (table !== "agents") throw new Error(`Unexpected table ${table}`);
@@ -85,6 +88,12 @@ describe("Zavu Voice tools webhook", () => {
     }
     await POST(request(body, `t=${t},v2=${mac(`${t}.${JSON.stringify(body)}`)}`, name));
     expect(mockExecuteCustomerSupportVoiceTool).toHaveBeenCalledWith(expect.objectContaining({ signedAgentId: agentId }));
+  });
+
+  it('refuses stale voice registrations after revocation', async () => {
+    jest.mocked(activeAssignments).mockResolvedValueOnce(new Set());
+    expect((await POST(request({tool: 'reservations', arguments: {}}))).status).toBe(403);
+    expect(mockExecuteCustomerSupportVoiceTool).not.toHaveBeenCalled();
   });
 
   it("executes a Customer Support tool from Zavu's arguments payload", async () => {

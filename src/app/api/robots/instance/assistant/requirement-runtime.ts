@@ -21,6 +21,7 @@ import { admitAssistantRouting, withAssistantRouting } from './execution-routing
 import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 
 function cycleNotice(status: string, reason: string): string {
+  if (reason === 'assistant_execution_instance_access_denied') return 'Work paused. The objective owner needs execution access to the assigned instance. Check workspace and instance permissions before resuming.';
   if (status === 'waiting') return 'Work was interrupted. The assistant will try again automatically.';
   if (reason === 'cloud_runtime_stalled') return 'Work paused after several attempts without progress. Please review the latest results before resuming.';
   if (reason === 'assistant_protocol_failure') return 'Work paused: the assistant repeatedly returned an invalid action. Support should inspect the tool protocol before resuming; nothing was delivered.';
@@ -50,8 +51,12 @@ function summary(session: HarnessSession | null): string {
 /** Cron lifecycle adapter. All model turns execute through instance/assistant. */
 export async function runRequirementCycle(run: RequirementRun, handoff?: (version: number) => Promise<void>) {
   const store = createSessionStore();
+  let admission: 'owner'|'shared'|undefined;
   const assertActive = async () => {
-    await assertRequirementRun(run);
+    await assertRequirementRun(run, false, current => {
+      if (admission && current !== admission) throw new Error('Requirement runner assignment changed');
+      admission = current;
+    });
     await assertToolScreenAccess('requirement_context', { siteId: run.siteId, userId: run.userId });
   };
   let outcome = 'waiting';
@@ -100,7 +105,7 @@ export async function runRequirementCycle(run: RequirementRun, handoff?: (versio
       await finish(result.status, result.session?.reason || '', summary(result.session), result.session);
       return { reqId: run.requirementId, sessionId: run.sessionId, status: result.status };
     }
-    const configured = await buildRequirementProfile(run, hostContext);
+    const configured = await buildRequirementProfile(run, hostContext, admission !== 'owner');
     repoUrl = configured.repository.url.replace(/\.git$/, '') + `/tree/${configured.branch}`;
     let session = await store.load(run.sessionId, run.siteId);
     if (!session) {

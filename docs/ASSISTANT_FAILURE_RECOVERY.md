@@ -27,6 +27,8 @@ If the step retry cannot resolve a **settled** interruption, or literal replay i
 
 ## When the initial private-history check fails
 
+For a fresh signed-in live Ask with no explicitly linked Record or selected account, a prior private answer is optional evidence. Its absence or failed verification does not disable independent native work. The host withholds that answer and its provider authority. An explicitly requested private continuation must still revalidate the same source before use. The tool-free fallback below applies to non-live and source-bound preflights, not the clean live view.
+
 If the provider transiently rejects the detached explanation, the same schedule applies **only to that explanation**. The permit pins the tool-free restriction even if private access later recovers. No new private lookup or replay of the original task is authorized.
 
 An unavailable **initial private-history lookup** on interactive Ask is handled by the assistant, not by pausing the conversation. It gets one text-only response with the current submitted question, a description of the limitation, and no tools, assets, system-prompt history or private answers. When the immediately preceding completed action by the same user has a matched Records batch receipt showing that every insert failed category validation, only the count and whether the category was supplied solely at batch level are included. Missing or partial evidence is not a diagnosis. The agent can explain a confirmed failure, answer an independent question, or ask for missing information in the user's language. Completing this reply does not execute the original operation. Loss of authorization during an actual private read, dispatch or publication still fails closed.

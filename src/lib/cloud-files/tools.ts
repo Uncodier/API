@@ -133,6 +133,10 @@ export function createCloudFileTools(
   ];
   return definitions.map(definition => ({
     name: definition.name, description: definition.description,
+    requestOperation: () => {
+      if (definition.name === 'list_cloud_files' || definition.name === 'read_cloud_file') return 'independent-read' as const;
+      if (definition.name === 'write_cloud_file') return 'independent-write' as const;
+    },
     parameters: zodToJsonSchema(definition.schema, { $refStrategy: 'none' }) as Record<string, unknown>,
     async execute(raw: unknown): Promise<CloudToolResult> {
       let inspectionStarted = false;

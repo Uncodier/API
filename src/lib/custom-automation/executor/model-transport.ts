@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createOpenRouterClient, resolveOpenRouterModel } from '@/lib/services/ai/openrouter';
 import { requestOpenRouterChat } from '@/lib/services/ai/openrouter-chat-request';
 import { observeCompletedTextRequest } from '@/lib/status/text-execution-observation';
+import { acceptedUsage } from './accepted-usage';
 import { isAzureInvalidImageError, sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import type { ActOptions, AIProvider, AIAgentExecutorConfig, Message } from './types';
@@ -426,7 +427,10 @@ export abstract class ModelTransport {
         await runBoundaryBillingHook(() => boundaryBilling.settle({ eventId, usage: completion?.usage,
           generationId: completion?.id, model: completion?.model || modelName }));
       } else {
-        await settleCompletion(billingSiteId, eventId, completion?.usage, completion?.id, completion?.model || modelName);
+        const usage = billingSiteId && executionBoundary?.requestContext && this.observationApiKey === undefined && completion
+          ? await acceptedUsage(this.client, billingSiteId, completion, executionBoundary.signal)
+          : completion?.usage;
+        await settleCompletion(billingSiteId, eventId, usage, completion?.id, completion?.model || modelName);
       }
       const choice = completion?.choices?.[0];
       if ((completion as any)?.error || (choice as any)?.finish_reason === 'error') {

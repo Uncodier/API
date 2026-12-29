@@ -3,6 +3,58 @@ import { turn, instanceId, siteId } from './assistant-turn-fixture';
 jest.mock('@vercel/sandbox', () => ({ Sandbox: {} }));
 
 describe('private connector continuations', () => {
+  function live() {
+    const f=turn();
+    const scope={siteId,instanceId,userId:randomUUID(),userMessageLogId:randomUUID(),generation:0,turnId:randomUUID()};
+    Object.assign(f.context,{instanceNodeId:undefined,callerSource:'interactive',catalogUserSession:true,
+      recoveryScope:scope,initialPrivatePreflight:true,executionMode:'direct',initialMessage:'List files.',toolOverrides:undefined});
+    const prior={source_id:randomUUID(),answer:randomUUID(),connector_ids:[randomUUID()],tool_context:[]};
+    const messages=[{role:'user',content:f.context.initialMessage}];
+    const request={access:{...scope,actionId:scope.userMessageLogId,inspect:async()=>[],restricted:()=>false},execute:jest.fn()};
+    f.ownerAnswers.loadOwnerConnectorFollowup.mockResolvedValue(prior);
+    return {...f,scope,prior,messages,request};
+  }
+
+  it.each(['connector','records','revoked','pinned'])('does not inherit a tool lock on a new live request: %s', async mode=>{
+    const f=live();
+    const prior=mode==='records'?{...f.prior,connector_ids:[],record_ids:[randomUUID()]}:f.prior;
+    f.ownerAnswers.loadOwnerConnectorFollowup.mockResolvedValue(mode==='revoked'?{unavailable:true}:prior);
+    const list=jest.fn(async()=>({success:true}));
+    f.getTools.mockResolvedValue([{name:'list_cloud_files',execute:list}]);
+    f.request.execute.mockImplementation(async (messages,options,_plan,offer)=>{
+      expect(offer).toBe(!['revoked','pinned'].includes(mode));
+      expect(JSON.stringify([messages,options])).not.toContain(f.prior.answer);
+      expect(JSON.stringify([messages,options])).not.toContain(f.prior.source_id);
+      expect(options.ownerConnectorContext).toBeUndefined();
+      await options.custom_tools[0].execute({});
+      return {text:'Listed.',isDone:true,messages};
+    });
+    const out=await f.run(f.context,f.messages,undefined,{...f.request,pinned:mode==='pinned'});
+    expect(out.text).toBe('Listed.');
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(f.ownerAnswers.loadOwnerAskRecords).not.toHaveBeenCalled();
+    expect(f.ownerAnswers.publishOwnerConnectorAnswer).not.toHaveBeenCalled();
+  });
+
+  it.each(['same','changed','revoked'])('revalidates the exact deferred source before private inference: %s', async mode=>{
+    const f=live();
+    f.ownerAnswers.loadOwnerConnectorFollowup.mockResolvedValueOnce(f.prior).mockResolvedValue(
+      mode==='same'?f.prior:mode==='revoked'?{unavailable:true}:{...f.prior,source_id:randomUUID()});
+    f.request.execute.mockResolvedValue({privateFollowupRequested:true});
+    f.executor.mockImplementationOnce(async (messages,_instance,options)=>{
+      expect(options.ownerConnectorContext).toBe(true);
+      expect(JSON.stringify(messages)).toContain(f.prior.answer);
+      return {text:f.prior.answer,isDone:true,messages};
+    });
+    const out=await f.run(f.context,f.messages,undefined,f.request);
+    expect(f.request.execute).toHaveBeenCalledTimes(1);
+    expect(f.executor).toHaveBeenCalledTimes(mode==='same'?1:0);
+    expect(f.ownerAnswers.publishOwnerConnectorAnswer).toHaveBeenCalledTimes(mode==='same'?1:0);
+    expect(JSON.stringify(out)).not.toContain(f.prior.answer);
+    if (mode==='same') expect(out.text).toBe('Open your owner answer');
+    else expect(out.recoveryCode).toBe('private_context_unavailable');
+  });
+
   it('A1: continues beyond 20 private reads without exposing the transcript or skipping reauthorization',async()=>{
     const f=turn(), text=randomUUID();
     const scope={siteId,instanceId,userId:randomUUID(),userMessageLogId:randomUUID()};

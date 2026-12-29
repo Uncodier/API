@@ -14,8 +14,8 @@
  */
 
 import {
-  acceptedArgumentConstraints, argumentCorrectionOutcome, argumentFailure, confirmsArgumentCorrection, findToolArgumentIssue, prepareToolArguments,
-  withActionRequirements, type ActionRequirements, type NativeArgumentPolicy, type ToolArgumentIssue,
+  argumentCorrectionOutcome, argumentFailure, confirmsArgumentCorrection, prepareToolArguments,
+  type ActionRequirements, type NativeArgumentPolicy,
 } from '@/lib/tools/argument-contract';
 import { BoundToolSet, toolBinding, isBoundRead, screenToolNames, matchesScreenHost, routerContract, injectThoughtProcess, isAlwaysOnToolName, NATIVE_ARGUMENT_SCHEMA } from './tool-routing-policy';
 export { screenToolNames, DEFAULT_ALWAYS_ON_TOOL_NAMES, isAlwaysOnToolName } from './tool-routing-policy';
@@ -31,7 +31,7 @@ import {
 
 /** In-process declarations, not model flags. These never replace execution-time
  * authorization, argument validation or the actual routed handler. */
-export type RequestOperation = 'independent-read' | 'read' | 'audio' | 'write';
+export type RequestOperation = 'independent-read' | 'independent-write' | 'read' | 'audio' | 'write';
 export type NativeTool = RoutedTool | BoundToolSet;
 export type RoutedTool = {
   name: string;
@@ -48,86 +48,14 @@ export type RoutedTool = {
 
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
 import { categoryOf } from './tool-categories';
-import { publicInputSchema } from '@/lib/tools/public-input-schema';
+import {
+  publishedParameters, parseCallArgs, misplacedRecordFilterFailure, recordReadEnvelopeKeys, nativeArgumentIssue,
+  routedArgumentFailure, hoistRoutedToolResult, shortDescription, summaryHint, searchHint,
+} from './router-wire';
+export { hoistRoutedToolResult } from './router-wire';
+import { explorePlatform, platformOverview, type PlatformContext } from '@/lib/tools/platform-knowledge';
 import { TOOL_SCHEMA_GUIDANCE } from '@/lib/tools/schema-guidance';
 export { TOOL_CATEGORIES, type ToolCategory } from './tool-categories';
-
-function shortDescription(desc: string | undefined, max = 180): string {
-  if (!desc) return '';
-  const firstLine = desc.split('\n')[0]!.trim();
-  return firstLine.length > max ? firstLine.slice(0, max - 1).trimEnd() + '…' : firstLine;
-}
-
-const isObject = (input: unknown): input is Record<string, unknown> =>
-  input !== null && typeof input === 'object' && !Array.isArray(input);
-
-// Don't turn an absent tool definition into a published zero-argument schema.
-function publishedParameters(tool: RoutedTool) {
-  return isObject(tool.parameters) ? withActionRequirements(publicInputSchema(tool.parameters), tool.requiredByAction) : undefined;
-}
-
-const summaryHint = 'For a native tool name without its full parameters, use action="describe" by name. No search is needed.';
-const searchHint = 'For a matching native tool with its full parameters visible, use action="call" without another search or describe. If the schema is missing or partial, describe by name instead.';
-
-/** Null/empty/omitted direct arguments historically mean a no-argument call. */
-function parseCallArgs(raw: unknown): Record<string, unknown> | null {
-  if (raw == null || (typeof raw === 'string' && !raw.trim())) return {};
-  if (typeof raw === 'string') {
-    try { raw = JSON.parse(raw); }
-    catch { return null; }
-  }
-  return isObject(raw) ? raw : null;
-}
-
-// executeTools can attach site_id/command_id; like thought_process and the screen
-// relevance hint, these are envelope metadata, never record filters or authority.
-const recordReadEnvelopeKeys = new Set(['action', 'name', 'args', 'thought_process', 'screen', 'site_id', 'command_id']);
-
-function misplacedRecordFilterFailure() {
-  const failure = argumentFailure({ path: 'arguments', rule: 'extra' });
-  const message = 'Put record filters inside the JSON args object, alongside the record action. Use category_name or category_id for a category, and query only with search. Do not drop the requested filters.';
-  return { ...failure, name: 'record', error: message, recovery: { ...failure.recovery, message } };
-}
-
-/** Run after scope admission, against the effective native contract, not router decorations.
- * Some native tools accept both structured and string wire forms; leave those specific type
- * mismatches to the implementation. Validation does not coerce or strip handler arguments.
- */
-function nativeArgumentIssue(tool: RoutedTool, args: unknown, strictPaths?: readonly string[]): ToolArgumentIssue | null {
-  const schema = tool[NATIVE_ARGUMENT_SCHEMA] ?? tool.parameters;
-  const screen = screenToolNames.has(tool.name);
-  if (!screen && isObject(args) && Object.hasOwn(args, 'thought_process') && !tool.parameters?.properties?.thought_process) {
-    const { thought_process: _metadata, ...input } = args;
-    args = input;
-  }
-  // Screen arguments are already decoded. Never relax their types for legacy string wire forms.
-  const options = { allowNativeWireCompatibility: !screen, strictPaths };
-  const issue = findToolArgumentIssue(screen && isObject(schema) ? publicInputSchema(schema) : schema, args, options);
-  if (issue || !tool.requiredByAction || schema !== tool.parameters) return issue;
-  if (!isObject(args)) return null;
-  const action = args.action ?? tool.parameters.properties?.action?.default;
-  if (typeof action !== 'string' || !Object.hasOwn(tool.requiredByAction, action) ||
-      !tool.parameters.properties?.action?.enum?.includes(action)) return null;
-  const rule = tool.requiredByAction[action];
-  return findToolArgumentIssue(Array.isArray(rule) ? { required: rule } : rule, args, options);
-}
-
-/** Only trusted native policy can publish choices; the remaining schema is available via authorized discovery. */
-function routedArgumentFailure(tool: RoutedTool, issue: ToolArgumentIssue) {
-  const failure = argumentFailure(issue);
-  // Encoding errors precede scope checks; alternate execution schemas need not match the published shape.
-  const schema = tool[NATIVE_ARGUMENT_SCHEMA] ?? tool.parameters;
-  const accepted = issue.rule !== 'json_object' && schema === tool.parameters
-    ? acceptedArgumentConstraints(schema, issue, tool.argumentPolicy?.publicEnums) : {};
-  const hint = tool.name === 'record' && issue.path.endsWith('.category_id')
-    ? 'Use record_category.list to find an unambiguous active category UUID in this site. Never guess an ID.'
-    : `For the full parameters, use tools(action="describe", name="${tool.name}").`;
-  return {
-    name: tool.name, ...failure,
-    ...(Object.keys(accepted).length > 0 && { accepted }),
-    recovery: { ...failure.recovery, message: `${failure.recovery.message} ${hint}` },
-  };
-}
 
 /** Use only constant public errors here; never serialize the lookup failure. */
 export function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAccessUnavailable, beforeDispatch: boolean) {
@@ -147,7 +75,7 @@ export function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAc
  *
  * @param definitions Native tools and lazy resource definitions for this host.
  */
-export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenScope) {
+export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenScope, platform?: PlatformContext) {
   scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
   const host = scope?.screenHost;
   const sets = new Map<string, BoundToolSet>();
@@ -182,9 +110,19 @@ export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenSco
     category: categoryOf(t.name),
   });
   const nativeIndex = routedTools.map(summary);
+  const candidates = (allowed: (name: string) => boolean) => nativeIndex.filter(tool => allowed(tool.name)).map(tool => {
+    const definition = native.get(tool.name)!;
+    const actions: unknown = definition.parameters?.properties?.action?.enum;
+    return { ...tool, description: definition.description?.slice(0, 2000) ?? '',
+      actions: Array.isArray(actions) ? actions.filter((item): item is string => typeof item === 'string' && /^[\w-]{1,64}$/.test(item)) : [] };
+  });
+  // No resource inspection, connector resolution or tool execution during prompt assembly.
+  const map = platform?.access && !host && scope?.userId && scope.siteId ? platformOverview(candidates(name =>
+    canUseToolScreen(screenName(name), platform.access)), platform) : '';
+  const suggestSkills = platform?.skills === true;
 
   const nativeRouter = {
-    ...routerContract(TOOL_SCHEMA_GUIDANCE, host?.screen),
+    ...routerContract(TOOL_SCHEMA_GUIDANCE, host?.screen, map),
     ...(localSet && { requestLocal }),
     requestOperation(args: any) {
       if (args?.action !== 'call' || args.tool_origin !== undefined || args.connector_id !== undefined) return;
@@ -194,10 +132,20 @@ export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenSco
       const inner = parseCallArgs(args.args);
       return typeof operation === 'function' && inner ? operation(inner) : undefined;
     },
-    execute: async (args: { action: 'list' | 'search' | 'describe' | 'call'; name?: string; args?: any; category?: string; query?: string; screen?: string;
+    execute: async (args: { action: 'list' | 'search' | 'describe' | 'call' | 'explore'; name?: string; args?: any; category?: string; query?: string; screen?: string;
       domain?: string; connector_id?: string; connector_cursor?: string; catalog_query?: string; tool_origin?: unknown }) => {
       const { action } = args;
       const denied = () => screenAccessFailure(new ToolScreenAccessDenied(), true);
+      if (action === 'explore') {
+        if (!map || localSet?.local?.restricted() || args.connector_id !== undefined || args.tool_origin !== undefined ||
+          args.domain !== undefined || args.connector_cursor !== undefined || args.catalog_query !== undefined) return denied();
+        const { screen, query } = args;
+        if ((screen === undefined) === (query === undefined) || args.name !== undefined || args.args !== undefined ||
+          args.category !== undefined || (screen !== undefined && (typeof screen !== 'string' || !/^[a-zA-Z][\w-]{0,79}$/.test(screen))) ||
+          (query !== undefined && (typeof query !== 'string' || !query.trim() || query.length > 500))) {
+          return { success: false, executed: false, error: 'Use explore with just one native screen key or a short query (up to 500 characters).' };
+        }
+      }
       const local = requestLocal(args);
       const target = (action === 'describe' || action === 'call') ? args.name : undefined;
       const binding = target && !host ? toolBinding(target) : undefined;
@@ -222,6 +170,10 @@ export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenSco
         throw error;
       }
       const permitted = (name: string) => hosted ? hosted.has(name) : canUseToolScreen(screenName(name), access);
+      if (action === 'explore') {
+        if (!access || localSet?.local?.restricted()) return denied();
+        return explorePlatform(candidates(permitted), access, args, suggestSkills && permitted('skill_lookup'));
+      }
       const relevant = (name: string) => args.screen === undefined || relevantScreensForTool(name).includes(args.screen);
       // One permission policy, including dynamic resources. Resolve only the requested
       // family, after screen admission. A denied resource never disables its peers.
@@ -424,7 +376,7 @@ export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenSco
         }
       }
 
-      return { success: false, error: 'Unknown action. Use "list", "search", "describe", or "call".' };
+      return { success: false, error: `Unknown action. Use ${map ? '"explore", ' : ''}"list", "search", "describe", or "call".` };
     },
   };
   // The facade lazily loads provider/runtime code only after a real host binding.
@@ -456,7 +408,7 @@ export function withToolsRouter(allTools: RoutedTool[], alwaysOnNames: ReadonlyS
   return partitionTools(allTools, name => alwaysOnNames.has(name), scope);
 }
 
-function partitionTools(allTools: NativeTool[], alwaysOn: (name: string) => boolean, scope?: ToolScreenScope): RoutedTool[] {
+function partitionTools(allTools: NativeTool[], alwaysOn: (name: string) => boolean, scope?: ToolScreenScope, platform?: PlatformContext): RoutedTool[] {
   scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
   const direct: RoutedTool[] = [];
   const routed: NativeTool[] = [];
@@ -481,39 +433,16 @@ function partitionTools(allTools: NativeTool[], alwaysOn: (name: string) => bool
       routed.push(tool);
     }
   }
-  if (routed.length) direct.push(injectThoughtProcess(toolsRouterTool(routed, scope)));
+  if (routed.length) direct.push(injectThoughtProcess(toolsRouterTool(routed, scope, platform && {
+    ...platform, skills: platform.skills && direct.some(tool => tool.name === 'skill_lookup'),
+  })));
   return direct;
-}
-
-/** Hoist webSearch-style `{ results, answer }` so `tools` does not return only the search answer. */
-export function hoistRoutedToolResult(result: unknown): { results?: unknown; answer?: unknown; citations?: unknown; sources?: unknown } {
-  if (!result || typeof result !== 'object') return {};
-  const outer = result as { results?: unknown; answer?: unknown; result?: unknown; citations?: unknown; sources?: unknown };
-  if (Array.isArray(outer.results)) {
-    return {
-      results: outer.results, answer: outer.answer,
-      ...(Array.isArray(outer.citations) ? { citations: outer.citations } : {}),
-      ...(Array.isArray(outer.sources) ? { sources: outer.sources } : {}),
-    };
-  }
-  const inner = outer.result;
-  if (inner && typeof inner === 'object') {
-    const nested = inner as { results?: unknown; answer?: unknown; citations?: unknown; sources?: unknown };
-    if (Array.isArray(nested.results)) {
-      return {
-        results: nested.results, answer: nested.answer,
-        ...(Array.isArray(nested.citations) ? { citations: nested.citations } : {}),
-        ...(Array.isArray(nested.sources) ? { sources: nested.sources } : {}),
-      };
-    }
-  }
-  return {};
 }
 
 /**
  * Convenience: same as `withToolsRouter` but uses the default always-on policy
  * (explicit set + the "sandbox_" and "qa_" name prefixes).
  */
-export function routeTools(allTools: NativeTool[], scope?: ToolScreenScope): RoutedTool[] {
-  return partitionTools(allTools, isAlwaysOnToolName, scope);
+export function routeTools(allTools: NativeTool[], scope?: ToolScreenScope, platform?: PlatformContext): RoutedTool[] {
+  return partitionTools(allTools, isAlwaysOnToolName, scope, platform);
 }

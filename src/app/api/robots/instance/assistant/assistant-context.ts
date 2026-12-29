@@ -45,7 +45,7 @@ async function prepareContext(
     toolOverrides?: Record<string, any>,
     selectedSkills?: AssistantSkillSelection,
     approvedImport?: { url: string; sha256: string; userId: string },
-    requirementExecution?: { requirementId: string; assertActive: () => Promise<void> },
+    requirementExecution?: { requirementId: string; assertActive: () => Promise<void>; run?: import('@/lib/harness/requirement-types').RequirementRun },
     executionMode?: AssistantExecutionMode,
     executionRouting?: ExecutionRoutingReference,
     orphanPlanId?: string,
@@ -81,9 +81,17 @@ async function prepareContext(
   if (instance.is_archived === true) {
     throw new Error('instance_archived');
   }
-  if (instance.site_id !== siteId || ((requirementExecution || orphanPlanId) && instance.user_id !== userId)) {
+  const sharedRunner = !!requirementExecution && instance.user_id !== userId;
+  const run = requirementExecution?.run;
+  if (instance.site_id !== siteId || (orphanPlanId && instance.user_id !== userId) ||
+      (sharedRunner && (!isRemoteInstance || !run)) || (run && (run.requirementId !== requirementExecution?.requirementId ||
+        run.instanceId !== instanceId || run.siteId !== siteId || run.userId !== userId))) {
     throw new Error('Assistant instance scope mismatch');
   }
+  // A scheduler permit binds the objective actor, not the instance owner. Do
+  // not accept a matching site or a read-only share as execution authority.
+  const shared = sharedRunner && run ? await import('@/lib/harness/requirement-scheduler') : undefined;
+  if (shared && run) await shared.assertRequirementRun(run);
   if (isRemoteInstance && !await canReadProcurementWorkflowInstanceAsActor(siteId, instanceId, userId)) {
     throw new Error('Assistant instance access denied');
   }
@@ -139,10 +147,10 @@ async function prepareContext(
   // Status is evidence, not plan selection. Direct Ask never needs the full step
   // checkpoints, tool transcripts or instructions of the last twenty plans.
   const [requirement, { data: lastPlans }, { data: lastCompletedPlans }, snapshots] = await Promise.all([
-    loadAssistantRequirementContext(instanceId),
-    directExecution ? { data: null } : scopedPlans('*')
+    sharedRunner ? {activeRequirementId:null,requirementStatusContext:'',progressContext:'',backlogContext:''} : loadAssistantRequirementContext(instanceId),
+    directExecution || sharedRunner ? { data: null } : scopedPlans('*')
       .in('status', ['pending', 'in_progress']).order('created_at', { ascending: false }).limit(20),
-    directExecution ? { data: null } : scopedPlans('id, title, status')
+    directExecution || sharedRunner ? { data: null } : scopedPlans('id, title, status')
       .eq('status', 'completed').order('completed_at', { ascending: false }).limit(1),
     directExecution ? scopedPlans('id,title,status,steps_completed,steps_total,updated_at,workflow_run:metadata->workflow_run,workflow_template:metadata->workflow_template')
       .eq('site_id', siteId).eq('user_id', userId).order('updated_at', { ascending: false }).limit(5) : null,
@@ -245,7 +253,9 @@ async function prepareContext(
     history,
     // File reads can outlive a failed step and overlap its retry. Don't start them
     // if the mandatory history is unreadable. Agent setup still runs in parallel.
-    orphanPlanId || instanceNodeId ? { text: '', images: [] } : history.then(() => InstanceAssetsService.getAssetsContext(instanceId)),
+    orphanPlanId || instanceNodeId ? { text: '', images: [] } : shared && run
+      ? InstanceAssetsService.getAssetsContext(instanceId, offset => shared.sharedRequirementAssets(run, offset))
+      : history.then(() => InstanceAssetsService.getAssetsContext(instanceId)),
   ]);
 
   const requirementIdWarning = activeRequirementId ? `\n⚠️ IMPORTANT: Your Current Requirement ID is ${activeRequirementId}. Do not confuse it with your Instance ID (${instanceId}) when calling the requirements tool.` : '';

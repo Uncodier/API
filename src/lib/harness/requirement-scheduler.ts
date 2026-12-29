@@ -1,5 +1,6 @@
 import { CronExpressionParser } from 'cron-parser';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
+import { AssistantExecutionBoundaryError } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import type { ClaimFailure } from '@/lib/status/requirement-scheduler-observation';
 import type { RequirementClaim, RequirementRun } from './requirement-types';
 
@@ -45,7 +46,35 @@ export async function claimRequirementRun(excluded: string[], maxConcurrent: num
   return data;
 }
 
-export async function assertRequirementRun(run: RequirementRun, allowTerminal = false): Promise<void> {
+async function checkRunnerActor(run: RequirementRun, offset?: number) {
+  const { data, error } = await supabaseAdmin.rpc('assert_requirement_runner_actor', {
+    p_requirement_id: run.requirementId, p_run_id: run.runId, p_generation: run.executionGeneration,
+    p_session_id: run.sessionId, p_site_id: run.siteId, p_user_id: run.userId, p_instance_id: run.instanceId,
+    ...(offset !== undefined && { p_asset_offset: offset }),
+  });
+  if (error || !data) throw new Error('Requirement runner verification unavailable');
+  if (data.state === 'denied') throw new AssistantExecutionBoundaryError('instance_access_denied');
+  if (data.state !== 'owner' && data.state !== 'shared') throw new Error('Requirement execution ownership changed');
+  return data;
+}
+
+export async function sharedRequirementAssets(run: RequirementRun, offset: number): Promise<unknown[]> {
+  const data = await checkRunnerActor(run, offset);
+  if (data.state !== 'shared' || !Array.isArray(data.assets) || data.assets.length > 200 ||
+      data.assets.some((row:any) => row?.instance_id !== run.instanceId || row.site_id !== run.siteId)) {
+    throw new AssistantExecutionBoundaryError('execution_check_failed');
+  }
+  return data.assets;
+}
+
+export async function assertRequirementRun(run: RequirementRun, allowTerminal = false,
+  onAccess?: (access:'owner'|'shared') => void): Promise<void> {
+  if (!allowTerminal) {
+    const { state } = await checkRunnerActor(run);
+    onAccess?.(state);
+    return;
+  }
+  // Cleanup still needs the original terminal permit, even after access loss.
   const { data, error } = await supabaseAdmin.rpc('assert_agent_requirement_run', {
     p_requirement_id: run.requirementId, p_run_id: run.runId, p_generation: run.executionGeneration,
     p_session_id: run.sessionId, p_allow_terminal: allowTerminal, p_renew_seconds: 300,

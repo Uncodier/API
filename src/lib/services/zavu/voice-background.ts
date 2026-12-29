@@ -7,7 +7,7 @@ import type { CustomerSupportAgent } from "./voice-agent";
 import { readVoiceAgentPreferences, type VoiceAgentPreferences } from "./voice-preferences";
 import { composeVoiceSystemPrompt } from "./voice-prompt-budget";
 import { buildVoiceBusinessBrief } from "./voice-business-brief";
-import { buildVoiceRuntimePrompt, VOICE_RUNTIME_REMINDER, type VoicePromptTool } from "./voice-tools";
+import { assignedVoiceTools, buildVoiceRuntimePrompt, VOICE_RUNTIME_REMINDER, type VoicePromptTool } from "./voice-tools";
 
 const fileProcessingService = new FileProcessingService();
 
@@ -81,7 +81,7 @@ export async function buildCustomerSupportBackground(
   return composeVoiceSystemPrompt({
     runtime: buildVoiceRuntimePrompt(
       options?.voicePreferences || readVoiceAgentPreferences(configuration),
-      options?.voiceTools
+      options?.voiceTools ?? await assignedVoiceTools(siteId, agent.id)
     ),
     background,
     businessBrief: buildVoiceBusinessBrief(siteInfo, agent.name),

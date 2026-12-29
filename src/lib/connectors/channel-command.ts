@@ -33,6 +33,28 @@ function checkedSupportHost(commandId: string, siteId: string, host: SupportConn
   } };
 }
 
+// A command's user_id alone is not a member credential (public channels may
+// carry the site owner's ID). Only an attached live private host can delegate.
+export async function boundMemberActor(commandId: string, siteId: string, agentId: string) {
+  const bound = active.getStore();
+  if (!bound || bound.commandId !== commandId || bound.host.siteId !== siteId || bound.host.agentId !== agentId) return;
+  if (bound.kind === 'gateway') {
+    const scope = await checkedSupportHost(commandId, siteId, bound.host).resolve();
+    return scope?.audience === 'member' ? scope.userId : undefined;
+  }
+  const scope = await bound.host.resolve();
+  if (!scope?.memberUserId || scope.siteId !== siteId || scope.agentId !== agentId) return;
+  const { isAssignedChannelCommand } = await import('./channel-command-row');
+  if (await isAssignedChannelCommand(commandId, siteId, agentId, scope.memberUserId)) return scope.memberUserId;
+}
+
+export async function pendingMemberActor(command: object) {
+  const binding = pending.get(command);
+  if (binding?.kind === 'review') return (await binding.host.resolve())?.memberUserId;
+  const scope = await binding?.host.resolve();
+  return scope?.audience === 'member' ? scope.userId : undefined;
+}
+
 export function requestBoundCommandReview(commandId: string | undefined, siteId: string | undefined, args: unknown) {
   const bound = active.getStore();
   if (!bound || bound.commandId !== commandId || bound.host.siteId !== siteId) return requestChannelReview(undefined, args);

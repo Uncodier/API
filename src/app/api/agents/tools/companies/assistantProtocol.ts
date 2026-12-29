@@ -32,7 +32,7 @@ export interface CompaniesToolParams {
 /**
  * Creates a companies tool for OpenAI/assistant compatibility
  */
-export function companiesTool() {
+export function companiesTool(linkedSiteId?: string) {
   return {
     name: 'companies',
     requiredByAction: { create: ['name'], update: ['company_id'], delete: ['company_id'] },
@@ -66,6 +66,7 @@ export function companiesTool() {
     },
     execute: async (args: CompaniesToolParams) => {
       const { action, ...params } = args;
+      if (linkedSiteId && action !== 'list') throw new Error('Only company lookup is available.');
 
       if (action === 'create') {
         if (!params.name) {
@@ -98,9 +99,9 @@ export function companiesTool() {
         return getCompaniesCore({
           company_id: params.company_id,
           search: params.search,
-          limit: params.limit,
+          limit: linkedSiteId ? Math.min(100, params.limit || 20) : params.limit,
           offset: params.offset,
-        });
+        }, linkedSiteId);
       }
 
       throw new Error(`Invalid action: ${action}`);

@@ -19,14 +19,14 @@ interface ToolParameters {
   };
 }
 
-function actionValues(parameters: ToolParameters): string[] {
+export function actionValues(parameters: ToolParameters): string[] {
   const values = parameters.properties?.action?.enum;
   return Array.isArray(values)
     ? values.filter((value): value is string => typeof value === 'string')
     : [];
 }
 
-function toolLabel(name: string): string {
+export function toolLabel(name: string): string {
   const words = name
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[_-]+/g, ' ')

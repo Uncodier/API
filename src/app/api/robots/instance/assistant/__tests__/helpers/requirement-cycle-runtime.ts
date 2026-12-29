@@ -6,7 +6,7 @@ import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 
 /** Real lifecycle module; all external I/O is explicitly replaced for offline tests. */
 export function cycleRuntime(input: { store: SessionStore; environment: 'cloud' | 'workspace'; execute: (...args: any[]) => Promise<any>;
-  evaluateBudget?: () => Promise<boolean> }) {
+  assertRun?: () => Promise<void>; evaluateBudget?: () => Promise<boolean> }) {
   const finish = jest.fn(async () => {});
   const notice = jest.fn(async () => {});
   const query = (table: string): any => ({
@@ -24,7 +24,7 @@ export function cycleRuntime(input: { store: SessionStore; environment: 'cloud' 
       './requirement-cloud': { runCloudRequirementCycle: input.execute },
       '@/lib/services/requirement-environment': { resolveRequirementEnvironment: () => input.environment },
       '@/lib/harness/requirement-workspace-recovery': {},
-      '@/lib/harness/requirement-scheduler': { assertRequirementRun: async () => {}, finishRequirementCycle: finish },
+      '@/lib/harness/requirement-scheduler': { assertRequirementRun: input.assertRun ?? (async () => {}), finishRequirementCycle: finish },
       '@/lib/harness/requirement-context': { loadRequirementContext: async () => ({ requirement: { title: 'Offline task' } }),
         formatRequirementContext: () => 'Offline context' },
       '@/lib/harness/requirement-tools': {},

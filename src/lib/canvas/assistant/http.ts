@@ -1,4 +1,5 @@
 import { BodyTooLargeError,readBoundedText } from '@/lib/security/request-body';
+import { uncertainResourceEffect } from '../../tools/resource-errors';
 import { ScreenError,errorCodes,fail,parseSubmission,uuid,type Submission } from './contract';
 import { ScreenSession } from './session';
 import { claimTurn,delegatedStore,type ScreenStore } from './store';
@@ -48,7 +49,7 @@ export async function screenResponse(request:Request,observe:boolean|'history') 
       // Unknown provider/write outcomes and aborted credentials never become
       // confirmed effect-free failures. Loss of the terminal RPC leaves a
       // running tombstone which ages to unknown, never a permission to retry.
-      const uncertain=err.code==='unknown_outcome' || err.code==='transcription_unconfirmed';
+      const uncertain=uncertainResourceEffect(err.code);
       try {await finishTurn(executing.store,executing.s,uncertain?'unknown':'failed');} catch {/* observe later */}
     }
     return json({success:false,execution_started:!!observe || possibleStart || err.code==='unknown_outcome' || err.code==='operation_mismatch',

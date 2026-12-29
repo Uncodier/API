@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
+import { businessToolHost } from '@/lib/services/tool-execution-context';
 
 // Exercise the real assistant factory without importing unrelated native executors.
 export function instanceCatalog(overrides: Record<string, unknown>) {
@@ -23,7 +24,15 @@ export function instanceCatalog(overrides: Record<string, unknown>) {
     ...dependencies,
     '@/lib/procurement/tools': { createProcurementTools: () => [] },
     '@/lib/hr/tools': { createHrTools: () => [] },
+    '@/app/api/agents/tools/router/screen-access': {
+      ...dependencies['@/app/api/agents/tools/router/screen-access'], loadToolScreenAccess: async () => null,
+      canUseToolScreen: () => false, guardToolScreen: (tool: unknown) => tool,
+    },
     '@/lib/services/harness-diagnostics/tools': { createHarnessDiagnosticTools: () => [], refreshHarnessToolManifest: (tools: unknown) => tools },
     ...overrides,
+    '@/lib/services/tool-execution-context': {
+      ...dependencies['@/lib/services/tool-execution-context'], businessToolHost,
+      ...(overrides['@/lib/services/tool-execution-context'] as object),
+    },
   });
 }

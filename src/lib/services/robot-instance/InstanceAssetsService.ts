@@ -25,7 +25,8 @@ export class InstanceAssetsService {
    * Main public method to append assets context to system prompt
    */
   public static async getAssetsContext(
-    instance_id: string
+    instance_id: string,
+    authorizedPage?: (offset: number) => Promise<unknown[]>,
   ): Promise<{ text: string; images: AssistantImageAsset[] }> {
     try {
       console.log(`📁 [InstanceAssetsService] Fetching assets for instance: ${instance_id}`);
@@ -35,7 +36,7 @@ export class InstanceAssetsService {
         return { text: '', images: [] };
       }
 
-      const assets = await this.fetchInstanceAssets(instance_id);
+      const assets = authorizedPage ? await this.authorizedAssets(authorizedPage) : await this.fetchInstanceAssets(instance_id);
       
       if (!assets || assets.length === 0) {
         console.log(`📁 [InstanceAssetsService] No assets found for instance: ${instance_id}`);
@@ -70,15 +71,24 @@ export class InstanceAssetsService {
       return { text: assetsContext, images };
 
     } catch (error) {
+      if (authorizedPage) throw error;
       console.error(`❌ [InstanceAssetsService] Error processing assets:`, error);
       // Return empty on error to avoid breaking the assistant
       return { text: '', images: [] };
     }
   }
 
-  /**
-   * Fetch all assets linked to an instance
-   */
+  // A shared runner never falls back to the privileged instance inventory.
+  private static async authorizedAssets(page: (offset: number) => Promise<unknown[]>) {
+    const assets: unknown[] = [];
+    for (;;) {
+      const rows = await page(assets.length);
+      assets.push(...rows);
+      if (rows.length < 200) return assets;
+    }
+  }
+
+  /** Fetch all assets linked to an instance. */
   private static async fetchInstanceAssets(instance_id: string): Promise<any[]> {
     try {
       console.log(`🔍 [InstanceAssetsService] Querying assets for instance_id: ${instance_id}`);

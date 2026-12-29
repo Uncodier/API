@@ -1,8 +1,11 @@
 /**
  * Operational policies injected into every Customer Support command context.
  */
-export function getCustomerSupportPolicies(): string {
-  return `${getLeadRecordVerificationPolicy()}${getTaskDeduplicationPolicy()}${getLeadQualificationPolicy()}${getCommerceReservationsPolicy()}${getPromotionsPolicy()}`;
+export function getCustomerSupportPolicies(active?: ReadonlySet<string>): string {
+  const lead = !active || ['scheduling','reservations','checkout'].every(n => active.has(n))
+    ? getLeadRecordVerificationPolicy() : '\nVerify existing bookings before taking action. Never duplicate or claim an unverified booking.\n';
+  const promotions = !active || active.has('promotions') ? getPromotionsPolicy() : '';
+  return lead + getTaskDeduplicationPolicy() + getLeadQualificationPolicy() + getCommerceReservationsPolicy(active) + promotions;
 }
 
 export const TASK_DEDUPLICATION_KEY_DESCRIPTION =
@@ -42,7 +45,11 @@ Use QUALIFY_LEAD with: site_id, status, and one identifier (lead_id | email | ph
 `;
 }
 
-export function getCommerceReservationsPolicy(): string {
+export function getCommerceReservationsPolicy(active?: ReadonlySet<string>): string {
+  if (active && !['catalog_commerce','calendars','reservations','scheduling','checkout'].every(name => active.has(name))) {
+    return '\nUse only the provided tools. Verify prices, variants, availability and existing orders before acting. ' +
+      'Never invent prices, repeat a booking or confirm an unverified action. If a required tool is missing, explain the limitation.\n';
+  }
   return `
 === COMMERCE & RESERVATIONS ===
 When a user asks to buy, book, or asks the price/cost of a product/service:

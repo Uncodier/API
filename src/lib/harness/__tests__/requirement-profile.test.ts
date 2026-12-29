@@ -29,6 +29,7 @@ beforeEach(() => {
     query.limit = jest.fn(async () => ({ data: history, error: null }));
     queries[table] = query.eq;
     if (table === 'site_secrets') {
+      query.is = jest.fn(async () => ({ data: [], error: null }));
       // The final or() resolves the scoped secrets query, without any real secret.
       query.or = jest.fn(async () => ({ data: [], error: null }));
     }
@@ -36,6 +37,12 @@ beforeEach(() => {
   });
 });
 
+it('never loads another instance owner’s settings for a shared runner', async () => {
+  await buildRequirementProfile(run,context,true);
+  const secrets=(supabaseAdmin.from as jest.Mock).mock.results.find((_,i)=>(supabaseAdmin.from as jest.Mock).mock.calls[i][0]==='site_secrets')!.value;
+  expect(secrets.is).toHaveBeenCalledWith('instance_id',null);
+  expect(secrets.or).not.toHaveBeenCalled();
+});
 it('uses the percent-encoded historical app branch, not a new scaffold branch', async () => {
   history = [{ repo_url: `${repository}/tree/${encodeURIComponent(existingBranch)}` }];
   const profile = await buildRequirementProfile(run, context);

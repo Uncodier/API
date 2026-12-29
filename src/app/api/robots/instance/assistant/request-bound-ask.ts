@@ -15,6 +15,8 @@ import type { AssistantSkillSelection } from './skill-selection';
 import type { SalesContractDispatch } from '@/lib/sales-contracts/tools';
 import { bindHrDispatch } from '@/lib/hr/transport';
 import { assistantRuntimeProvenance } from '@/lib/services/robot-instance/assistant-context-version';
+import { createRedactor } from '@/lib/harness/security';
+import { recordLiveTool } from './request-tool-history';
 import { setUserMessageStatus } from './user-message-log';
 
 export type LiveAsk = {
@@ -26,9 +28,9 @@ export type LiveAsk = {
   contextString?:string; systemPrompt?:string;
 };
 
-type Ordinary = {assistant_response:string;resource_outcome?:never;resource_private?:never;error?:never;resource_receipt?:never};
+type Ordinary = {assistant_response:string;resource_outcome?:never;error?:never;resource_receipt?:never};
 type Delivery = Ordinary | { released: true } | {
-  resource_private:true; resource_outcome:'completed'|'failed'|'paused';
+  resource_outcome:'completed'|'failed'|'paused';
   assistant_response?:string; resource_receipt?:Receipt;
   error?: ReturnType<ScreenError['publicError']> & {stage:string};
 };
@@ -52,8 +54,11 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   }));
   let stage='discovery';
   let receiptNotice=(receipt:Receipt)=>'Resource operation verified.';
-  let notice='Robots returned a private resource response.';
+  let notice: string | undefined;
   let delivery:Delivery;
+  const address = {site_id:siteId,instance_id:instanceId,user_id:actorId,parent_log_id:actionId};
+  const answerLog = (text:string) => ({...address,log_type:'agent_action',level:'info',message:text,
+    details:{...assistantRuntimeProvenance(),response_type:'assistant_step',execution_mode:'conversation',raw_text:text,user_log_id:actionId}});
   let retryFingerprint:(()=>string|undefined)|undefined;
   let document=!!input.context;
   let enrolled: string[] | undefined;
@@ -95,7 +100,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     if (input.context) await tools();
     const checkpoint = async (rows: any[]): Promise<'continue' | 'released'> => {
       await assertActive();
-      if (document) throw Error('Private batch must stay live');
+      if (document) throw Error('Delegated operations must stay live');
       // Reconstruct media references on a detached copy. Never serialize the
       // live system prompt, in-memory frames, source data or credentials.
       const messages = dehydrateMessageImages(rows.filter(row => row.role !== 'system').map(row => ({...row})));
@@ -114,6 +119,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       return 'continue';
     };
     const turn={context,assertActive,signal,tools,adapter:resource.adapter,receipt:verify,...(live && { checkpoint }),
+      recordTool:recordLiveTool(address,assertActive),
       vision:resource.vision,validateCompletion:resource.validateCompletion,
       onVerified:(receipt: Receipt) => { verified = { ...receipt }; },stage:(value:string)=>{stage=value;}};
     // Only this HTTP closure has the delegated request and action proof. Neither
@@ -172,10 +178,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
         await startConfirmedPlan(input,result.planId,scope.turnId);
         return {assistant_response:'Plan start requested. Check the conversation for progress.'};
       }
-      if(!result.text.trim() || (!result.logged && (await supabaseAdmin.from('instance_logs').insert({
-        site_id:siteId,instance_id:instanceId,user_id:actorId,parent_log_id:actionId,log_type:'agent_action',level:'info',message:result.text,
-        details:{...assistantRuntimeProvenance(),response_type:'assistant_step',execution_mode:'conversation',raw_text:result.text,user_log_id:actionId},
-      })).error))throw Error('Answer not confirmed');
+      if(!result.text.trim() || (!result.logged && (await supabaseAdmin.from('instance_logs').insert(answerLog(result.text))).error))throw Error('Answer not confirmed');
       await complete();
       return {assistant_response:result.text};
     }
@@ -183,8 +186,9 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     const receipt = result.receipt;
     if (!receipt && !result.text.trim()) throw new ScreenError('unknown_outcome');
     if (receipt) notice = receiptNotice(receipt);
-    delivery = {resource_private:true,resource_outcome:'completed',...(receipt ? {resource_receipt:receipt} : {}),
-      ...(result.text.trim() ? {assistant_response:result.text} : {})};
+    const redact = createRedactor([input.ownerProof, request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') ?? '']);
+    delivery = {resource_outcome:'completed',...(receipt ? {resource_receipt:receipt} : {}),
+      ...(result.text.trim() ? {assistant_response:redact(result.text)} : {})};
   } catch (error) {
     if(!document){
       if (scope.turnId) await setUserMessageStatus(actionId,'paused',0,undefined,undefined,scope.turnId);
@@ -206,7 +210,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       : e.code === 'unavailable' ? 'The operation could not be verified.' : errorCodes[e.code][1];
     notice = `Resource ${stage} (${e.code}): ${reason}`;
     if (verified) notice = `${receiptNotice(verified)} The remaining work paused. ${notice}`;
-    delivery = {resource_private:true,resource_outcome:paused?'paused':'failed',...(verified && {resource_receipt:verified}),
+    delivery = {resource_outcome:paused?'paused':'failed',...(verified && {resource_receipt:verified}),
       error:{...e.publicError(),message:notice,stage}};
   }
   // A disconnect revokes live work, not the obligation to settle its status.
@@ -217,13 +221,15 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     await setUserMessageStatus(actionId,'paused',0,undefined,undefined,scope.turnId);
     throw new ScreenError('unknown_outcome');
   }
-  // Only a fixed operational notice is shared, never the answer or source.
-  const {error} = await supabaseAdmin.from('instance_logs').insert({site_id:siteId,instance_id:instanceId,user_id:actorId,
-    parent_log_id:actionId,log_type:'system',level:'info',message:notice,
+  // Commit the normal answer and any verified save notice together before acknowledging completion.
+  const rows = [];
+  if (notice) rows.push({...address,log_type:'system',level:'info',message:notice,
     details:{source:'resource_tool',response_type:'operational_notice',user_log_id:actionId,
-      ...(delivery.resource_receipt ? {event:'resource_receipt'} : delivery.resource_outcome==='completed' && {event:'resource_private_reply'})}});
+      ...(delivery.resource_receipt && {event:'resource_receipt'})}});
+  if (delivery.resource_outcome === 'completed' && delivery.assistant_response) rows.push(answerLog(delivery.assistant_response));
+  const {error} = await supabaseAdmin.from('instance_logs').insert(rows.length === 1 ? rows[0] : rows);
   const retry=!error && delivery.resource_outcome==='failed' && retryFingerprint?.();
-  if (error) throw Error('Ask notice not confirmed');
+  if (error) throw Error('Ask history not confirmed');
   if (delivery.resource_outcome === 'completed') await complete();
   else if (!await setUserMessageStatus(actionId,delivery.resource_outcome,0,undefined,retry || undefined,scope.turnId)) {
     throw Error('Ask completion not confirmed');
@@ -273,7 +279,7 @@ export function requestBoundAsk(request:Request, input:LiveAsk):Response {
         if ('released' in delivery) {
           send('continuing',{success:false,execution_status:'continuing',error:{code:'ASSISTANT_WORKFLOW_CONTINUING',
             message:'The assistant is continuing in the background.'}});
-        } else if (!delivery.resource_private || delivery.resource_outcome === 'completed') {
+        } else if (!delivery.resource_outcome || delivery.resource_outcome === 'completed') {
           send('completed',{success:true,data:{...identity,execution_status:'conversation_completed',...delivery}});
         } else send(delivery.resource_outcome === 'paused' ? 'paused' : 'error',
           {success:false,execution_status:delivery.resource_outcome,...delivery});

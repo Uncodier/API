@@ -98,7 +98,7 @@ describe('assistant private execution context wiring', () => {
     expect(loadAccess).toHaveBeenCalledWith({ siteId, userId });
   });
 
-  it('routes native bulk leads only with an interactive host-owned action', async () => {
+  it('requires a verified action for bulk leads outside a leased objective', async () => {
     const userId = randomUUID();
     const source = { siteId, userId, instanceId, actionId: randomUUID() };
     const execute = jest.fn(async () => ({ success: true, affected_count: 0 }));
@@ -128,6 +128,21 @@ describe('assistant private execution context wiring', () => {
     expect(leadBulkOperationsTool).toHaveBeenCalledTimes(1);
     expect(leadBulkOperationsTool).toHaveBeenCalledWith(source);
     expect(execute).toHaveBeenCalledWith({ action: 'assign_to_me' });
+  });
+
+  it('does not grant business operations from an unrelated actor, session, generation or a serialized run',()=>{
+    const run={siteId,instanceId,userId:randomUUID(),requirementId:randomUUID(),sessionId:randomUUID(),runId:randomUUID(),executionGeneration:7};
+    const lease=randomUUID();
+    const work:contextModule.ToolRun={host:'requirement',workId:run.sessionId,stepId:'',generation:7,owner:run.runId,
+      assertActive:jest.fn(),requirement:{run,lease}};
+    const resolve=(change:Partial<contextModule.ToolRun>)=>contextModule.businessToolHost(run,undefined,{...work,...change});
+    expect(resolve({})).toMatchObject({lease,run});
+    for (const change of [{host:'workflow' as const},{host:'gear' as const},{host:'plan' as const},{workId:randomUUID()},
+      {stepId:'other'},{owner:randomUUID()},{generation:6},{requirement:undefined},{assertActive:undefined}]) expect(resolve(change)).toBeUndefined();
+    for (const key of ['siteId','userId','instanceId','requirementId']) {
+      expect(contextModule.businessToolHost({...run,[key]:randomUUID()},undefined,work)).toBeUndefined();
+    }
+    expect(contextModule.businessToolHost(run,undefined,JSON.parse(JSON.stringify(work)))).toBeUndefined();
   });
 
   it('binds orphan effect gates to the native factories before routing, never to a replacement webSearch', async () => {

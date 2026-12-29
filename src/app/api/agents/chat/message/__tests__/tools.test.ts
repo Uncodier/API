@@ -49,6 +49,6 @@ describe('chat message tool baseline', () => {
   it('wires the shared baseline and price verification policy into the chat route', () => {
     const route = readFileSync(join(process.cwd(), 'src/app/api/agents/chat/message/route.ts'), 'utf8');
     expect(route).toContain('const tools = buildChatMessageTools(site_id, additionalTools)');
-    expect(route).toContain('contextMessage += getCommerceReservationsPolicy()');
+    expect(route).toContain("await configureMessageTools(command, 'chat')");
   });
 });

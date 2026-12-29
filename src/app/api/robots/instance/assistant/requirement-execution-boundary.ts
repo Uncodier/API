@@ -100,6 +100,7 @@ export function createRequirementExecutionBoundary(input: Input): {
     input.signal.throwIfAborted();
     try { await input.assertActive(); } catch (error) {
       if (error === input.signal.reason) throw error;
+      if (error instanceof AssistantExecutionBoundaryError && error.code === 'instance_access_denied') throw error;
       throw new AssistantExecutionBoundaryError('execution_check_failed');
     }
     try { await input.store.assertOwner(session.id, input.run.siteId, input.owner, 180); }
@@ -409,6 +410,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (!call || incoming.id !== call.id || incoming.name !== call.name || !sameJson(incoming.args, JSON.parse(call.arguments))) return fatal();
       const args = argsFor(call);
       const search = searchKey(call.name, args);
+      const privateBatch = call.name==='leads_bulk_operations' || (call.name==='tools' && args.name==='leads_bulk_operations');
       const previousSearch = search && session.searchReceipts?.generation === generation
         ? session.searchReceipts.entries.findLast(entry => entry.key === search) : undefined;
       const diagnosticRead = isRequirementDiagnosticRead(call.name, args);
@@ -426,7 +428,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (!inlineControl) await input.artifacts.reserve(session.id, input.run.siteId, input.owner, call.id, RESULT_MAX_BYTES);
       const index = historyStart(session) + session.messages.findIndex(message => message.toolCalls?.some(candidate => candidate.id === call.id));
       await log({ key: key('tool-start', index, call.id), log_type: 'tool_call', message: 'Tool execution checkpoint.',
-        tool_name: call.name, tool_call_id: call.id, tool_args: { preview: input.redact(call.arguments).slice(0, 6000) } });
+        tool_name: call.name, tool_call_id: call.id, tool_args: privateBatch ? {private_arguments:true} : { preview: input.redact(call.arguments).slice(0, 6000) } });
       session.pending = pending;
       await save();
       await active();
@@ -500,7 +502,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (call.name === 'finish_task' && !result.ok) recordProtocolResult(session, generation, 'invalid_delivery');
       if (serializedBytes(receipt) > receiptBudget) return fatal();
       await log({ key: key('tool-result', index, call.id), log_type: 'tool_result', message: 'Durable tool result recorded.',
-        tool_name: call.name, tool_call_id: call.id, tool_result: JSON.parse(receipt.content), is_error: !result.ok });
+        tool_name: call.name, tool_call_id: call.id, tool_result: privateBatch ? {success:result.ok} : JSON.parse(receipt.content), is_error: !result.ok });
       session.messages.push(receipt);
       delete session.pending;
       session.assistantAuditCursor = historyLength(session);

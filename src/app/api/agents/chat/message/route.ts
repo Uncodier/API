@@ -5,7 +5,7 @@ import { NextResponse } from 'next/server';
 import { CommandFactory, ProcessorInitializer } from '@/lib/agentbase';
 import { extractSupportResults } from '@/app/api/agents/customerSupport/message/results';
 import { isAssignedChannelCommand } from '@/lib/connectors/channel-command-row';
-import { getCommerceReservationsPolicy } from '@/app/api/agents/customerSupport/support-policies';
+import { configureMessageTools } from '@/lib/services/agents/mcp-runtime';
 import { buildChatMessageTools } from './tools';
 import { isValidUUID, getCommandDbUuid, waitForCommandCompletion, saveMessages } from './command-helpers-1';
 import { getConversationHistory, formatConversationHistoryForContext, getAgentInfo, getTeamMemberInfo } from './command-helpers-2';
@@ -201,7 +201,6 @@ async function handleCommandRequest(request: Request) {
             ? agentInfo.tools
             : defaultTools;
         const tools = buildChatMessageTools(site_id, additionalTools);
-        contextMessage += getCommerceReservationsPolicy();
         const hasActivities = agentInfo.activities && Array.isArray(agentInfo.activities) && agentInfo.activities.length > 0;
         const activities = agentInfo.activities || [];
         console.log(`🔧 Using ${tools.length} tools from the support baseline and chat/agent configuration`);
@@ -213,7 +212,7 @@ async function handleCommandRequest(request: Request) {
             userId,
             agentId,
             ...(site_id ? { site_id } : {}),
-            description: 'Respond helpfully to the user\'s inquiry, provide relevant insights, and assist with the requested task using available tools and knowledge. For any complex request, ALWAYS use the skill lookup tool at the beginning to search for relevant skills or procedures to follow BEFORE proceeding.',
+            description: 'Respond helpfully to the user\'s inquiry using available tools and knowledge.',
             targets: [
                 {
                     message: {
@@ -242,6 +241,7 @@ async function handleCommandRequest(request: Request) {
             modelType: 'openrouter'
         });
         await enableMemberConversationGateway(request, command, conversationId, message);
+        await configureMessageTools(command, 'chat');
         const internalCommandId = await commandService.submitCommand(command);
         console.log(`📝 Comando creado con ID interno: ${internalCommandId}`);
         let initialDbUuid = await getCommandDbUuid(internalCommandId, commandService);

@@ -6,7 +6,7 @@ import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/a
 import { withCustomerOperation } from '@/lib/services/ai/customer-routing';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import type { ResourceReceipt as Receipt, ResourceVision } from '@/lib/tools/resource-context';
-import { errorCodes, fail, ScreenError, stopAfterResourceFailure, type Code } from '@/lib/tools/resource-errors';
+import { errorCodes, fail, ScreenError, stopAfterResourceFailure, uncertainResourceEffect, type Code } from '@/lib/tools/resource-errors';
 import { validateAssistantInferenceAdmission, withAssistantRouting } from './execution-routing';
 import type { AssistantContext } from './types';
 
@@ -24,6 +24,7 @@ export type RequestTurn = {
   vision?: ResourceVision;
   validateCompletion?(): void;
   ordinary?: RequestCatalog;
+  recordTool?: (call:Parameters<AssistantExecutionBoundary['executeTool']>[0],result:unknown,elapsed:number) => Promise<void>;
   stage?(value: RequestStage): void;
 };
 
@@ -45,7 +46,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   let lastFailure: string | undefined;
   let fatal: ScreenError | undefined;
   let saved: Receipt | undefined;
-  // The router resolves tools on demand. Do not inspect a private resource on
+  // The router resolves tools on demand. Do not inspect a resource on
   // unrelated turns. Revalidate before reusing restricted data or a pinned target.
   async function refresh(): Promise<RoutedTool[]> {
     stage?.('discovery');
@@ -62,7 +63,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       // A verified effect fences a second write; it does not settle the conversation.
       signal, settled: () => Boolean(released || fatal || ordinary?.settled()),
       async prepare(messages) {
-        if (ordinary && input.checkpoint && !ordinary.privateDocument()) cursor = capturePlanTurnCursor(messages);
+        if (ordinary && input.checkpoint && !ordinary.hasResource()) cursor = capturePlanTurnCursor(messages);
         if (!first) {
           if (!ordinary || ordinary.needsVerification()) definitions = await refresh();
           else await active();
@@ -79,9 +80,13 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         if(view!==messages)return view;
       },
     },
-    beforeModel: active, onModelMessage: async () => signal.throwIfAborted(),
+    beforeModel: active, onModelMessage: async message => {
+      signal.throwIfAborted();
+      ordinary?.observeBatch(message);
+    },
     async afterTurn(messages) {
       signal.throwIfAborted();
+      ordinary?.finishBatch();
       if (!cursor || !input.checkpoint || !ordinary || ordinary.liveOnly() || ordinary.settled() || fatal) return;
       const last = messages.findLast(row => row?.role === 'assistant');
       if (!last?.tool_calls?.length) return;
@@ -115,8 +120,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       if (result?.success === false || result?.result?.ok === false) {
         const failure = JSON.stringify([call.args?.action,name,call.args?.args,code]);
         const typed = typeof code === 'string' && Object.hasOwn(errorCodes,code) ? code as Code : 'invalid_input';
-        if (failure === lastFailure || stopAfterResourceFailure(typed) ||
-          code === 'TOOL_SCREEN_ACCESS_DENIED' || (write && typed !== 'invalid_input')) {
+        if (failure === lastFailure || stopAfterResourceFailure(typed, write) || code === 'TOOL_SCREEN_ACCESS_DENIED') {
           fatal = new ScreenError(code === 'TOOL_SCREEN_ACCESS_DENIED' ? 'forbidden' : typed,
             typed === 'version_conflict' ? result?.result?.error?.current_version : undefined);
         }
@@ -133,6 +137,25 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       return result;
     },
   };
+  // The live executor suppresses raw onStep logging (including for mixed native
+  // batches). Record only the host projection, after any effect verification.
+  const record = input.recordTool;
+  if (record) {
+    const dispatch = boundary.executeTool;
+    boundary.executeTool = async (call, execute) => {
+      const started = Date.now();
+      let result;
+      try {
+        result = await dispatch(call, execute);
+      } catch (error) {
+        await record(call, undefined, Date.now() - started).catch(() => {});
+        throw error;
+      }
+      const uncertain = (fatal && uncertainResourceEffect(fatal.code)) || result?.code === 'TOOL_OUTCOME_UNKNOWN';
+      await record(call, uncertain ? undefined : result, Date.now() - started);
+      return result;
+    };
+  }
   return withAssistantRouting(site_id, routing, async () => {
     const tools=ordinary?.tools ?? [{...definitions[0],execute:(args:unknown) => definitions[0].execute(args)}];
     stage?.('inference');
@@ -147,6 +170,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         if (isInsufficientCreditsError(error)) fail('insufficient_credits');
         if (fatal) throw fatal;
         if (error instanceof ScreenError) throw error;
+        if (error instanceof Error && error.name === 'OpenRouterBillingError') fail('inference_billing_unconfirmed');
         fail('unknown_outcome');
       });
     if (fatal) throw fatal;
@@ -155,7 +179,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
     if (ordinary?.settled())return {text:'',continuation:result.messages};
     if (!result.isDone || !result.text?.trim()) fail(saved?'unknown_outcome':'unavailable');
     stage?.('verification');
-    if(ordinary && !ordinary.privateDocument())return {text:result.text,continuation:result.messages};
+    if(ordinary && !ordinary.hasResource())return {text:result.text,continuation:result.messages};
     if (ordinary && !ordinary.needsVerification()) return { text: result.text.trim().slice(0,16000) };
     const receipt = await input.receipt();
     await active();

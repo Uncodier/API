@@ -1,4 +1,5 @@
 import { SourceRanges } from './source-ranges';
+import { checkCanvasEdit } from './render-check';
 import { z } from 'zod';
 import { capabilities, exactSnapshot } from './collection';
 import { cursor, fail, listInput, readInput, sourcePage, uuid, version, ScreenError } from './contract';
@@ -79,8 +80,8 @@ export class NativeSources {
     // advances the head before the final media access check.
     if(matches.length===1 && matches[0].canvas_id===id && matches[0].title===title)return title;
   }
-  async authorize(c:{action:string;canvas_id?:string;version?:number;expected_version?:number;changes?:{old_text:string}[]}) {
-    if(c.action==='create'){if(this.bound || this.link)fail('forbidden');return null;}
+  async authorize(c:{action:string;canvas_id?:string;version?:number;expected_version?:number;html?:string;changes?:{old_text:string;new_text:string}[]}) {
+    if(c.action==='create'){if(this.bound || this.link)fail('forbidden');checkCanvasEdit(c);return null;}
     const id=c.canvas_id!,v=c.version??c.expected_version!;
     const pin=this.bound??this.link;
     const title=pin?undefined:await this.selectedTitle(id);
@@ -93,6 +94,7 @@ export class NativeSources {
       if(row.head_version!==c.expected_version)throw new ScreenError('version_conflict',row.head_version);
       if(v!==c.expected_version)this.pages.requireRead(await this.row(id,c.expected_version!));
     }
+    checkCanvasEdit(c,row.html);
     return pin?null:title!;
   }
 }

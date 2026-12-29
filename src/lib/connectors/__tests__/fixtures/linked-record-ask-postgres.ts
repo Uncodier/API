@@ -60,7 +60,8 @@ export function checkLinkedRecordTurns(db:Database, f:Fixture) {
     ALTER FUNCTION connector_result_private.scope_ask_turn() OWNER TO migration_owner;
     ALTER FUNCTION connector_result_private.finish_ask_turn() OWNER TO migration_owner;
     SET ROLE migration_owner;
-    ${readFileSync('supabase/migrations/20261126020000_ask_linked_records.sql','utf8')}`);
+    ${readFileSync('supabase/migrations/20261126020000_ask_linked_records.sql','utf8')}
+    ${readFileSync('supabase/migrations/20261229031500_ask_record_actor.sql','utf8')}`);
   const fresh=addTurn(nativeInstance,[a]); // no connector head at this instance
   expect(db.query(asService(context(fresh)))).not.toContain('source_id');
   denied(`UPDATE public.instance_logs SET details=details-'ask_linked_record_ids' WHERE id='${fresh}';`);
@@ -135,4 +136,37 @@ export function checkLinkedRecordTurns(db:Database, f:Fixture) {
     denied(`BEGIN; ${effect}; ${asService(store(mixedFollow,mixed,[b]))}`);
     expect(db.query(`BEGIN; ${effect}; ${actor()+browser(mixed)} ROLLBACK;`)).not.toContain('719');
   }
+
+  // A different member owns this instance. Only the requesting actor owns the
+  // assigned source and the private answer; sharing the chat grants neither.
+  const shared=randomUUID(),other=randomUUID();
+  db.query(`INSERT INTO auth.users VALUES ('${other}');
+    INSERT INTO public.remote_instances VALUES ('${shared}','${site}','${other}',true,false);
+    CREATE POLICY fixture_member ON public.remote_instances FOR SELECT TO authenticated
+      USING(id='${shared}' AND auth.uid()='${owner}' AND visible);`);
+  const memberTurn=addTurn(shared,[a]);
+  expect(last(asService(read(memberTurn,[a])))).toContain('Revenue');
+  expect(last(asService(store(memberTurn,null,[a])))).toBe('t');
+  expect(last(actor()+browser(memberTurn))).toBe('Private: quarter 719');
+  expect(db.query(actor(other)+browser(memberTurn))).not.toContain('719');
+  const memberNext=addTurn(shared,[]);
+  expect(JSON.parse(last(asService(context(memberNext)))!)).toMatchObject({source_id:memberTurn,record_ids:[a]});
+  denied(asService(read(memberNext,[extra])));
+  for (const revoke of [`UPDATE public.remote_instances SET visible=false WHERE id='${shared}'`,
+    `UPDATE public.remote_instances SET is_archived=true WHERE id='${shared}'`,
+    `UPDATE public.records SET owner_id='${other}' WHERE id='${a}'`,
+    `UPDATE public.fixture_screen SET blocked=ARRAY['records']`]) {
+    for (const op of [context(memberNext),read(memberNext,[a]),store(memberNext,memberTurn,[a])]) {
+      denied(`BEGIN; ${revoke}; ${asService(op)}`);
+    }
+    expect(db.query(`BEGIN; ${revoke}; ${actor()+browser(memberTurn)} ROLLBACK;`)).not.toContain('719');
+  }
+  // Mixed and connector answers still require their own authority, even if
+  // the same user has a Record grant and sees the former instance via RLS.
+  db.query(`CREATE POLICY fixture_former_owner ON public.remote_instances FOR SELECT TO authenticated
+    USING(id='${instance}' AND auth.uid()='${owner}' AND visible);
+    UPDATE public.remote_instances SET user_id='${other}' WHERE id='${instance}';`);
+  expect(db.query(actor()+browser(mixed))).not.toContain('719');
+  expect(db.query(actor()+browser(prior))).not.toContain('Same data, revised report');
+  denied(asService(read(mixedFollow,[b])));
 }

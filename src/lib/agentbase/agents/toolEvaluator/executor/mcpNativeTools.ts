@@ -4,43 +4,16 @@
  * (which 410s on internal names like "calendars" and "reservations").
  */
 
-type McpToolFactory = (siteId?: string, instanceId?: string) => {
-  name: string;
-  execute: (args: any) => Promise<any> | any;
-};
+import { supportNativeDefinitions } from '@/lib/services/customer-support-tool-catalog';
 
-const MCP_NATIVE_TOOL_LOADERS: Record<string, () => Promise<McpToolFactory>> = {
-  read_document: async () =>
-    (await import('@/app/api/agents/tools/read_document/assistantProtocol')).readDocumentTool,
-  calendars: async () => (await import('@/app/api/agents/tools/calendars/assistantProtocol')).calendarsTool,
-  reservations: async () =>
-    (await import('@/app/api/agents/tools/reservations/assistantProtocol')).reservationsTool,
-  reservation_schedules: async () =>
-    (await import('@/app/api/agents/tools/reservation_schedules/assistantProtocol')).reservationSchedulesTool,
-  calendar_blocks: async () =>
-    (await import('@/app/api/agents/tools/calendar_blocks/assistantProtocol')).calendarBlocksTool,
-  block_calendar_time: async () =>
-    (await import('@/app/api/agents/tools/calendar_blocks/assistantProtocol')).calendarBlocksTool,
-  catalog_commerce: async () =>
-    (await import('@/app/api/agents/tools/catalog_commerce/assistantProtocol')).catalogCommerceTool,
-  promotions: async () =>
-    (await import('@/app/api/agents/tools/promotions/assistantProtocol')).promotionsTool,
-  checkout: async () => (await import('@/app/api/agents/tools/checkout/assistantProtocol')).checkoutTool,
-  scheduling: async () => {
-    const { schedulingTool } = await import('@/app/api/agents/tools/scheduling/assistantProtocol');
-    return (siteId?: string) => schedulingTool(siteId || '', undefined);
-  },
-  skill_lookup: async () => {
-    const { skillLookupTool } = await import('@/app/api/agents/tools/sandbox/skill-lookup-tool');
-    return (siteId?: string) => skillLookupTool({ siteId });
-  },
-};
+let supportNames: Set<string> | undefined;
 
 const MCP_NATIVE_ALIASES: Record<string, string> = {
   calendar: 'calendars',
   reservation: 'reservations',
   reservation_schedule: 'reservation_schedules',
-  calendar_block: 'calendar_blocks',
+  calendar_block: 'block_calendar_time',
+  calendar_blocks: 'block_calendar_time',
   promotion: 'promotions',
   skillLookup: 'skill_lookup',
 };
@@ -48,8 +21,9 @@ const MCP_NATIVE_ALIASES: Record<string, string> = {
 export function resolveMcpNativeToolName(toolName: string): string | null {
   const key = String(toolName || '').trim();
   if (!key) return null;
-  if (key in MCP_NATIVE_TOOL_LOADERS) return key;
-  return MCP_NATIVE_ALIASES[key] || null;
+  supportNames ??= new Set(supportNativeDefinitions().map(tool => tool.name));
+  const name = Object.hasOwn(MCP_NATIVE_ALIASES, key) ? MCP_NATIVE_ALIASES[key] : key;
+  return supportNames.has(name) ? name : null;
 }
 
 export function hasMcpNativeTool(toolName: string): boolean {
@@ -77,10 +51,9 @@ export async function executeMcpNativeTool(toolName: string, args: any = {}): Pr
     throw new Error(`No MCP mapping for tool "${toolName}"`);
   }
 
-  const loader = MCP_NATIVE_TOOL_LOADERS[resolved];
-  const factory = await loader();
   const siteId = typeof args?.site_id === 'string' ? args.site_id : undefined;
-  const tool = factory(siteId);
+  const tool = supportNativeDefinitions(siteId).find(candidate => candidate.name === resolved);
+  if (!tool?.execute) throw new Error('MCP tool unavailable');
 
   console.log(`[ToolExecutor] Routing "${toolName}" to MCP tool "${tool.name}"`);
   return tool.execute(args);

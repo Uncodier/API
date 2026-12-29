@@ -9,5 +9,6 @@ export function isChannelConnectorDefinition(tool: unknown): boolean {
 }
 
 export function requiresAssignedChannelAgent(command: { tools?: unknown }): boolean {
-  return Array.isArray(command.tools) && command.tools.some(isChannelConnectorDefinition);
+  return Array.isArray(command.tools) && command.tools.some(tool =>
+    isChannelConnectorDefinition(tool) || typeof tool?.agent_mcp_host === 'string');
 }

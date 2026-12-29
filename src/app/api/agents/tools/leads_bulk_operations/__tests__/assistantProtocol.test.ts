@@ -18,6 +18,30 @@ function response(data: unknown, error: unknown = null) {
 
 beforeEach(() => jest.resetAllMocks());
 
+it('offers the same native batch protocol to a leased objective without disclosing authority or allowing human-only commands',async()=>{
+  const run={siteId:host.siteId,userId:host.userId,instanceId:host.instanceId,sessionId:randomUUID(),
+    requirementId:randomUUID(),runId:randomUUID(),executionGeneration:3};
+  const lease=randomUUID(),assertActive=jest.fn(async()=>{});
+  const tool=leadBulkOperationsTool({run,lease,assertActive});
+  const schema=JSON.stringify(tool.parameters);
+  for (const value of [lease,run.runId,run.userId,run.requirementId,run.sessionId,'"approved"','"delete"','job_open']) expect(schema).not.toContain(value);
+  for(const args of [{action:'delete',lead_ids:[leadId]},{action:'job_open',operation:'create'},
+    {action:'job_submit',job_id:randomUUID(),expected_count:1,approved:true},{...change,p_lease:lease},{...change,user_id:host.userId}]) {
+    expect(await tool.execute(args)).toMatchObject({success:false,executed:false});
+  }
+  expect(rpc).not.toHaveBeenCalled();
+  response({success:true,action:'change_status',dry_run:true,matched_count:1,missing_lead_ids:[],affected_count:0,preview_id:previewId});
+  expect(await tool.execute(change)).toMatchObject({success:true,preview_id:previewId});
+  expect(rpc).toHaveBeenCalledWith('requirement_leads_bulk',{p_site_id:host.siteId,p_instance_id:host.instanceId,p_user_id:host.userId,
+    p_lease:lease,p_requirement_id:run.requirementId,p_run_id:run.runId,p_generation:3,p_session_id:run.sessionId,
+    p_payload:{lead_ids:[leadId],status:'qualified'},p_operation:'change_status',p_preview_id:null,p_expected_count:null});
+  response({success:true,action:'change_status',dry_run:false,affected_count:1,affected_lead_ids:[leadId],preview_id:previewId,replayed:true});
+  expect(await tool.execute(apply)).toMatchObject({success:true,replayed:true});
+  assertActive.mockRejectedValueOnce(Error('revoked'));
+  await expect(tool.execute(apply)).rejects.toThrow('revoked');
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   { action: 'update', lead_ids: [leadId] },
   { action: 'assign_to_me', lead_ids: [] },

@@ -1,6 +1,15 @@
 import { requirementRecoveryPolicy, REQUIREMENT_RECOVERY_GUIDANCE } from '../requirement-recovery-policy';
 import type { HarnessTool } from '@/lib/harness/types';
 
+test('only native objective batches with a preview contract are safe to reconcile',()=>{
+  const routed={action:'call',name:'leads_bulk_operations',args:JSON.stringify({action:'change_status',dry_run:false,preview_id:'id',expected_count:1})};
+  expect(requirementRecoveryPolicy('tools',routed,new Map())).toBe('retry_safe');
+  for(const change of [{tool_origin:'provider'},{connector_id:'other'},{args:{action:'delete'}},{args:{action:'job_submit'}},
+    {args:{action:'create',dry_run:false}},{args:{action:'create',approved:true}}]){
+    expect(requirementRecoveryPolicy('tools',{...routed,...change},new Map())).toBe('verify_external');
+  }
+});
+
 test('a declared native read does not make a provider call or a document write retryable', () => {
   const native = { action: 'call', name: 'verify_canvas_revision', args: '{}' };
   expect(requirementRecoveryPolicy('tools', native, new Map())).toBe('read');

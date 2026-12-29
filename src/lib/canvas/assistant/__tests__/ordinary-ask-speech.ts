@@ -51,5 +51,9 @@ export async function exerciseEditorSpeech(db:ReturnType<typeof askStorage>,site
     {id:'note',inMs:400,outMs:1500,attrs:{'data-enter':'fade'}},{text:db.speech,inMs:400,outMs:1500}]);
   expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
   expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
+  const history = db.published.mock.calls.flat(2) as any[];
+  expect(history.filter(row=>row.log_type==='tool_call').map(row=>row.tool_name))
+    .toEqual(['read_screen_context','read_canvas','transcribe_canvas_video','write_on_canvas']);
+  expect(history.filter(row=>row.log_type==='agent_action').map(row=>row.message)).toEqual(['Guardado.']);
   expect(JSON.stringify(db.published.mock.calls)).not.toContain(db.speech);
 }

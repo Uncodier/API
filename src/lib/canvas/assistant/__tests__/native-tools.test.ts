@@ -29,6 +29,19 @@ function open(context=undefined as ReturnType<typeof hint>,message='Edit Deck'){
   const call=async(name:string,a:any={})=>(await get(name)).execute(a);
   return {catalog,names,get,call,state,rpc,write,journal,titles,listing,caps,visible,verify,attest,store,setHead:(n:number)=>{head=n;}};
 }
+it('rejects unrenderable CSS before dispatch and permits a corrected save on the same revision',async()=>{
+  const h=open(hint());
+  await h.call('read_canvas',{canvas_id:id});
+  const writer=await h.get('write_on_canvas');
+  const invalid='<style>.cv-text{color:white;font:600 176px Arial;animation:rise 1s}@keyframes rise{from{opacity:0}}</style>';
+  for(const edit of [{action:'replace',canvas_id:id,expected_version:1,html:invalid+html},
+    {...patch,changes:[{old_text:'Title',new_text:invalid}]}]) {
+    expect(await writer.execute(edit)).toMatchObject({ok:false,error:{code:'unsupported_canvas_style'}});
+  }
+  expect(h.write).not.toHaveBeenCalled();
+  expect(await writer.execute(patch)).toEqual({ok:true,output:saved});
+  expect(h.write).toHaveBeenCalledTimes(1);
+});
 it('rejects API keys, absent delegation and actor substitution before returning tools',async()=>{
   await expect(createNativeCanvasTools(new Request('https://example.invalid'),s)).rejects.toMatchObject({code:'unauthorized'});
   await expect(createNativeCanvasTools(new Request('https://example.invalid',{headers:{'x-api-key':randomBytes(32).toString('hex')}}),s)).rejects.toMatchObject({code:'unauthorized'});

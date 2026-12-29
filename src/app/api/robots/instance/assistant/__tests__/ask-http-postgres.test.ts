@@ -212,11 +212,20 @@ it('binds only explicit native Record references to the trusted submission', asy
   expect(JSON.parse(db.query("SELECT details->'ask_linked_record_ids' FROM instance_logs"))).toEqual(ids);
 });
 
-it('does not add native sources to another member’s instance, even when the instance is visible', async () => {
+it('admits visible shared instances with the requesting member, never the owner as actor', async () => {
   db.query(`UPDATE remote_instances SET user_id='${randomUUID()}' WHERE id='${instance}'`);
-  const response = await post({...base,message:`Analyze /records/${randomUUID()}`});
-  expect(response.status).toBe(403);
-  expect(await response.json()).toMatchObject({execution_started:false,error:{code:'ASK_RECORDS_REQUIRE_OWNER'}});
+  const record=randomUUID();
+  const response = await post({...base,message:`Analyze /records/${record}`});
+  expect(response.status).toBe(200);
+  expect(db.query('SELECT user_id FROM instance_logs')).toBe(user);
+  expect(JSON.parse(db.query("SELECT details->'ask_linked_record_ids' FROM instance_logs"))).toEqual([record]);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+it('cannot use a Record link to enter an invisible shared instance', async () => {
+  db.query(`UPDATE remote_instances SET user_id='${randomUUID()}' WHERE id='${instance}'`);
+  jest.mocked(assistantInstanceAccess).mockResolvedValueOnce(404);
+  expect((await post({...base,message:`Analyze /records/${randomUUID()}`})).status).toBe(404);
   expect(count('instance_logs')).toBe(0);
   expect(start).not.toHaveBeenCalled();
 });

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as openrouter from '@/lib/services/ai/openrouter';
 import * as chatRequest from '@/lib/services/ai/openrouter-chat-request';
+import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
+import { platformOpenRouterProviderCost } from '@/lib/services/billing/agent-pricing';
 import * as providerRetry from '@/lib/services/ai/provider-retry-policy';
 import * as planContext from '@/lib/services/robot-instance/plan-context-view';
 import * as zod from 'zod';
@@ -23,6 +25,8 @@ export function loadExecutorRuntime(budget?: typeof import('@/lib/services/robot
       chat: { completions: { create: () => { throw new Error('Unexpected provider I/O'); } } },
     }) },
     '@/lib/services/ai/openrouter-chat-request': chatRequest,
+    '@/lib/services/ai/customer-routing': { getExecutionRouting },
+    '@/lib/services/billing/agent-pricing': { platformOpenRouterProviderCost },
     '@/lib/services/ai/provider-retry-policy': providerRetry,
     '@/lib/services/robot-instance/plan-context-view': planContext,
     '@/lib/services/ai/customer-chat-client': { customerPlanInputLimit: () => undefined },
@@ -42,7 +46,7 @@ export function loadExecutorRuntime(budget?: typeof import('@/lib/services/robot
   const root = 'src/lib/custom-automation';
   const units: Record<string, unknown> = {};
   const entryBindings = { ...external };
-  for (const unit of ['boundary', 'vision', 'request', 'model-transport', 'tool-arguments', 'tool-effect', 'tool-turn']) {
+  for (const unit of ['boundary', 'vision', 'request', 'accepted-usage', 'model-transport', 'tool-arguments', 'tool-effect', 'tool-turn']) {
     const module = loadRuntimeModule(`${root}/executor/${unit}.ts`, { ...external, ...units });
     units[`./${unit}`] = module;
     entryBindings[`./executor/${unit}`] = module;

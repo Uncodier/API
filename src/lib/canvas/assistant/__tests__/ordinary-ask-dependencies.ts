@@ -1,4 +1,5 @@
 // Shared offline boundaries; import before loading the real Ask runtime.
+jest.mock('server-only',()=>({}));
 jest.mock('@/lib/agentbase/agents/targetEvaluator/validateResults.js',()=>({}));
 jest.mock('puppeteer',()=>({}));
 jest.mock('puppeteer-core',()=>({}));

@@ -1,4 +1,5 @@
 import { SourceRanges } from './source-ranges';
+import { checkCanvasEdit } from './render-check';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { fail, readInput, savedReceipt, snapshot, sourcePage, uuid, version, writeInput } from './contract';
@@ -40,7 +41,8 @@ export class CollectionSources {
   async validate(input:any,caps:WriteCaps) {
     const parsed=collectionWriterSchema(caps).safeParse(input);if(!parsed.success) fail('invalid_input');
     const c=parsed.data;
-    if(c.action!=='create') {
+    if(c.action==='create')checkCanvasEdit(c);
+    else {
       const sourceVersion=c.version??c.expected_version;
       if(!this.pages.seen.has(`${c.canvas_id}:${sourceVersion}`)) fail('stale_selection');
       if(c.expected_version && !this.pages.seen.has(`${c.canvas_id}:${c.expected_version}`)) fail('stale_selection');
@@ -49,6 +51,7 @@ export class CollectionSources {
       this.pages.requireRead(row,c.action==='patch'?c.changes:undefined);
       if(c.expected_version && c.expected_version!==sourceVersion)this.pages.requireRead(await exactSnapshot(this.store,this.site,c.canvas_id,c.expected_version));
       if(c.action!=='clone_version' && (!row.permissions.update || row.head_version!==c.expected_version)) fail('stale_selection');
+      checkCanvasEdit(c,row.html);
     }
     return c;
   }

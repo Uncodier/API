@@ -59,4 +59,4 @@ Typical errors: `400` missing email/name, `401` no key / no Origin, `403` missin
 
 MCP schema: [CRM tools](/mcp-server/crm).
 
-For bulk operations in an assistant chat authenticated with a user session, use `leads_bulk_operations` from the `crm` category of `tools`. That capability is not a public Leads API endpoint and is not available to API keys.
+Verified Assistant chats and authorized autonomous objectives use `leads_bulk_operations` in the `crm` category of `tools`. Objectives can preview and apply creation, assignment and status changes in consecutive batches of up to 50. Deletion and separate job commands require an interactive session. This is not a public Leads API endpoint and is not available to API keys.

@@ -4,7 +4,7 @@ import { isRequirementDiagnosticRead } from './requirement-operation';
 
 /** Selection is host-owned; model fields called recoveryPolicy are not authority. */
 export function requirementRecoveryPolicy(name: string, args: Record<string, unknown>, tools: Map<string, HarnessTool>) {
-  if (isRequirementDiagnosticRead(name, args) || (name === 'tools' && ['list', 'describe'].includes(String(args.action)))) return 'read' as const;
+  if (isRequirementDiagnosticRead(name, args) || (name === 'tools' && ['list', 'describe', 'explore'].includes(String(args.action)))) return 'read' as const;
   const target = name === 'tools' && args.action === 'call' && typeof args.name === 'string' ? args.name : name;
   if (target !== name && args.tool_origin === undefined && args.connector_id === undefined && isBoundRead(target)) return 'read' as const;
   const tool = tools.get(target);
@@ -17,6 +17,12 @@ export function requirementRecoveryPolicy(name: string, args: Record<string, unk
       parameters = nested as Record<string, unknown>;
     } catch { return 'verify_external' as const; }
   }
+  // A submitted batch can only read or commit its exact locked preview once.
+  // Do not extend this policy to provider targets, jobs or human approvals.
+  if (name==='tools' && target==='leads_bulk_operations' && args.tool_origin===undefined && args.connector_id===undefined &&
+      ['create','assign_to_me','assign_to_member','change_status'].includes(String(parameters.action)) &&
+      parameters.approved===undefined && (parameters.dry_run!==false || (typeof parameters.preview_id==='string' &&
+        Number.isSafeInteger(parameters.expected_count)))) return 'retry_safe' as const;
   const policy = typeof tool?.recoveryPolicy === 'function' ? tool.recoveryPolicy(parameters) : tool?.recoveryPolicy;
   return policy === 'inspect' || policy === 'retry_safe' ? policy : 'verify_external' as const;
 }

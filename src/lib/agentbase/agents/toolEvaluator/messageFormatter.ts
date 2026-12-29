@@ -147,6 +147,8 @@ export function validateAndNormalizeTools(tools: any[]): any[] {
         execute: nested.execute,
         handler: nested.handler,
         implementation: nested.implementation,
+        ...(tool.agent_mcp_host && { agent_mcp_host: tool.agent_mcp_host, agent_mcp_private: tool.agent_mcp_private,
+          agent_mcp_names: tool.agent_mcp_names }),
       };
       console.log(`[ToolEvaluator] Normalized tool #${index+1}:`, 
         JSON.stringify({

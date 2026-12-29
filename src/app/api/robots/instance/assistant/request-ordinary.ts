@@ -45,16 +45,23 @@ export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,prote
   let answer:Awaited<ReturnType<typeof runRequestAssistant>>|undefined;
   let ordinary: RequestCatalog | undefined;
   const result=await processAssistantTurn(context,[{role:'user',content}],undefined,{
+    pinned,
     access: {
       siteId:scope.siteId, userId:scope.userId, instanceId:scope.instanceId, actionId:scope.userMessageLogId,
       ...(!pinned && !context.hasLinkedRequirement && modules),
       adapter:turn.adapter,inspect:turn.tools, restricted:()=>ordinary?.restrictedDiscovery() ?? true,
     },
-    async execute(messages,options,plan){
-      ordinary=new RequestCatalog(options.custom_tools??[],plan,protect,pinned);
+    async execute(messages,options,plan,offerFollowup){
+      const tools = [...(options.custom_tools ?? [])];
+      ordinary=new RequestCatalog(tools,plan,protect,pinned);
+      if (offerFollowup) tools.push(ordinary.privateFollowupTool());
       answer=await runRequestAssistant({...turn,messages,ordinary,
         context:{...context,systemPrompt:`${options.system_prompt}\n${toolDataInstruction}${pinned ? '\nA resource is selected. Inspect its authorized context through tools before acting. Do not substitute another target.' : ''}`}});
       logged=ordinary.settled();
+      if (ordinary.requestedFollowup()) {
+        await turn.assertActive();
+        return {privateFollowupRequested:true};
+      }
       // No document message or tool argument crosses the executor boundary.
       return {text:answer.text,messages:answer.continuation??[],isDone:true};
     },

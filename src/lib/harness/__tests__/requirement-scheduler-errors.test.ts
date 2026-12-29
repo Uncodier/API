@@ -1,8 +1,27 @@
 const mockRpc = jest.fn();
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { rpc: mockRpc } }));
-import { claimRequirementRun } from '../requirement-scheduler';
+import { assertRequirementRun, claimRequirementRun, sharedRequirementAssets } from '../requirement-scheduler';
+import { randomUUID } from 'node:crypto';
 
 beforeEach(() => mockRpc.mockReset());
+
+it('revalidates the exact scheduled actor, attachment page and revocation without changing terminal cleanup',async()=>{
+  const run={siteId:randomUUID(),userId:randomUUID(),instanceId:randomUUID(),sessionId:randomUUID(),
+    requirementId:randomUUID(),runId:randomUUID(),executionGeneration:2};
+  const asset={id:randomUUID(),instance_id:run.instanceId,site_id:run.siteId};
+  mockRpc.mockResolvedValueOnce({data:{state:'shared'}}).mockResolvedValueOnce({data:{state:'shared',assets:[asset]}})
+    .mockResolvedValueOnce({data:{state:'shared',assets:[{...asset,site_id:randomUUID()}]}})
+    .mockResolvedValueOnce({data:{state:'denied'}}).mockResolvedValueOnce({data:true});
+  const onAccess=jest.fn();
+  await assertRequirementRun(run,false,onAccess);
+  expect(onAccess).toHaveBeenCalledWith('shared');
+  await expect(sharedRequirementAssets(run,200)).resolves.toEqual([asset]);
+  expect(mockRpc).toHaveBeenNthCalledWith(2,'assert_requirement_runner_actor',expect.objectContaining({p_user_id:run.userId,p_asset_offset:200}));
+  await expect(sharedRequirementAssets(run,400)).rejects.toMatchObject({code:'execution_check_failed'});
+  await expect(assertRequirementRun(run)).rejects.toMatchObject({code:'instance_access_denied'});
+  await assertRequirementRun(run,true);
+  expect(mockRpc).toHaveBeenLastCalledWith('assert_agent_requirement_run',expect.objectContaining({p_allow_terminal:true}));
+});
 
 const observer = () => ({ claimStages: jest.fn(), claimFailure: jest.fn() });
 function timedReply(reply: unknown) {

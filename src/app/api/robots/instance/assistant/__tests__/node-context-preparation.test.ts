@@ -1,4 +1,4 @@
-jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn() } }));
+jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn(), rpc: jest.fn() } }));
 jest.mock('workflow', () => ({ getStepMetadata: jest.fn() }));
 jest.mock('@/lib/services/robot-instance/assistant-recovery', () => ({ assertAssistantRecoveryActive: jest.fn() }));
 jest.mock('@/lib/services/workflow-robot/procurement-access', () => ({
@@ -36,6 +36,7 @@ import { assertAssistantRecoveryActive } from '@/lib/services/robot-instance/ass
 import { canReadProcurementWorkflowInstanceAsActor } from '@/lib/services/workflow-robot/procurement-access';
 import { MOTION_DESIGN_INSTRUCTION } from '../motion-design-instruction';
 import { userMessageWithHostScreen } from '../host-screen';
+import { loadAssistantRequirementContext } from '../requirement-context';
 import { isPlainPlanControlContext } from '../plan-control-admission';
 
 const INSTANCE = 'instance-1';
@@ -218,6 +219,35 @@ it('preserves owned background and assets without loading a second copy of the t
   expect(context.systemPrompt).toContain('requirement_plan/requirement_progress');
   expect(context.systemPrompt).not.toContain('MUST call instance_plan with action="create"');
   expect(context.systemPrompt).toContain('SKILL DISCOVERY');
+});
+
+it.each(['shared','denied','inactive','unavailable','different actor','different instance','different site','different requirement'])('binds the scheduled objective to the actual runner actor: %s',async mode=>{
+  const run={instanceId:INSTANCE,siteId:SITE,userId:'objective-user',requirementId:'objective',runId:'run',executionGeneration:2,sessionId:'session'};
+  if (mode==='different actor') run.userId=USER;
+  if (mode==='different instance') run.instanceId='unrelated';
+  if (mode==='different site') run.siteId='another';
+  if (mode==='different requirement') run.requirementId='another';
+  const rpc=jest.mocked(supabaseAdmin.rpc);
+  rpc.mockResolvedValueOnce((mode==='unavailable'?{error:{code:'offline'}}:{data:{state:mode}}) as never);
+  const preparing=prepareAssistantContext(INSTANCE,'Import into CRM',SITE,'objective-user',[],false,
+    undefined,undefined,undefined,undefined,1,undefined,undefined,undefined,undefined,
+    {requirementId:'objective',run,assertActive:jest.fn(async()=>{})});
+  if (mode!=='shared') {
+    if (mode==='denied') await expect(preparing).rejects.toMatchObject({code:'instance_access_denied'});
+    else await expect(preparing).rejects.toThrow();
+    expect(InstanceAssetsService.getAssetsContext).not.toHaveBeenCalled();
+    expect(loadAssistantAgentContext).not.toHaveBeenCalled();
+    return;
+  }
+  const context=await preparing;
+  expect(rpc).toHaveBeenCalledWith('assert_requirement_runner_actor',{p_instance_id:INSTANCE,p_site_id:SITE,
+    p_user_id:'objective-user',p_requirement_id:'objective',p_generation:2,p_run_id:'run',p_session_id:'session'});
+  expect(context.executionOptions).toMatchObject({user_id:'objective-user',instance_id:INSTANCE,requirement_id:'objective'});
+  expect(loadAssistantAgentContext).toHaveBeenCalledWith(SITE,'objective-user',INSTANCE);
+  expect(InstanceAssetsService.getAssetsContext).toHaveBeenCalledWith(INSTANCE,expect.any(Function));
+  expect(buildHistory).not.toHaveBeenCalled();
+  expect(loadAssistantRequirementContext).not.toHaveBeenCalled();
+  expect(supabaseAdmin.from).not.toHaveBeenCalledWith('instance_plans');
 });
 
 it('prepares direct work without imposing a plan, skill lookup or environment', async () => {

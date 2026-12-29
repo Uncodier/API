@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { renderGuidance } from './render-check';
 import { z } from 'zod';
 import { captionWrite, speechInput, speechDescription, combinedSource, toolParameters, captionWriter, type StagedCaptions } from './caption-edit';
 import { retryFingerprint, verifySpeechRetry } from './speech-retry';
@@ -198,7 +199,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         if(!s.row || s.row.canvas_id!==a.canvas_id || s.row.version!==a.version)fail('stale_selection');return evidence.read(a,hint?.view.playhead_ms);
       }},
       {name:'transcribe_canvas_video',description:speechDescription,schema:speechInput,allowed:s=>!speechAttempted && canTranscribe(s),run:transcribe},
-      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version. Read the pinned, uniquely resolved or sole active Canvas first. After staging speech only apply_captions is allowed; read the complete source and include additional changes in that same save. Only explicit requests may create, clone or restore.',
+      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version. Read the pinned, uniquely resolved or sole active Canvas first. After staging speech only apply_captions is allowed; read the complete source and include additional changes in that same save. Only explicit requests may create, clone or restore.'+renderGuidance,
         schema:captions?captionWrite:canTranscribe(initial) && !speechAttempted?captionWriter:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,
         run:(a,s)=>{
           if(a.action==='apply_captions')return saveCaptions(a,s);

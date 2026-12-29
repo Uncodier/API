@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { fail, writeInput } from './contract';
+import { applyChanges } from './render-check';
 import { captionSource, workspaceClip, type mapSpeech } from './timed-captions';
 
 export const speechInput=z.object({
@@ -27,13 +28,7 @@ export function toolParameters(schema:z.ZodTypeAny):Record<string,any> {
 }
 
 export function combinedSource(row:{html:string},input:z.infer<typeof captionWrite>,captions:StagedCaptions,layers:string[],operation:string) {
-    let source=row.html;
-    for(const {old_text,new_text} of input.changes??[]) {
-      const pos=source.indexOf(old_text);
-      if(pos<0 || source.lastIndexOf(old_text)!==pos)fail('patch_conflict');
-      source=source.slice(0,pos)+new_text+source.slice(pos+old_text.length);
-      if(Buffer.byteLength(source)>262144)fail('payload_too_large');
-    }
+    const source=applyChanges(row.html,input.changes??[]);
     const original=workspaceClip(row.html,captions.layer,layers),edited=workspaceClip(source,captions.layer,layers);
     if(row.html.slice(original.clip.range.start,original.clip.range.end)!==source.slice(edited.clip.range.start,edited.clip.range.end))fail('invalid_binding');
     return captionSource(edited.doc,captions.lines,captions.style,operation);

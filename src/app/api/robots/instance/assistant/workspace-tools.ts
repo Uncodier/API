@@ -18,6 +18,7 @@ export function createAssistantWorkspaceTools(scope: AssistantWorkspaceScope, as
   const descriptor = { ref: { provider: 'vercel', id: 'unconnected', root: WORKSPACE_ROOT } } as Workspace;
   return createWorkspaceTools(descriptor).map(definition => ({
     name: definition.name,
+    requestOperation: () => fileReads.has(definition.name) ? 'independent-read' as const : undefined,
     description: `${definition.description} Connects on demand. On a requirement-owned workspace only read_files/list_files/search inspect its saved snapshot; writes remain with the requirement owner.`,
     parameters: definition.parameters,
     async execute(raw: Record<string, unknown>) {

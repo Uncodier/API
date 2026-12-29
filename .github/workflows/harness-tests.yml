@@ -28,6 +28,8 @@ jobs:
       # Providers and sandboxes are faked; DB tests use PGlite or isolated local PostgreSQL.
       # Migrations run only on disposable test DBs, never production; no live probes or credentials.
       - run: npm run test:dependencies
+      - run: npm run platform:manifest -- --check
+      - run: npm run test:ai -- --runTestsByPath src/app/api/agents/tools/router/__tests__/platform-discovery.test.ts
       - run: npm run test:upgrade-regressions
       - run: npm run test:mcp
       - run: npm run test:voice

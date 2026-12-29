@@ -7,7 +7,7 @@ import type { RequirementContext, RequirementRun } from './requirement-types';
 import { CAPABILITY_MANIFEST } from './capabilities';
 
 /** Repository/runtime configuration comes from existing product records, not a manual V2 profile. */
-export async function buildRequirementProfile(run: RequirementRun, context: RequirementContext): Promise<{
+export async function buildRequirementProfile(run: RequirementRun, context: RequirementContext, sharedRunner = false): Promise<{
   profile: HostProfile; repository: { url: string; ref?: string }; branch: string;
 }> {
   const req = context.requirement;
@@ -38,8 +38,10 @@ export async function buildRequirementProfile(run: RequirementRun, context: Requ
     } catch { /* Malformed historical links cannot replace the repository binding. */ }
   }
   const environment: Record<string, string> = {};
-  const { data: secrets, error } = await supabaseAdmin.from('site_secrets').select('name,encrypted_value')
-    .eq('site_id', run.siteId).or(`instance_id.is.null,instance_id.eq.${run.instanceId}`);
+  // The objective's workspace must not inherit a different instance owner's configuration.
+  const scopedSecrets = supabaseAdmin.from('site_secrets').select('name,encrypted_value').eq('site_id', run.siteId);
+  const { data: secrets, error } = await (sharedRunner ? scopedSecrets.is('instance_id', null)
+    : scopedSecrets.or(`instance_id.is.null,instance_id.eq.${run.instanceId}`));
   if (error) throw new Error('Requirement runtime configuration unavailable');
   for (const secret of secrets || []) {
     if (!/^[A-Z][A-Z0-9_]*$/.test(secret.name) || /^(?:APPS_|SUPABASE_|NEXT_PUBLIC_APPS_|NEXT_PUBLIC_SUPABASE_|API_KEY$|PATH$|HOME$|NODE_OPTIONS$|GIT_|GITHUB_|VERCEL_|AWS_|OPENROUTER_)/.test(secret.name) ||

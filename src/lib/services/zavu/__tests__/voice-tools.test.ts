@@ -1,3 +1,5 @@
+import { activeAssignments } from '../../agents/mcp-assignments';
+jest.mock('../../agents/mcp-assignments', () => ({ activeAssignments: jest.fn() }));
 jest.mock("../agent-client", () => ({
   listAgentTools: jest.fn(),
   upsertAgentTool: jest.fn(),
@@ -24,6 +26,7 @@ describe("syncVoiceTools", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(activeAssignments).mockResolvedValue(new Set(getCustomerSupportToolDefinitions().map(t => t.name)));
     webhookSecret = randomBytes(24).toString("hex");
     process.env = {
       ...originalEnv,
@@ -69,6 +72,7 @@ describe("syncVoiceTools", () => {
   it("replaces existing Voice tools with the Customer Support catalog", async () => {
     const tools = await syncVoiceTools({
       agentId: "agent_1",
+      localAgentId: 'local-agent',
       siteId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       webhookSecret,
     });
@@ -156,7 +160,7 @@ describe("syncVoiceTools", () => {
         })),
       })),
     }));
-    const tools = await syncVoiceTools({ agentId: "agent_1", siteId: "site-1", webhookSecret });
+    const tools = await syncVoiceTools({ agentId: "agent_1", localAgentId: 'local-agent', siteId: "site-1", webhookSecret });
     expect(tools.map((tool) => tool.name)).toEqual(getCustomerSupportVoiceToolDefinitions().map((tool) => tool.name));
     expect(tools).toHaveLength(19);
     const catalog = tools.find((tool) => tool.name === "catalog_commerce")!;
@@ -279,11 +283,19 @@ describe("syncVoiceTools", () => {
     expect(prompt).not.toContain("First silently call get_call_context");
   });
 
+  it('disables all unassigned native tools but preserves voice utilities', async () => {
+    jest.mocked(activeAssignments).mockResolvedValueOnce(new Set());
+    const tools = await syncVoiceTools({ agentId: 'agent_1', localAgentId: 'local-agent', siteId: 'site-1', webhookSecret });
+    expect(tools.find(t => t.name === 'calendars')?.enabled).toBe(false);
+    expect(tools.find(t => t.name === 'get_call_context')?.enabled).toBe(true);
+  });
+
   it("does not remove unmanaged tools when managed tool registration fails", async () => {
     mockUpsertAgentTool.mockRejectedValueOnce(new Error("Registration failed"));
 
     await expect(syncVoiceTools({
       agentId: "agent_1",
+      localAgentId: 'local-agent',
       siteId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       webhookSecret,
     })).rejects.toThrow("Registration failed");

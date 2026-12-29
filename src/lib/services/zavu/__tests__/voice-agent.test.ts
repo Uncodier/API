@@ -143,7 +143,7 @@ describe("fitZavuSystemPrompt", () => {
       configuration: {
         contextFiles: [{ id: "asset-2", name: "Policy.txt", path: "policy.txt" }],
       },
-    });
+    }, { voiceTools: (await import('../voice-tool-catalog')).getCustomerSupportVoiceToolDefinitions('site-1') });
 
     expect(mockAppendAgentFiles).toHaveBeenCalledWith("Base background", [
       { id: "asset-1", name: "FAQ.md", file_path: "faq.md" },

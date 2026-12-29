@@ -18,7 +18,7 @@ const leadDraft = z.object({
   status: leadStatus.default('new'),
 }).strict().refine(lead => lead.email || lead.phone, 'Each lead requires an email or phone.');
 
-export const leadBulkSchema = z.object({
+const fields = z.object({
   action: z.enum([...operations.options, ...jobCommands]),
   operation: operations.optional().describe('Operation for job_open or job_select.'),
   selection_filter: z.union([z.object({ all: z.literal(true) }).strict(), z.object({ status: leadStatus }).strict()])
@@ -36,7 +36,20 @@ export const leadBulkSchema = z.object({
   preview_id: z.string().uuid().optional().describe('Required to apply. Use the exact preview_id returned for this batch; reuse it to reconcile a retry.'),
   expected_count: jobCount.optional().describe('Required to apply (use matched_count), or to seal and submit a job (use total_count).'),
   thought_process: z.string().optional(), // Added by the assistant router, not persisted.
-}).strict().superRefine((input, ctx) => {
+}).strict();
+
+export const delegatedOperations = ['create','assign_to_me','assign_to_member','change_status'] as const;
+export const delegatedLeadParameters = zodToJsonSchema(fields.pick({action:true,leads:true,lead_ids:true,
+  assignee_id:true,status:true,dry_run:true,preview_id:true,expected_count:true,thought_process:true}).extend({
+  action:z.enum(delegatedOperations),
+  assignee_id:fields.shape.assignee_id.describe('Team member user UUID for assign_to_member only.'),
+  status:fields.shape.status.describe('New status for change_status only.'),
+  leads:fields.shape.leads.describe('Up to 50 drafts with name and email or phone.'),
+  lead_ids:fields.shape.lead_ids.describe('Up to 50 distinct accessible lead IDs.'),
+  expected_count:fields.shape.expected_count.describe('Exact matched_count of the preview, required to apply.'),
+}),{$refStrategy:'none'});
+
+export const leadBulkSchema = fields.superRefine((input, ctx) => {
   const issue = (field: string, message: string) => ctx.addIssue({ code: 'custom', path: [field], message });
   if (input.approved && input.action !== 'job_submit' && (input.action !== 'delete' || input.dry_run)) issue('approved', 'Only for applying a deletion.');
   if (input.action.startsWith('job_')) {

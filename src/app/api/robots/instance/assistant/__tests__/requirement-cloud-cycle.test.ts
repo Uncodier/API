@@ -50,6 +50,18 @@ function fixture() {
 
 beforeEach(() => jest.clearAllMocks());
 
+test.each(['cloud','workspace'] as const)('a confirmed instance denial pauses %s before starting the worker, not another retry',async environment=>{
+  const f=fixture(), execute=jest.fn(), evaluateBudget=jest.fn();
+  const runtime=cycleRuntime({store:f.store,environment,execute,evaluateBudget,
+    assertRun:async()=>{throw new AssistantExecutionBoundaryError('instance_access_denied');}});
+  expect(await runtime.run(f.run)).toMatchObject({status:'paused'});
+  expect(runtime.finish).toHaveBeenCalledWith(f.run,'paused','assistant_execution_instance_access_denied',
+    expect.stringContaining('execution access'),undefined);
+  expect(execute).not.toHaveBeenCalled();
+  expect(evaluateBudget).not.toHaveBeenCalled();
+  expect(f.store.load).not.toHaveBeenCalled();
+});
+
 test('R7: only an acknowledged running session can transfer; losing the reply never triggers a second finish', async () => {
   const f = fixture();
   const runtime = cycleRuntime({ store: f.store, environment: 'cloud', execute: runCloudRequirementCycle });
@@ -396,6 +408,8 @@ test('direct cloud catalog descriptors dispatch through the canonical boundary e
     realTools.createCloudFileTools(scope, assertActive, { ...options, store: { write } as any }));
   const { routeTools } = loadRuntimeModule<typeof import('@/app/api/agents/tools/router/assistantProtocol')>(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      './router-wire': jest.requireActual('@/app/api/agents/tools/router/router-wire'),
+      '@/lib/tools/platform-knowledge': jest.requireActual('@/lib/tools/platform-knowledge'),
       '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
       '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),

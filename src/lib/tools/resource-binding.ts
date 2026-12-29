@@ -15,7 +15,7 @@ export type ResourceScope = {siteId:string; instanceId:string; actorId:string; a
 export interface ResourceRegistration {
   binding: string;
   parse(raw:unknown): unknown;
-  operation(name:string): Exclude<RequestOperation,'independent-read'>;
+  operation(name:string): Exclude<RequestOperation,'independent-read'|'independent-write'>;
   open(request:Request,scope:ResourceScope,target:unknown):Promise<ResourceSession>;
   notice?(receipt:ResourceReceipt):string;
 }

@@ -2,6 +2,7 @@ import { captionWrite, combinedSource, speechInput, type StagedCaptions } from '
 import { workspaceClip, workspaceVideos } from './timed-captions';
 import type { LiveOptions } from './live-speech';
 import { SourceRanges } from './source-ranges';
+import { checkCanvasEdit } from './render-check';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { resolveCanvasSelection } from '../resolve-selection';
@@ -170,6 +171,7 @@ export class ScreenSession {
       if(s?.kind!=='canvas' || parsed.data.canvas_id!==s.id || !current?.permissions.update) fail('forbidden');
       if(!allowed.has('write_on_canvas') || parsed.data.expected_version!==current.version) throw new ScreenError('version_conflict',current.head_version);
       this.reads.requireRead(current,parsed.data.action==='patch'?parsed.data.changes:undefined);
+      checkCanvasEdit(parsed.data,current.html);
       command=parsed.data;
     }
     return {command,current};

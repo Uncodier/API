@@ -1,4 +1,6 @@
 import { redactRuntimeSecrets } from '@/app/api/cron/shared/runtime-log-context';
+import type { RequirementRun } from '@/lib/harness/requirement-types';
+import type { RequirementCommandSource } from '@/lib/services/requirement-command';
 
 /** Current server-owned work, not part of the serializable provenance below.
  * Resource adapters must still verify their own grants and the active owner. */
@@ -8,8 +10,30 @@ export type ToolRun = {
   stepId: string;
   owner: string;
   generation: number;
+  /** Live lease supplied only by the canonical requirement session. */
+  requirement?: { run: Readonly<RequirementRun>; lease: string };
   assertActive(): Promise<void>;
 };
+
+export type BusinessToolHost = RequirementCommandSource | {
+  run: Readonly<RequirementRun>; lease: string; assertActive(): Promise<void>;
+};
+
+/** Equivalent business operations use the same factory. Host-specific proof is
+ * not interchangeable: a workflow ID, plan or a chat flag alone grants nothing. */
+export function businessToolHost(scope: { siteId: string; userId?: string; instanceId: string; requirementId?: string },
+  action?: RequirementCommandSource, work?: ToolRun): BusinessToolHost | undefined {
+  const { siteId, userId, instanceId, requirementId } = scope;
+  if (!userId) return;
+  if (action) return !work && action.siteId === siteId && action.userId === userId && action.instanceId === instanceId && action.actionId
+    ? { ...action } : undefined;
+  if (work?.host !== 'requirement' || !work.requirement || work.stepId !== '' || typeof work.assertActive !== 'function') return;
+  const { run, lease } = work.requirement;
+  if (!lease || !requirementId || run.siteId !== siteId || run.instanceId !== instanceId || run.userId !== userId ||
+      run.requirementId !== requirementId || run.runId !== work.owner || run.sessionId !== work.workId ||
+      run.executionGeneration !== work.generation) return;
+  return { run: { ...run }, lease, assertActive: work.assertActive };
+}
 
 /** Private provenance, never tool arguments, model output, or lookup authority. */
 export type ToolExecutionContext = {

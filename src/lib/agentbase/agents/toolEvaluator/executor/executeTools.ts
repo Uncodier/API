@@ -262,7 +262,7 @@ async function executeCustomApiTool(toolName: string, args: any): Promise<any> {
 export async function executeTools(
   functionCalls: FunctionCall[],
   toolsMap: ToolsMap,
-  context?: { site_id?: string; command_id?: string; metadata?: Record<string, any> }
+  context?: { site_id?: string; command_id?: string; metadata?: Record<string, any>; messageCommand?: boolean }
 ): Promise<ToolExecutionResult[]> {
   const executionStartTime = Date.now();
   
@@ -322,6 +322,30 @@ export async function executeTools(
         results.push({ id: callId, function_name: functionName, arguments: functionArgs,
           status: failed ? 'error' : 'success', output, error: failed ? 'This support operation is unavailable.' : null });
         continue;
+      }
+
+      // Check message assignments before map/custom/native fallbacks, even for
+      // aliases or a stale in-memory function from an earlier command stage.
+      if (context?.messageCommand) {
+        const { memberOnly } = await import('@/lib/services/agents/mcp-catalog');
+        const [base, action, ...extra] = functionName.split('.');
+        if (base === 'tools' || hasMcpNativeTool(base) || memberOnly(base)) {
+          if (extra.length || (action && parsedArgs.action && parsedArgs.action !== action)) throw new Error('Invalid tool action.');
+          const { executeAssignedTool } = await import('@/lib/services/agents/mcp-runtime');
+          let output;
+          try {
+            output = await executeAssignedTool(context.command_id, context.site_id, base,
+              action ? { ...parsedArgs, action } : parsedArgs);
+          } catch (error: any) {
+            results.push({ id: callId, function_name: functionName, arguments: functionArgs,
+              status: 'error', error: error.message || 'Tool unavailable', output: error.result ?? null });
+            continue;
+          }
+          const failed = output?.success === false || output?.ok === false;
+          results.push({ id: callId, function_name: functionName, arguments: functionArgs, output,
+            status: failed ? 'error' : 'success', error: failed ? 'Tool reported failure' : null });
+          continue;
+        }
       }
 
       // On task lists command_id is an explicit query filter, not execution metadata.

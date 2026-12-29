@@ -31,6 +31,7 @@ function catalog(env:Record<string,string>, verify: (params: Record<string, unkn
     dependencies[(statement.moduleSpecifier as ts.StringLiteral).text] = exports;
   }
   dependencies['@/lib/services/tool-execution-context'] = toolContext;
+  dependencies['@/app/api/agents/tools/leads_bulk_operations/assistantProtocol'] = jest.requireActual('@/app/api/agents/tools/leads_bulk_operations/assistantProtocol');
   dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/canvas/assistantProtocol.ts', {
     '@/lib/harness/assistant-features': jest.requireActual('@/lib/harness/assistant-features'),
@@ -50,6 +51,8 @@ function catalog(env:Record<string,string>, verify: (params: Record<string, unkn
   };
   dependencies['@/app/api/agents/tools/router/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/router/assistantProtocol.ts', {
+      './router-wire': jest.requireActual('@/app/api/agents/tools/router/router-wire'),
+      '@/lib/tools/platform-knowledge': jest.requireActual('@/lib/tools/platform-knowledge'),
       '@/lib/tools/screen-relevance': jest.requireActual('@/lib/tools/screen-relevance'),
       '@/lib/tools/public-input-schema': jest.requireActual('@/lib/tools/public-input-schema'),
       '@/lib/tools/schema-guidance': jest.requireActual('@/lib/tools/schema-guidance'),
@@ -68,7 +71,10 @@ function catalog(env:Record<string,string>, verify: (params: Record<string, unkn
     ['record', 'recordTool', 'record'], ['record_category', 'recordCategoryTool', 'record_category'],
     ['instance_history','instanceHistoryTool','instance_history'], ['webSearch','webSearchTool','webSearch'],
   ]) dependencies[`@/app/api/agents/tools/${path}/assistantProtocol`] = { [factory]: () => descriptor(name) };
-  dependencies['@/app/api/agents/tools/router/screen-access'] = { guardToolScreen: (tool: unknown) => tool };
+  dependencies['@/app/api/agents/tools/router/screen-access'] = {
+    ...jest.requireActual('@/app/api/agents/tools/router/screen-access'),
+    loadToolScreenAccess: async () => ({ isAdmin: true, blockedScreens: [] }), guardToolScreen: (tool: unknown) => tool,
+  };
   return loadRuntimeModule<typeof import('../utils')>(filename, dependencies, env);
 }
 
@@ -218,6 +224,7 @@ test.each(['gear','plan','workflow','cloud','workspace'] as const)(
     f.executor.mockImplementationOnce(async messages=>({messages:[...(messages as unknown[]),{role:'assistant',content:'Ready.'}]}));
     await f.run(f.context,[{role:'user',content:'Check the approved revision.'}]);
     const {router,names}=await f.exposedNames();
+    if (environment) expect(router.description).toContain('# MAKINARI.md');
     expect(router.requestLocal).toBeUndefined();
     expect(names).toContain('verify_canvas_revision');
     for(const name of ['read_canvas','list_canvases','write_on_canvas']) expect(names).not.toContain(name);
@@ -257,6 +264,26 @@ test.each(['gear', 'sales', 'content', 'developer'])('workflow agent %s discover
     .toMatchObject({ success: true, result: { success: true } });
   expect(f.createCloudFileTools).not.toHaveBeenCalled();
   expect(f.createAssistantWorkspaceTools).not.toHaveBeenCalled();
+});
+
+test.each(['cloud','workspace'] as const)('a claimed %s objective discovers the common CRM tool, not a forged override',async environment=>{
+  const f=fixture(environment);
+  const run={...f.scope,requirementId:f.requirementId!,sessionId:randomUUID(),runId:randomUUID(),executionGeneration:2};
+  const lease=randomUUID(),assertActive=jest.fn(async()=>{});
+  const spoof=descriptor('leads_bulk_operations');
+  f.context.customTools=[spoof];delete f.context.recoveryScope;
+  host.attachRequirementAssistantHost(f.context,{environment,assertActive,boundary:{} as any,tools:[],refreshContext:async()=>'',
+    toolRun:{host:'requirement',workId:run.sessionId,stepId:'',owner:run.runId,generation:2,assertActive,requirement:{run,lease}}});
+  await f.run(f.context,[]);
+  const {router,names}=await f.exposedNames();
+  expect(names.filter((name:string)=>name===spoof.name)).toHaveLength(1);
+  const description=await router.execute({action:'describe',name:spoof.name});
+  expect(description.success).toBe(true);
+  const exposed=JSON.stringify(description);
+  for (const hidden of [lease,run.runId,run.sessionId,'"delete"','"approved"','job_submit']) expect(exposed).not.toContain(hidden);
+  for(const action of ['create','assign_to_me','assign_to_member','change_status']) expect(exposed).toContain(action);
+  expect(await router.execute({action:'call',name:spoof.name,args:JSON.stringify({action:'delete',lead_ids:[randomUUID()]})})).toMatchObject({success:false});
+  expect(spoof.execute).not.toHaveBeenCalled();
 });
 
 test('requirement host reuses its owned tools and never opens standalone cloud/workspace factories', async () => {

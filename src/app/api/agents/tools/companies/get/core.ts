@@ -5,9 +5,14 @@ export async function getCompaniesCore(filters: {
   search?: string;
   limit?: number;
   offset?: number;
-}) {
+}, linkedSiteId?: string) {
   try {
-    let query = supabaseAdmin.from('companies').select('*');
+    // Companies are global. A conversational lookup can only return companies
+    // linked to this tenant, and must not include their unrelated lead details.
+    let query = linkedSiteId
+      ? supabaseAdmin.from('companies').select('id,name,industry,website,leads!leads_company_id_fkey!inner()')
+          .eq('leads.site_id', linkedSiteId)
+      : supabaseAdmin.from('companies').select('*');
 
     if (filters.company_id) {
       query = query.eq('id', filters.company_id);

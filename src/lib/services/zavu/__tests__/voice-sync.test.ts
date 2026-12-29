@@ -59,6 +59,7 @@ describe("syncConnectedCustomerSupportVoiceAgent", () => {
     );
     mockSyncAgent.mockResolvedValue({
       agent: { id: "agent_1", enabled: false },
+      localAgentId: 'local-agent',
       webhookSecret: "whsec_test",
       shouldEnable: true,
       previousEnabled: true,
@@ -124,6 +125,7 @@ describe("syncConnectedCustomerSupportVoiceAgent", () => {
     });
     expect(mockSyncTools).toHaveBeenCalledWith({
       agentId: "agent_1",
+      localAgentId: 'local-agent',
       siteId: "site-1",
       webhookSecret: "whsec_test",
     });

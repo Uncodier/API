@@ -115,7 +115,7 @@ export class BoundToolSet {
     readonly inspect: () => Promise<RoutedTool[]>,
     readonly local?: {
       restricted(): boolean;
-      operation(name: string): Exclude<RequestOperation, 'independent-read'>;
+      operation(name: string): Exclude<RequestOperation, 'independent-read' | 'independent-write'>;
     },
   ) {
     this.siteId = scope.siteId;
@@ -139,7 +139,7 @@ export function matchesScreenHost(name: string, screen: string): boolean {
 }
 
 /** A private catalog must not advertise unrelated tools or a model-selectable host. */
-export function routerContract(schemaGuidance: string, host?: string) {
+export function routerContract(schemaGuidance: string, host?: string, platformMap = '') {
   const description = host ? [
     'Discover and call the authorized operations for this request. Use list for all names or search for a literal keyword. Both return summaries only.',
     schemaGuidance,
@@ -154,10 +154,10 @@ export function routerContract(schemaGuidance: string, host?: string) {
     'Core planning, sandbox, requirement and skill tools are NOT routed here. Call them only if present in the direct tool list.',
   ].join('\n');
 
-  const actions = ['list', 'search', 'describe', 'call'];
+  const actions = ['list', 'search', 'describe', 'call', ...(platformMap ? ['explore'] : [])];
   return {
     name: 'tools',
-    description,
+    description: description + platformMap,
     argumentPolicy: { publicEnums: { 'arguments.action': actions } },
     parameters: {
       type: 'object',
@@ -165,7 +165,8 @@ export function routerContract(schemaGuidance: string, host?: string) {
         action: {
           type: 'string',
           enum: [...actions],
-          description: 'Native tools: search/list for an unknown name; describe a known name with a missing or partial schema; call with a complete schema.',
+          description: 'Native tools: search/list for an unknown name; describe a known name with a missing or partial schema; call with a complete schema.' +
+            (platformMap ? ' Use explore with either screen or query for related native tools and UI topics, not for provider accounts.' : ''),
         },
         name: {
           type: 'string',

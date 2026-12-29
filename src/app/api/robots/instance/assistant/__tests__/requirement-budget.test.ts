@@ -95,7 +95,7 @@ test('real SQL finish freezes admission failures without changing budget or over
       await db.exec(migration.slice(migration.indexOf('CREATE OR REPLACE FUNCTION public.finish_agent_requirement_cycle('),migration.indexOf('REVOKE ALL ON FUNCTION public.claim_agent_requirement_run_before_commands')));
       await db.query("INSERT INTO requirements(id,site_id,budget,status,metadata,cron_lock_run_id,cron_lock_active) VALUES($1,$2,-1,'in-progress',$3,'owned',true)",[rid,site,{runner_instance_id:iid,requirement_execution_generation:'2'}]);
       await db.query("INSERT INTO harness_requirement_runs(requirement_id,session_id,generation,next_run_at) VALUES($1,$2,2,now())",[rid,sid]);
-      for (const reason of ['requirement_budget_configuration_invalid','requirement_budget_evaluation_unavailable','sandbox_credits_required','sandbox_reconciliation_required']) {
+      for (const reason of ['assistant_execution_instance_access_denied','requirement_budget_configuration_invalid','requirement_budget_evaluation_unavailable','sandbox_credits_required','sandbox_reconciliation_required']) {
         assert.equal((await db.query("SELECT finish_agent_requirement_cycle($1,'owned',2,$2,'paused',$3,'Safe failure') AS value",[rid,sid,reason])).rows[0].value,true);
         const row=(await db.query('SELECT budget::text AS budget,status,cron_lock_run_id,cron_lock_active FROM requirements')).rows[0];
         assert.deepEqual(row,{budget:'-1',status:'blocked',cron_lock_run_id:null,cron_lock_active:false});
