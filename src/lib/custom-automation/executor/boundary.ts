@@ -42,12 +42,13 @@ class OpenRouterBillingError extends Error {
   }
 }
 
-export async function settleCompletion(siteId: string | undefined, eventId: string, usage: unknown, generationId?: string, model?: string) {
+export async function settleCompletion(siteId: string | undefined, eventId: string, usage: unknown, generationId?: string, model?: string,
+  receipt?: {context:string;message_id:string;session_id:string}) {
   if (!siteId) return;
   try {
     const { chargeOpenRouterUsage } = await import('@/lib/services/billing/openrouter-usage-billing');
     await chargeOpenRouterUsage({ siteId, eventId, usage, generationId,
-      metadata: { model, context: 'custom-automation' } });
+      metadata: { model, context: 'custom-automation', ...receipt } });
   } catch {
     throw new OpenRouterBillingError();
   }

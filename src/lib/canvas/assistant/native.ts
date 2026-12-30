@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { renderGuidance } from './render-check';
+import { CanvasPreview, previewDescription, previewInput } from './preview';
 import { z } from 'zod';
 import { captionWrite, speechInput, speechDescription, combinedSource, toolParameters, captionWriter, type StagedCaptions } from './caption-edit';
 import { retryFingerprint, verifySpeechRetry } from './speech-retry';
@@ -53,6 +54,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   if(bound && link && (bound.id!==link.id || (link.version!==undefined && bound.version!==link.version)))fail('stale_selection');
   const readOnly=!!scope.context?.readOnly || link?.version!==undefined;
   const sources=new NativeSources(store,site,bound,link), evidence=new MediaEvidence(store,site);
+  const preview=new CanvasPreview();
   const assetRefs=[...new Set(hint?.selection.flatMap(s=>s.kind==='asset'?[s.id]:[])??[])];
   const layers=hint?.selection.flatMap(s=>s.kind==='asset'?[]:[s.kind==='layer'?s.id:s.layer_id])??[];
   let committed:Receipt|undefined,writeTried=false,dispatching=false,speechAttempted=false;
@@ -97,6 +99,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     if(Buffer.byteLength(JSON.stringify(c))>524288)fail('payload_too_large');return {c,title};
   }
   async function write(raw:unknown) {
+    preview.clear();
     if(writeTried)fail('forbidden');
     const {c,title}=await validateWrite(raw);
     if(writeTried)fail('forbidden');writeTried=true;
@@ -118,6 +121,12 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     return {...r};
   }
   type State=Awaited<ReturnType<typeof authorize>>;
+  async function previewTarget(s:State,draft:boolean){
+    const row=committed?await sources.row(committed.canvas_id,committed.version):s.row;
+    const writable=!writeTried && !readOnly && !captions;
+    if(draft && row && !bound && !link && !(await sources.selectedTitle(row.canvas_id)))fail('canvas_selection_required');
+    return {row,edit:writable && s.caps.update,create:writable && !bound && !link && s.caps.insert};
+  }
   // A document read does not spend the turn's one speech dispatch.
   function canTranscribe(s:State):boolean {
     return !!(!scope.context?.omitSelection && live && live.routing.siteId===site &&
@@ -195,6 +204,10 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         if(speechTarget && (a.canvas_id!==speechTarget.id || (a.version && a.version!==speechTarget.version)))fail('stale_selection');
         return sources.read(a);
       }},
+      {name:'preview_canvas',description:previewDescription,schema:previewInput,
+        allowed:s=>!!(s.row || committed || (!bound && !link && s.caps.insert)),
+        run:async(a,s)=>preview.request(a,await previewTarget(s,!!a.canvas_id && (a.html!==undefined || !!a.changes)),
+          (row,changes)=>sources.requirePreviewRead(row,changes))},
       {name:'read_canvas_media_references',description:'Read existing transcript windows, coverage, and approximate frame metadata for the active Canvas clip. Use timeline times for captions; never starts analysis.',schema:mediaInput,allowed:s=>s.media,run:(a,s)=>{
         if(!s.row || s.row.canvas_id!==a.canvas_id || s.row.version!==a.version)fail('stale_selection');return evidence.read(a,hint?.view.playhead_ms);
       }},
@@ -226,7 +239,8 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
       if(JSON.stringify(journal)!==JSON.stringify(committed))fail('unknown_outcome');
       await sources.row(journal.canvas_id,journal.version);return journal;
     } catch {fail('unknown_outcome');}
-  },hasMediaSample:()=>evidence.hasFrame(),mediaSample:async()=>{
+  },hasMediaSample:()=>preview.hasFrame() || evidence.hasFrame(),discardPreview:()=>preview.clear(),mediaSample:async()=>{
+    if(preview.hasFrame())return preview.frame(async(input,draft)=>previewTarget(await authorize(),!!input.canvas_id && draft),signal);
     const {media,row}=await authorize();if(media && row)return evidence.frame(row);
   }};
 }

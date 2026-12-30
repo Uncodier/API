@@ -12,7 +12,7 @@ Produce clear, visually intentional 2D/3D explanations and motion graphics, from
 
 ## Instructions
 
-For an existing **Makinari Canvas** named by title, linked from the workspace, or selected in its editor, load `makinari-canvas` instead. Editing the actual saved timeline is not creating a standalone HTML animation or generating new footage.
+For **Makinari Canvas** combine `makinari-canvas` (access, runtime and delivery) with `canvas-design` (composition). Retain this skill's art direction, storyboard, shot continuity, readability and review. Translate movement into native timed layers and local keys. Skip standalone browser, script, library, export and file delivery instructions. Canvas 2D in a standalone HTML file is a different target.
 
 1. **Resolve the output and execution boundary before writing.**
    - Identify audience, the one idea to communicate, language, source facts, brand, duration, aspect ratio and requested output. Reuse supplied values. Ask one focused question only when an unresolved choice materially changes the result; otherwise state reasonable defaults.

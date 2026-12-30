@@ -28,7 +28,7 @@ describe('stale watchdog transaction', () => {
         context_node_id uuid not null references instance_nodes, type text, site_id uuid not null, unique(target_node_id,context_node_id));
       create table instance_pending_work(id uuid default gen_random_uuid(), instance_id uuid, status text, created_at timestamptz default now(), claimed_at timestamptz);`);
     for (const file of ['20260921183000_load_ready_pending_work.sql','20261203010000_pause_stalled_assistant_turn.sql',
-      '20261210021000_pause_stalled_assistant_recovery.sql']) {
+      '20261210021000_pause_stalled_assistant_recovery.sql','20261230061000_ask_review_pause.sql']) {
       await db.exec(await readFile(new URL(`../../../../../../supabase/migrations/${file}`, import.meta.url), 'utf8'));
     }
     await db.query('insert into remote_instances(id,site_id) values($1,$2)', [instance,site]);
@@ -78,6 +78,15 @@ describe('stale watchdog transaction', () => {
   const {inFlightSince, inFlightKind, ...base} = snap;
   const pending = {...base, inFlight:false, settledRecovery:'context', settledTurnPending:true, execution:{}};
   const recent = () => new Date(Date.now() - 60000).toISOString();
+  for (const field of ['objective','review']) it(`pauses a stranded ${field} inference without claiming it again`,async()=>{
+    const state={...snap,execution:{executionMode:'direct',askReview:'v2'},[field]:{status:'running',eventId:randomUUID()}};
+    await set({...state,lastActivityAt:recent()});
+    assert.equal(await pause(),'skipped_changed_checkpoint');
+    await set(state);
+    assert.equal(await pause(),'paused_execution_interrupted');
+    assert.equal(await pause(),'skipped_changed_checkpoint');
+    assert.equal((await db.query('select id from instance_logs where parent_log_id=$1',[action])).rows.length,1);
+  });
   it('treats both scheduled retries and their post-deadline grace as live', async () => {
     for (const state of [pending, {...snap, stepRetry:{stepId:'test-step',state:'permitted'}}]) {
       for (const deadline of [new Date(Date.now() + 3600000).toISOString(), recent()]) {

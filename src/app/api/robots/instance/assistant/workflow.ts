@@ -16,6 +16,7 @@ import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assis
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { userMessageWithHostScreen } from './host-screen';
 import type { AssistantExecutionMode } from './execution-mode';
+import type { AssistantContext } from './types';
 
 // Durable step replies can predate the distinct credit status. Only the old
 // explicit credit flag is evidence of a billing stop, not exhaustion alone.
@@ -55,7 +56,16 @@ function advancedConversation(before: any[], after: any[]) {
   return !pending.size;
 }
 
-// Define the workflow step
+// A verified reviewer can replace its pending marker with a gap without
+// appending a synthetic assistant response or changing earlier receipts.
+function advancedReview(before:any[],after:any[]) {
+  const pending=before.at(-1), feedback=after?.at(-1);
+  return pending?.role==='user' && pending.name==='ask_review_pending_v1' &&
+    feedback?.role==='user' && feedback.name==='ask_feedback_v1' && typeof feedback.content==='string' &&
+    feedback.content.includes(`review=${pending.content}`) && before.length===after.length &&
+    before.slice(0,-1).every((row,index)=>JSON.stringify(row)===JSON.stringify(after[index]));
+}
+
 export async function runAssistantWorkflow(
   instanceId: string,
   message: string,
@@ -70,7 +80,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { requestDeadline?: number; confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string } | undefined; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+    options?: { reasoningEffort?: AssistantContext['executionOptions']['reasoningEffort']; askReview?: AssistantContext['askReview']; requestDeadline?: number; confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string } | undefined; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -155,6 +165,7 @@ export async function runAssistantWorkflow(
       approvedImport: options?.approvedImport,
       executionRouting: options?.executionRouting, callerSource: options?.callerSource, connectorIdHint: options?.connectorIdHint,
       modelProfile: options?.modelProfile,
+      reasoningEffort: options?.reasoningEffort, askReview: options?.askReview,
       ...(options?.catalogUserSession === true ? { catalogUserSession: true } : {}),
       ...(options?.leadBulkUserSession === true ? { leadBulkUserSession: true } : {}),
       ...(options?.executionMode ? { executionMode: options.executionMode } : {}),
@@ -181,6 +192,7 @@ export async function runAssistantWorkflow(
         approvedImport: execution.approvedImport as { url: string; sha256: string; userId: string } | undefined,
         // The claimed snapshot, not the new request, owns continuation intent.
         modelProfile: execution.modelProfile,
+        reasoningEffort: execution.reasoningEffort, askReview: execution.askReview,
         resumePlanId: execution.resumePlanId, executionMode: execution.executionMode, executionRouting: execution.executionRouting, callerSource: execution.callerSource,
         connectorIdHint: execution.connectorIdHint, catalogUserSession: undefined, leadBulkUserSession: undefined };
       recoveryScope.generation = recovery.snapshot.respawnCount;
@@ -235,6 +247,8 @@ export async function runAssistantWorkflow(
   context.interactiveRecovery = true;
   context.settledRecovery = recovery.snapshot?.settledRecovery;
   context.executionMode = options?.executionMode;
+  if (options?.reasoningEffort) context.executionOptions.reasoningEffort = options.reasoningEffort;
+  if (options?.askReview) context.askReview = options.askReview;
   context.nodeContinuation = recovery.snapshot?.continuation;
   context.conversationRecoveryOnly = recovery.snapshot?.conversationOnly === true;
   const maintenance = context.pendingCompaction && context.executionRouting && context.executionOptions.ai_model &&
@@ -351,6 +365,7 @@ export async function runAssistantWorkflow(
     // evidence. A pause preserves in-flight observations for reconciliation.
     if (!isDone && !startingPlan && context.settledRecovery !== 'evidence_only' &&
         stepResult.resumable !== false && (stepResult.planContextOverflow ||
+          !(stepResult.reviewContinued === true && context.askReview && advancedReview(messages,stepResult.messages)) &&
           !advancedConversation(messages, stepResult.messages))) {
       finalResult = stepResult;
       break;

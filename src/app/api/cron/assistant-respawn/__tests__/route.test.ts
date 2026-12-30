@@ -152,6 +152,8 @@ describe('assistant respawn cron route (offline)', () => {
     [{ catalog: true, caller: 'interactive' }, 'paused_session_required'],
     [{ connector: 'connection', caller: 'interactive' }, 'paused_session_required'],
     [{ tries: 5 }, 'paused_recovery_limit'],
+    [{ review_state:'running' }, 'paused_execution_interrupted'],
+    [{ objective_state:'running' }, 'paused_execution_interrupted'],
     [{ in_flight: false, kind: null, pending: true, settled: 'context' }, 'paused_execution_interrupted'],
     [{ in_flight: false, kind: null, settled: 'context', caller: 'interactive', catalog: true }, 'paused_execution_interrupted'],
     [{ in_flight: false, kind: null, settled: 'evidence_only' }, 'paused_execution_interrupted'],
@@ -325,7 +327,7 @@ describe('assistant respawn cron route (offline)', () => {
     ]);
     expect(queries.stranded.or.mock.calls).toEqual([
       [`details->assistant_recovery->>retryNotBefore.is.null,details->assistant_recovery->>retryNotBefore.lte.${ago(15 * MINUTE)}`],
-      ['details->assistant_recovery->>inFlight.eq.true,details->assistant_recovery->>settledRecovery.in.(context,evidence_only)'],
+      ['details->assistant_recovery->>inFlight.eq.true,details->assistant_recovery->>settledRecovery.in.(context,evidence_only),details->assistant_recovery->>askDelivery.not.is.null'],
       [`created_at.gte.${ago(24 * 60 * MINUTE)},details->assistant_recovery->>retryNotBefore.gte.${ago(24 * 60 * MINUTE)},details->assistant_recovery->>lastActivityAt.gte.${ago(24 * 60 * MINUTE)}`],
     ]);
     expect(queries.stranded.is).toHaveBeenCalledWith('details->assistant_recovery->>lease_token', null);
@@ -355,6 +357,8 @@ describe('assistant respawn cron route (offline)', () => {
       'version:details->assistant_recovery->version', 'in_flight:details->assistant_recovery->inFlight',
       'activity:details->assistant_recovery->>lastActivityAt', 'kind:details->assistant_recovery->>inFlightKind',
       'revision:details->assistant_recovery->>revision', 'tries:details->assistant_recovery->respawnCount',
+      'review_state:details->assistant_recovery->review->>status', 'objective_state:details->assistant_recovery->objective->>status',
+      'delivery:details->assistant_recovery->>askDelivery', 'review_pending:details->assistant_recovery->askReviewPending',
       'fingerprint:details->assistant_recovery->>nodeFingerprint',
       'settled:details->assistant_recovery->>settledRecovery', 'pending:details->assistant_recovery->settledTurnPending',
       'deadline:details->assistant_recovery->>retryNotBefore',

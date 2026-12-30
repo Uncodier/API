@@ -5,6 +5,7 @@ import { collectionWriterSchema } from '@/lib/canvas/assistant/collection';
 import { speechInput } from '@/lib/canvas/assistant/caption-edit';
 import { titleInput } from '@/lib/canvas/assistant/native-sources';
 import { mediaInput } from '@/lib/canvas/assistant/media-reader';
+import { previewInput } from '@/lib/canvas/assistant/preview';
 import { EmbeddingsService } from '@/lib/services/embeddings-service';
 import { publicInputSchema } from '@/lib/tools/public-input-schema';
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
@@ -29,6 +30,7 @@ const schemas = {
   resolve_canvas_by_title: titleInput,
   read_screen_context: z.object({}).strict(),
   read_canvas: readInput,
+  preview_canvas: previewInput,
   read_canvas_media_references: mediaInput,
   transcribe_canvas_video: speechInput,
   write_on_canvas: captions,
@@ -145,6 +147,7 @@ it('never routes a write under a read-only binding and keeps receipts on the ord
 it('discovers and calls each concrete operation with its exact arguments and private result, never a proxy', async () => {
   const { router, authorize, operations, definitions } = setup();
   const inputs = [{ query: 'Launch' }, { title: 'Launch v 13' }, {}, { canvas_id, version, offset: 8000 },
+    { canvas_id, version, second: 2.5 },
     { canvas_id, version, layer_id }, { operation: 'new', mode: 'classic', layer_id }, edit];
   expect(router.name).toBe('tools');
   expect(router.parameters.properties).not.toHaveProperty('screen');

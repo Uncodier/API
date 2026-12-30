@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import OpenAI from 'openai';
 import { createOpenRouterClient } from '../openrouter';
+import { askEffort } from '../customer-chat-client';
 import { getExecutionRouting, resolveExecutionRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, assertPlatformInference, type ExecutionRoutingReference } from '../customer-routing';
 import { chargeOpenRouterUsage } from '../../billing/openrouter-usage-billing';
@@ -12,8 +13,12 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { getCustomerSelection, resolveCustomerCredential } from '@/lib/integrations/openrouter/store';
 import { AIAgentExecutor } from '@/lib/custom-automation/ai-agent-executor';
 import { getProviderRetryDecision } from '../provider-retry-policy';
+import { askInference } from '@/app/api/robots/instance/assistant/ask-inference';
+import type { AssistantContext } from '@/app/api/robots/instance/assistant/types';
 
 jest.mock('openai', () => ({ __esModule: true, default: jest.fn() }));
+jest.mock('@/lib/security/tool-request-principal',()=>({canToolPrincipalAccessSite:async()=>true}));
+jest.mock('@/lib/services/robot-instance/assistant-recovery',()=>({assertAssistantRecoveryActive:async()=>{}}));
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { rpc: jest.fn() } }));
 jest.mock('@/lib/integrations/openrouter/store', () => ({
   getCustomerSelection: jest.fn(), resolveCustomerCredential: jest.fn(),
@@ -43,6 +48,27 @@ beforeEach(() => {
     usage: { cost: 0, is_byok: true, cost_details: { upstream_inference_cost: 0.0158375 } }, choices: [{ message: { content: 'Done' }, finish_reason: 'stop' }] });
 });
 
+it.each(['objective','review'] as const)('charges only the scoped BYOK receipt for Ask %s and refuses a different model',async phase=>{
+  const scope={siteId,userId:randomUUID(),instanceId:randomUUID(),userMessageLogId:randomUUID(),turnId:randomUUID()};
+  const context={executionRouting:ref,recoveryScope:scope,executionOptions:{site_id:siteId,ai_model:capability.modelId,reasoningEffort:'high'}} as AssistantContext;
+  const output=phase==='objective' ? {kind:'answer',criteria:[],operations:[],qualitative:false} : {decision:'accept',gaps:[]};
+  const catalog=[{...credentials.catalog[0],supportedParameters:['tools','structured_outputs','reasoning']}];
+  const claim=jest.fn(async()=>{});
+  jest.mocked(resolveCustomerCredential).mockResolvedValue({...credentials,catalog} as never);
+  create.mockResolvedValueOnce({id:randomUUID(),model:capability.modelId,usage:{cost:0,is_byok:true,cost_details:{upstream_inference_cost:0.01}},
+    choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(output)}}]});
+  await expect(restore(()=>askInference(context,phase,{request:'What is a CRM?'},claim))).resolves.toEqual(output);
+  expect(create.mock.calls[0][0]).toMatchObject({model:capability.modelId,reasoning:{effort:'high'}});
+  expect(create.mock.calls[0][0]).not.toHaveProperty('tools');
+  expect(rpc.mock.calls.map(([name])=>name)).toEqual(['openrouter_customer_dispatch','openrouter_customer_receipt']);
+  expect(rpc.mock.calls[0][1]?.p_intent).toMatchObject({capability:'structured',operation_key:`ask-${phase}:${scope.userMessageLogId}:${scope.turnId}:0`});
+  expect(JSON.stringify(rpc.mock.calls)).not.toContain(key);
+  context.executionOptions.ai_model='vendor/other';
+  await expect(restore(()=>askInference(context,phase,{request:'What is a CRM?'},claim))).rejects.toThrow();
+  expect(claim).toHaveBeenCalledTimes(1);
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
 it('resolves a credential-free pinned reference; absence alone keeps global selection', async () => {
   expect(await resolveExecutionRouting(siteId)).toEqual(ref);
   expect(JSON.stringify(await resolveExecutionRouting(siteId))).not.toContain(key);
@@ -50,6 +76,23 @@ it('resolves a credential-free pinned reference; absence alone keeps global sele
   expect(await resolveExecutionRouting(siteId)).toEqual({ payer: 'platform', siteId });
   jest.mocked(getCustomerSelection).mockRejectedValue(new Error('outage'));
   await expect(resolveExecutionRouting(siteId)).rejects.toThrow('outage');
+});
+
+it.each([true,false])('only forwards supported normalized effort to the pinned customer model: %s',async supported=>{
+  const model='openai/gpt-6.3-astra';
+  jest.mocked(resolveCustomerCredential).mockResolvedValue({...credentials,
+    capabilities:{text:{...capability,modelId:model}},catalog:[{...credentials.catalog[0],id:model,
+      supportedParameters:supported?['reasoning']:[]}] } as any);
+  await restore(async()=>{
+    await createOpenRouterClient().chat.completions.create({model,messages:[],[askEffort]:'high',reasoning:{effort:'low',arbitrary:'ignored'}} as any);
+    expect(create.mock.calls[0][0].reasoning).toEqual(supported?{effort:'high'}:undefined);
+    await createOpenRouterClient().chat.completions.create({model,messages:[],reasoning:{effort:'high'}} as any);
+    expect(create.mock.calls[1][0].reasoning).toBeUndefined();
+    const executor=new AIAgentExecutor({model,siteId});
+    await executor.act({tools:[],prompt:'Hello',askReasoning:true,reasoningEffort:'medium',maxIterations:1});
+    expect(create.mock.calls[2][0].reasoning).toEqual(supported?{effort:'medium'}:undefined);
+    expect(create.mock.calls[2][0][askEffort]).toBeUndefined();
+  });
 });
 
 it('routes customer with no platform key, records external receipt, never charges platform', async () => {

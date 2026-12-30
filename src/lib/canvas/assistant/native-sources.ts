@@ -19,6 +19,9 @@ export class NativeSources {
   // Only a fresh, unambiguous selection in this request can precede an effect.
   private selection?:'unresolved' | {item:z.infer<typeof item>;only:boolean};
   active?:Pin;
+  requirePreviewRead(row:Awaited<ReturnType<NativeSources['row']>>,changes?:{old_text:string}[]) {
+    this.pages.requireRead(row,changes);
+  }
   constructor(private store:ScreenStore,private site:string,private bound?:Pin,private link?:Pin | {id:string;version?:undefined}) {}
   async row(id:string,v:number|null) {
     const r=await exactSnapshot(this.store,this.site,id,v);

@@ -34,6 +34,16 @@ describe('lossless recovery serialization', () => {
     expect(() => cloneRecoveryJson({ value }, MAX_RECOVERY_MESSAGES_BYTES)).toThrow(RecoveryError);
   });
 
+  it('pins Ask effort and review policy without changing old snapshots', () => {
+    const ask = {customTools:[],useSdkTools:false,executionMode:'direct'};
+    expect(parseRecoveryExecution(ask)).toEqual(ask);
+    const pinned = {...ask,reasoningEffort:'high',askReview:'v1'};
+    expect(parseRecoveryExecution(pinned)).toEqual(pinned);
+    for (const patch of [{reasoningEffort:'max'}, {askReview:true}, {instanceNodeId:'node'}, {executionMode:'harness'}]) {
+      expect(() => parseRecoveryExecution({...pinned,...patch})).toThrow(RecoveryError);
+    }
+  });
+
   it('rejects cycles, sparse arrays, symbol keys, nonenumerable fields, and getters without invoking them', () => {
     const cycle: any = {}; cycle.self = cycle;
     let getterCalled = false;

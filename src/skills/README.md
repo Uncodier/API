@@ -123,6 +123,7 @@ Each skill documents the artifacts it reads from or writes to. This lets the orc
 | Private document revision and Git receipt | `file-delivery` | Any agent can discover `deliver_file` through `tools` to save HTML presentations, Markdown documents and CSV sheets without a workspace or deployment. Native Office binaries are not supported. |
 | Private connector result link | `connector-crm-operations`, `connector-messaging` | The member opens the authorized CRM or inbox read. Deliver a confirmed receipt or state a blocker; the model cannot summarize the private rows. |
 | Saved Makinari Canvas revision | `makinari-canvas` | Use the request-bound `tools` operations directly. Only a verified `write_on_canvas` receipt confirms a save; staged captions are not a revision. |
+| Canvas art direction and visual review | `canvas-design` | Combine with `makinari-canvas`: editable timed layers, nested HTML, inline SVG, and a private `preview_canvas` still at one explicit second. Use motion design for storyboarding. |
 | Motion composition and verification evidence | `motion-design-html` | Editable HTML/SVG/Canvas/Three.js source, local assets, storyboard/timing notes and visual/seek checks. MP4 requires a separately available renderer and authorized binary delivery; `deliver_file` is text-only. |
 
 **Rules**

@@ -9,6 +9,8 @@ export interface AssistantExecutionOptions {
   standalonePlanStep?: true;
   /** Server-owned actions only; the full checkpoint is retained by the host. */
   conversationContextView?: true;
+  /** Reviewed Ask: do not publish candidate text before the host accepts it. */
+  deferAnswer?: boolean;
   /** Caller hydrated user assets before adding native Records. Never resolve media from the private model transcript. */
   privateAssetsHydrated?: true;
   /** Report only checkpointed evidence: never resolve URLs or re-read saved PDF pages. */
@@ -26,6 +28,7 @@ export interface AssistantExecutionOptions {
   expected_results_amount?: number;
   ai_provider?: AIProvider;
   ai_model?: string;
+  reasoningEffort?: import('@/lib/custom-automation/executor/types').ActOptions['reasoningEffort'];
   plan_id?: string;
   step_id?: string;
   enforceSingleTurn?: boolean;

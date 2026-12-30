@@ -26,6 +26,9 @@ export function askPostgres() {
     CREATE TABLE remote_instances (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), site_id uuid REFERENCES sites,
       user_id uuid, created_by uuid, status text, is_archived boolean DEFAULT false, name text, instance_type text, timeout_hours integer,
       updated_at timestamptz NOT NULL DEFAULT now());
+    CREATE TABLE instance_pending_work(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),instance_id uuid,site_id uuid,user_id uuid,
+      activity text,message text,status text DEFAULT 'pending',actor_verified boolean DEFAULT true,
+      created_at timestamptz,claimed_at timestamptz,sent_at timestamptz);
     CREATE TABLE instance_nodes (id uuid PRIMARY KEY, site_id uuid, instance_id uuid, type text NOT NULL);
     CREATE TABLE instance_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), log_type text NOT NULL, level text,
       trusted_user_action boolean NOT NULL, site_id uuid REFERENCES sites, user_id uuid, message text NOT NULL, details jsonb,
@@ -34,6 +37,14 @@ export function askPostgres() {
   // Exercise the real atomic guard with the same SQL INSERT as a legacy
   // non-JWT caller, without installing the unrelated Canvas/media tables.
   db.query('CREATE SCHEMA screen_turn_private; CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;');
+  db.query(`CREATE SCHEMA auth;
+    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$SELECT current_setting('ask.actor',true)::uuid$$;
+    CREATE FUNCTION public.read_workspace_screen_scope(uuid) RETURNS jsonb LANGUAGE sql AS $$SELECT jsonb_build_object(
+      'actor_id',auth.uid(),'site_id',$1,'role','collaborator','location_restricted',false,'blocked_screens','[]'::jsonb)$$;
+    CREATE FUNCTION public.user_can(uuid,text) RETURNS boolean LANGUAGE sql AS $$SELECT current_setting('ask.allowed',true)='yes'$$;
+    GRANT USAGE ON SCHEMA auth TO authenticated;
+    GRANT SELECT,UPDATE,INSERT ON remote_instances,instance_pending_work TO authenticated;`);
+  db.query(readFileSync('supabase/migrations/20261230050000_ask_reasoning_effort.sql','utf8'));
   const migration=readFileSync('supabase/migrations/20261210013000_screen_assistant_admission.sql','utf8');
   const guardStart = migration.indexOf('CREATE FUNCTION screen_turn_private.guard_generic_node()');
   const guardEnd = migration.indexOf('NOTIFY pgrst', guardStart);

@@ -143,7 +143,7 @@ export function expectedResultsFromContext(context: unknown): number {
 export async function startPendingAssistant(row: PendingWorkRow): Promise<void> {
   // The dispatch argument and historical rows are not proof of actor admission.
   if (!row.user_id || !row.claimed_at || row.status !== 'claimed') throw new Error('Pending work actor admission is unavailable');
-  const admission = await supabaseAdmin.from('instance_pending_work').select('id,user_id,actor_verified')
+  const admission = await supabaseAdmin.from('instance_pending_work').select('id,user_id,actor_verified,reasoning_effort')
     .eq('id', row.id).eq('site_id', row.site_id).eq('instance_id', row.instance_id).eq('user_id', row.user_id)
     .eq('actor_verified', true).eq('status', 'claimed').eq('claimed_at', row.claimed_at).maybeSingle();
   if (admission.error || admission.data?.id !== row.id || admission.data.actor_verified !== true || admission.data.user_id !== row.user_id) {
@@ -166,6 +166,15 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
     throw new Error('Pending work requires a verified, currently authorized actor');
   }
   const activity = row.activity || 'ask';
+  const ask = activity === 'ask' && expectedResultsFromContext(row.context) === 1;
+  // Enqueue is the snapshot boundary. Pre-migration NULLs mean the historical
+  // default, never the owner's preference at claim or retry time.
+  const reasoningEffort = ask && userId === instance.user_id ? admission.data.reasoning_effort ?? 'low' : undefined;
+  if (reasoningEffort != null && !['low','medium','high'].includes(reasoningEffort)) throw Error('Invalid queued effort');
+  const askOptions = {
+    ...(reasoningEffort && { reasoningEffort }),
+    ...(ask && process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),
+  };
   const contextString = stringifyPendingContext(row.context);
   const executionMode = row.activity === 'plan' ? resolveAssistantRequestMode(undefined, row.system_prompt ?? undefined) : 'direct';
   const { admitAssistantRouting } = await import('@/app/api/robots/instance/assistant/execution-routing');
@@ -187,6 +196,7 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
       context: row.context || undefined,
       prompt_source: 'pending_work',
       queue_claimed_at: row.claimed_at,
+      ...askOptions,
       execution_mode: executionMode,
     },
   }).catch((error: unknown) => {
@@ -211,7 +221,8 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
     expectedResultsFromContext(row.context),
     contextString,
     undefined,
-    { userMessageLogId: userAction.id, executionMode, executionRouting, callerSource: 'background' },
+    { ...askOptions, ...(ask && { modelProfile: 'instance-assistant' as const }),
+      userMessageLogId: userAction.id, executionMode, executionRouting, callerSource: 'background' },
   ]);
   if (executionMode === 'direct') await bindQueueRun(userAction.id, run?.runId, 'queue');
 }

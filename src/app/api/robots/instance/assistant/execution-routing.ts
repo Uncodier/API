@@ -3,6 +3,18 @@ import { rolloutEnabled } from '@/lib/integrations/openrouter/types';
 import { getExecutionRouting, resolveExecutionRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, type ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 
+/** Shared by discovery and admission. Never expose model IDs or probe a provider. */
+export async function supportsAskEffort(routing: ExecutionRoutingReference) {
+  if (routing.payer === 'customer') {
+    const { resolveCustomerDispatch } = await import('@/lib/services/ai/customer-routing');
+    const selected = await resolveCustomerDispatch(routing, 'tools', ['tools']);
+    return selected.supportsReasoning === true;
+  }
+  const { isOpenRouterReasoningModel } = await import('@/lib/services/ai/openrouter');
+  const { resolveAssistantHistoryModel } = await import('./history-model');
+  return isOpenRouterReasoningModel(resolveAssistantHistoryModel('instance-assistant').model);
+}
+
 /** Host-only admission, after site authorization. Disabled rollout must not read new tables. */
 export async function admitAssistantRouting(siteId: string): Promise<ExecutionRoutingReference> {
   return getExecutionRouting(siteId) ?? (rolloutEnabled()

@@ -3,6 +3,7 @@ import { workspaceClip, workspaceVideos } from './timed-captions';
 import type { LiveOptions } from './live-speech';
 import { SourceRanges } from './source-ranges';
 import { checkCanvasEdit } from './render-check';
+import { CanvasPreview, previewInput } from './preview';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { resolveCanvasSelection } from '../resolve-selection';
@@ -20,6 +21,9 @@ const workspace=z.object({actor_id:uuid,site_id:uuid,role:z.enum(['owner','admin
  * Only references/fingerprint and the Canvas operation link are durable. */
 export class ScreenSession {
   private reads=new SourceRanges(524288);
+  private preview=new CanvasPreview();
+  private previewSignal?:AbortSignal;
+  enablePreview(signal:AbortSignal){this.previewSignal=signal;}
   private step=0;
   private speech?:{routing:LiveOptions['routing'];signal:AbortSignal};
   private attempted=false;
@@ -67,6 +71,7 @@ export class ScreenSession {
       // check current row visibility in one bounded, user-scoped metadata query.
       if(this.listed.size && !await this.store.visibleCanvases(s.site_id,[...this.listed])) fail('forbidden');
       allowed.add('list_canvases');allowed.add('read_canvas');
+      if(this.collection.active || state.receipt || (!s.screen_read_only && caps.data.insert && !this.stopWrites))allowed.add('preview_canvas');
       if(!s.screen_read_only && !this.stopWrites && (caps.data.update || caps.data.insert)) allowed.add('write_on_canvas');
       return {allowed,caps:caps.data,receipt:state.receipt===null?undefined:collectionReceipt(state.receipt)};
     }
@@ -89,6 +94,7 @@ export class ScreenSession {
     if(mediaEnabled && await this.evidence.available(current,selected)) allowed.add('read_canvas_media_references');
     let summary;try{summary={...resolveCanvasSelection(h,original.html,original.duration_ms),...(assets.length?{assets}:{})};} catch {fail('stale_selection');}
     allowed.add('read_canvas');
+    allowed.add('preview_canvas');
     if(!s.screen_read_only && current.permissions.update && !this.stopWrites && current.version===current.head_version) allowed.add('write_on_canvas');
     if(this.host==='contentCreator') {
       const {items,doc}=workspaceVideos(original.html,selected);
@@ -135,8 +141,26 @@ export class ScreenSession {
       return {saved:false,layer_id:clip.clip.id,items:speech.lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
     } finally {this.processing=false;}
   }
-  hasMediaSample(){return this.evidence.hasFrame();}
+  private async previewTarget(){
+    const {allowed,current,caps,receipt}=await this.inspect();
+    if(!allowed.has('preview_canvas'))fail('forbidden');
+    const active=receipt?{id:receipt.canvas_id,version:receipt.version}:this.collection.active;
+    const row=current??(active?await exactSnapshot(this.store,this.request.site_id,active.id,active.version):undefined);
+    if(row?.archived_at)fail('archived');
+    const writable=allowed.has('write_on_canvas') && !this.staged && !receipt;
+    return {row,edit:writable && (!caps || caps.update),create:!!caps?.insert && writable};
+  }
+  async previewCanvas(raw:unknown){
+    const input=previewInput.safeParse(raw);if(!input.success)fail('invalid_input');
+    return this.preview.request(input.data,await this.previewTarget(),(row,changes)=>{
+      if(this.request.hint)this.reads.requireRead(row,changes);
+      else this.collection.requirePreviewRead(row,changes);
+    });
+  }
+  discardPreview(){this.preview.clear();}
+  hasMediaSample(){return this.preview.hasFrame() || this.evidence.hasFrame();}
   async mediaSample(){
+    if(this.preview.hasFrame())return this.preview.frame(()=>this.previewTarget(),this.previewSignal);
     if(!this.evidence.hasFrame())return;
     const {allowed,current}=await this.inspect();if(!allowed.has('read_canvas_media_references')||!current)fail('forbidden');
     return this.evidence.frame(current);
@@ -177,6 +201,7 @@ export class ScreenSession {
     return {command,current};
   }
   async write(raw:unknown) {
+    this.preview.clear();
     const s=this.request.hint?.resource;
     if(this.processing)fail('forbidden');
     const staged=this.staged;

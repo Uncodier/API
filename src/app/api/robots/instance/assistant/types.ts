@@ -6,6 +6,7 @@ import type { AssistantImageAsset } from '@/lib/services/robot-instance/assistan
 import type { AssistantExecutionMode } from './execution-mode';
 
 export interface AssistantContext {
+  askReview?: 'v1' | 'v2';
   /** Pinned to the agent whose background was included in this prepared prompt. */
   connectorAgentId?: string;
   /** Server route admission or protected recovery snapshot only; absent denies connectors. */
@@ -40,6 +41,7 @@ export interface AssistantContext {
     ai_provider?: 'openrouter' | 'gemini' | 'azure' | 'openai';
     /** OpenRouter model ID, pinned to the history budget model during preparation. */
     ai_model?: string;
+    reasoningEffort?: import('@/lib/custom-automation/executor/types').ActOptions['reasoningEffort'];
     // Inherited baseline time to determine if a sandbox file was modified this cycle.
     cycle_baseline_at?: string;
   };

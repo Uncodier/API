@@ -22,10 +22,20 @@ function requiredCapabilities(request: any, capability: CustomerCapability) {
       m.content.some((p: any) => p.type === 'image_url')) ? 'vision' : null].filter(Boolean) as ChatCapability[];
 }
 
-function customerPayload(request: any, model: string, siteId: string, outputTokens: number) {
-  return { ...request, model, user: siteId, max_tokens: outputTokens, max_completion_tokens: undefined,
+// Host-only tag survives the retry adapter's shallow copies, but is never
+// serialized. Do not opt unrelated BYOK clients into the executor's defaults.
+export const askEffort = Symbol('askEffort');
+
+// Only pass the normalized effort, never arbitrary reasoning options. The
+// effective (possibly substituted vision/structured) model owns capability.
+function customerPayload(request: any, model: string, siteId: string, outputTokens: number, supportsReasoning = false) {
+  const effort = request[askEffort];
+  const reasoning = supportsReasoning && ['low','medium','high'].includes(effort)
+    ? { effort } : undefined;
+  const {[askEffort]:_hostOnly,...body} = request;
+  return { ...body, model, user: siteId, max_tokens: outputTokens, max_completion_tokens: undefined,
     provider: { allow_fallbacks: false, require_parameters: true }, route: undefined, models: undefined,
-    temperature: undefined, top_p: undefined, reasoning: undefined, verbosity: undefined,
+    temperature: undefined, top_p: undefined, reasoning, verbosity: undefined,
     ...(request.stream ? { stream_options: { include_usage: true } } : {}) };
 }
 
@@ -35,7 +45,7 @@ export async function customerPlanInputLimit(request: any, siteId?: string) {
   const routing = getExecutionRouting(siteId);
   if (routing?.payer !== 'customer') return;
   const capability = capabilityFor(request);
-  const { modelId, contextLength, maxCompletionTokens } = await resolveCustomerDispatch(routing, capability,
+  const { modelId, contextLength, maxCompletionTokens, supportsReasoning } = await resolveCustomerDispatch(routing, capability,
     requiredCapabilities(request, capability));
   if (!Number.isSafeInteger(contextLength) || !contextLength || contextLength <= 0) {
     throw new CustomerRoutingError('CUSTOMER_CONTEXT_BUDGET_EXCEEDED');
@@ -46,7 +56,7 @@ export async function customerPlanInputLimit(request: any, siteId?: string) {
   // envelopes. Measuring the fixed portion once avoids serializing tool schemas per row.
   const empty = { ...request, max_tokens: outputTokens, messages: [] };
   const overhead = Math.max(Buffer.byteLength(JSON.stringify(empty)), Buffer.byteLength(JSON.stringify(
-    customerPayload(empty, modelId, routing.siteId, outputTokens)))) - 2;
+    customerPayload(empty, modelId, routing.siteId, outputTokens, supportsReasoning)))) - 2;
   return { modelId, outputTokens, budget: contextLength - outputTokens,
     measure: (messages: unknown[]) => overhead + Buffer.byteLength(JSON.stringify(messages)) };
 }
@@ -76,7 +86,7 @@ export function customerChatClient(routing: ExecutionRoutingReference,
     }
     const client = factory(selected.apiKey);
     // Customer policy owns model and provider fallback, not model/client arguments.
-    const payload = customerPayload(request, selected.modelId, routing.siteId, outputTokens);
+    const payload = customerPayload(request, selected.modelId, routing.siteId, outputTokens, selected.supportsReasoning);
     let response: any;
     const eventId = await beginCustomerInference({ routing, capability, requestedModel: selected.modelId });
     try {

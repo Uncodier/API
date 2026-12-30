@@ -6,7 +6,7 @@
 
 The shared motion routing instruction covers conversational/workflow contexts and dedicated plan-step prompts (which replace the general prompt). The legacy direct-generation rule explicitly excludes code-authored animations. Generative footage continues to use `generate_video`; the host UI output contract and all workspace/tenant authorization remain unchanged. Required user-selected skills still apply.
 
-For a saved [Makinari Canvas](CANVAS_ASSISTANT.md), follow `makinari-canvas` instead. Assistant reads and edits the admitted revision through `tools`; standalone animation source or an export cannot replace `write_on_canvas`.
+For [Makinari Canvas](CANVAS_ASSISTANT.md), combine `canvas-design` and `makinari-canvas` with the storytelling and art direction here. Assistant reads and edits the admitted revision through `tools`; standalone animation source or an export cannot replace `write_on_canvas`.
 
 Keyword lookup normalizes accents, preserves `2d`/`3d` and common short technical terms (`ui`, `ux`, `qa`, `ai`, `js`, `ts`, `db`), and deduplicates terms. Both the site-scoped lookup and bundled fallback use the same ranker on an already scoped pool. Bilingual metadata makes Spanish searches discoverable; this is not semantic translation.
 

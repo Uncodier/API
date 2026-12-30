@@ -29,7 +29,7 @@ function selectExecutionIntent(initialMessage: string, messages: any[]): string 
   // text, never serialize assistant/tool history, images, or the system prompt.
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?.role !== 'user') continue;
+    if (message?.role !== 'user' || message.name === 'ask_feedback_v1' || message.name === 'ask_review_pending_v1') continue;
     const text = typeof message.content === 'string' ? message.content
       : Array.isArray(message.content) ? message.content
         .filter((part: any) => (part?.type === 'text' || part?.type === 'input_text') && typeof part.text === 'string')
@@ -122,7 +122,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     onExecutorStart();
     const { instance_id, site_id, user_id, ai_model, provider } = context.executionOptions;
     const result = await executeAssistantStep(messages, context.instance, {
-      instance_id, site_id, user_id, ai_model, provider, custom_tools: [], use_sdk_tools: false,
+      instance_id, site_id, user_id, ai_model, provider, reasoningEffort:context.executionOptions.reasoningEffort, custom_tools: [], use_sdk_tools: false,
       enforceSingleTurn: true, expected_results_amount: 1, checkpointMediaOnly: true,
       system_prompt: `${context.systemPrompt}\nThis is a status response only. Use the saved conversation and observations to tell the user what is confirmed and what remains unknown, in their language. Do not perform or promise any action, infer omitted private data, or claim the original task completed.`,
     });
@@ -186,7 +186,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     onExecutorStart();
     try {
       const report = await executeAssistantStep([{ ...user }], {}, {
-        instance_id, site_id, user_id, ai_model, ai_provider, provider, custom_tools: [], use_sdk_tools: false,
+        instance_id, site_id, user_id, ai_model, ai_provider, provider, reasoningEffort:context.executionOptions.reasoningEffort, custom_tools: [], use_sdk_tools: false,
         enforceSingleTurn: true, checkpointMediaOnly: true, expected_results_amount: 1,
         system_prompt: `Answer the current question in the user's language. You could not verify private follow-up context. Use only the user's message and any confirmed operational facts below. Answer what you can; if the request needs missing information, say exactly what you cannot verify and ask for the minimum non-sensitive detail needed. Do not infer a permission denial, claim to have inspected sources, or promise or repeat an action.\n${evidence}`,
       });
@@ -287,6 +287,14 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     !context.nodeContinuation && !context.settledRecovery && !context.connectorIdHint && !context.approvedImport &&
     (context.expectedResultsAmount ?? 1) === 1 ? { scope: supportScope, host: supportHost } : undefined;
   const liveRequest = !privateTurn && interactive && definitionOnlyAsk ? request : undefined;
+  const objective = context.askReview && definitionOnlyAsk && context.interactiveRecovery &&
+    context.recoveryScope?.turnId && !privateTurn && !context.conversationRecoveryOnly &&
+    !context.preResponseOnly && !context.connectorIdHint && (context.expectedResultsAmount ?? 1) === 1
+    ? await import('./ask-objective') : undefined;
+  if (objective && !liveRequest && objective.pendingReview(messages)) {
+    onExecutorStart();
+    return (await import('./ask-review')).reviewDurableAnswer(context,messages);
+  }
   // Host ownership is not a credential and never enters a prompt, tool argument or checkpoint.
   const toolRun = !interactive && !privateTurn && !context.instanceNodeId && !context.conversationRecoveryOnly &&
     !context.preResponseOnly && !context.settledRecovery && !context.connectorIdHint && !context.approvedImport &&
@@ -439,6 +447,19 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
   if (requirementHost) {
     options.system_prompt += `\n\nCURRENT REQUIREMENT EXECUTION CONTEXT\n${await requirementHost.refreshContext()}`;
   }
+  if (objective) {
+    if (context.askReview === 'v2') {
+      try {
+        const {prepareWorkingObjective}=await import('./ask-review');
+        const goal=await prepareWorkingObjective(context,liveRequest?.signal);
+        options.system_prompt += objective.workingInstructions(goal);
+      } catch (error) {
+        if (isInsufficientCreditsError(error)) return {creditExhausted:true,isDone:false,text:''};
+        // A failure of this separate admission is not an executor retry permit.
+        return {recoveryUnavailable:true,recoveryCode:'provider_unavailable',isDone:false,text:''};
+      }
+    } else options.system_prompt += objective.ASK_OBJECTIVE;
+  }
   if (cancelTrace) {
     if (requirementHost || privateTurn || linked || binding || context.instanceNodeId || context.expectedResultsAmount !== 1) {
       throw new Error('Unverified standalone execution host');
@@ -489,7 +510,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
       const previousReplies = privateTurn ? inference.filter((m:any)=>m.role==='tool').length : 0;
       result = liveRequest
         ? await liveRequest.execute(inference, options, () => requestedPlanId, !!candidate)
-        : await executeAssistantStep(inference, context.instance, options);
+        : await executeAssistantStep(inference, context.instance, objective ? {...options,deferAnswer:true} : options);
       if (liveRequest && result.privateFollowupRequested) {
         if (!candidate || requestedPlanId || enrolledPlans.size) throw Error('Invalid private continuation');
         // Never forward model-supplied arguments, prior tool batches or a live
@@ -550,6 +571,10 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     return processRoutedAssistantTurn(context, result.messages, onExecutorStart, false);
   }
   if (result.messages) result.messages = dehydrateMessageImages(result.messages);
+  if (objective && !liveRequest && !requestedPlanId && result.isDone && result.text?.trim()) {
+    const reviewed = await (await import('./ask-review')).reviewDurableAnswer(context,result.messages,result.steps?.at(-1));
+    result = {...result,...reviewed,steps:[]};
+  }
   recordEffects?.assertHistory(result.messages);
   // Never accept a handoff field from model output, an injected tool, or a transcript.
   const { requestedPlanId: _discard, enrolledPlanIds: _untrusted, ...reply } = result;

@@ -6,6 +6,12 @@ import {claimTurn,type ScreenStore} from '../store';
 import {executionOwner,finishTurn,observeTurn} from '../outcome';
 import {getScreenAssistantTools} from '../registry';
 import {executeScreenSession} from '@/app/api/robots/instance/assistant/screen/request-session';
+import {resolveAssistantHistoryModel} from '@/app/api/robots/instance/assistant/history-model';
+import {renderCanvasStage} from '../../../cloud-files/inspect-renderer';
+jest.mock('../../../cloud-files/inspect-renderer',()=>({renderCanvasStage:jest.fn()}));
+jest.mock('../../../services/ai/customer-routing',()=>({
+  ...jest.requireActual('../../../services/ai/customer-routing'),resolveExecutionRouting:async(siteId:string)=>({siteId,payer:'platform'}),
+}));
 import {createOpenRouterClient} from '@/lib/services/ai/openrouter';
 import {AIAgentExecutor} from '@/lib/custom-automation/ai-agent-executor';
 jest.mock('@/lib/services/ai/openrouter',()=>({...jest.requireActual('@/lib/services/ai/openrouter'),createOpenRouterClient:jest.fn()}));
@@ -37,7 +43,7 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
   it('lists/describes only admitted actions; patches selected revision and reconciles a replay even after head moves',async()=>{
     const store=db.store(),id=await create(store),s=ask({screen_context:hint(id)});
     const {router,call,session}=await open(s);
-    expect((await router.execute({action:'list',category:'content'})).tools.map((t:any)=>t.name)).toEqual(['read_canvas','write_on_canvas']);
+    expect((await router.execute({action:'list',category:'content'})).tools.map((t:any)=>t.name)).toEqual(['read_canvas','preview_canvas','write_on_canvas']);
     const described=JSON.stringify((await router.execute({action:'describe',name:'write_on_canvas'})).parameters);
     expect(described).toContain('patch');expect(described).not.toContain('clone_version');
     expect((await call('read_screen_context')).result.output.selection[0]).toMatchObject({kind:'layer',label:'Headline'});
@@ -96,6 +102,34 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     expect((await v.call('read_screen_context')).success).toBe(false);db.db(`UPDATE canvas_site_features SET assistant_enabled=true`);
     db.db(`DELETE FROM assets WHERE id='${asset}'`);expect((await v.call('read_screen_context')).success).toBe(false);
   });
+  it('sends a draft image only to the next authorized model step and saves one corrected revision',async()=>{
+    const id=await create(db.store()),{session}=await open(ask({screen_context:hint(id)}));
+    process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL=resolveAssistantHistoryModel('instance-assistant').model;
+    const jpeg=Buffer.from([255,216,255,217]);
+    jest.mocked(renderCanvasStage).mockResolvedValue(jpeg);
+    const changes=(color:string)=>[{old_text:'font-size:',new_text:`color:${color};font-size:`}];
+    const calls=[['read_canvas',{canvas_id:id}],['preview_canvas',{canvas_id:id,version:1,second:1.25,changes:changes('red')}],
+      ['write_on_canvas',{action:'patch',canvas_id:id,expected_version:1,changes:changes('blue')}]] as const;
+    const views:string[]=[];
+    const provider=jest.fn(async({messages})=>{
+      const call=calls[views.length];views.push(JSON.stringify(messages));
+      if(!call)return {choices:[{finish_reason:'stop',message:{role:'assistant',content:'Reviewed the draft at 1.25 s and updated the color.'}}]};
+      const args={action:'call',name:call[0],args:JSON.stringify(call[1])};
+      return {choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{id:randomUUID(),type:'function',function:{name:'tools',arguments:JSON.stringify(args)}}]}}]};
+    });
+    jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
+    try {
+      await executeScreenSession(session,AbortSignal.timeout(15000));
+      expect(views.map(view=>view.includes('data:image/jpeg;base64,'+jpeg.toString('base64')))).toEqual([false,false,true,false]);
+      expect(views[2]).toContain('at 1.25 s');
+      expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('color:red'),expect.any(Number),expect.any(Number),expect.anything());
+      const {receipt,current}=await session.inspect();
+      expect(receipt).toMatchObject({saved:true,canvas_id:id,version:2});
+      expect(current?.html).toContain('color:blue');
+    }finally{
+      delete process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL;
+    }
+  },20000);
   it.each(['canvases','contentCreator'])('runs a %s edit through one Assistant and verifies the persisted revision',async host=>{
     const id=await create(db.store()),instance=randomUUID(),node=randomUUID();
     if(host==='contentCreator') db.db(`INSERT INTO remote_instances(id,site_id,user_id) VALUES ('${instance}','${site}','${actor}');
@@ -129,7 +163,7 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
   it('history at head stays read-only; status cannot admit; a private instance or foreign site cannot be rebound',async()=>{
     const store=db.store(),id=await create(store),h=hint(id),s=ask({screen_read_only:true,screen_context:h});
     const {session,router,call}=await open(s);
-    expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['read_screen_context','read_canvas']);
+    expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['read_screen_context','read_canvas','preview_canvas']);
     expect((await call('write_on_canvas',{action:'replace',canvas_id:id,expected_version:1,html:'changed'})).success).toBe(false);
     await expect(store.rpc('write_screen_canvas',{p_site_id:site,p_request_id:s.request_id,p_owner:executionOwner(store,s),p_step:1,p_operation_id:randomUUID(),p_command:{action:'replace',canvas_id:id,expected_version:1,html:'change'}})).rejects.toThrow();
     const other=await create(store);

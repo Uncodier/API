@@ -3,7 +3,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import { resolveChatOutputTokens } from '@/lib/services/ai/openrouter-chat-request';
 import { estimateTokens, fitInstanceRequest, resolveModelContextCapacity } from '@/lib/services/robot-instance/instance-context-budget';
 import { conversationWorkingView, fitPlanContext, fitPlanWindow } from '@/lib/services/robot-instance/plan-context-view';
-import { customerPlanInputLimit } from '@/lib/services/ai/customer-chat-client';
+import { askEffort, customerPlanInputLimit } from '@/lib/services/ai/customer-chat-client';
 import { observedToolName } from '@/lib/connectors/connector-observation';
 import { sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
 import { sanitizeMessagesForGemini } from '../gemini-message-sanitize';
@@ -234,6 +234,7 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
   }
 
   const completionOptions: any = {
+    ...(options.askReasoning && options.reasoningEffort && { [askEffort]: options.reasoningEffort }),
     model: modelName,
     messages,
     max_tokens: resolveChatOutputTokens(options.maxOutputTokens, enforceSingleTurn),

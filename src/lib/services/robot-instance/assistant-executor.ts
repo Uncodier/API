@@ -69,7 +69,7 @@ export async function executeAssistantStep(
       if (options.ownerConnectorContext && options.instance_node_id) throw new Error('Private connector context requires a conversation turn');
       // Raw text/thinking chunks arrive before the tool name or full credential
       // is known. Native plan steps log the completed projected step instead.
-      const logLiveChunks = !options.executionBoundary && !options.ownerConnectorContext && !options.standalonePlanStep;
+      const logLiveChunks = !options.executionBoundary && !options.ownerConnectorContext && !options.standalonePlanStep && !options.deferAnswer;
       const streamingCallbacks = logLiveChunks && instance_id && site_id
           ? createStreamingLogCallbacks(instance_id, site_id, user_id, provider, options.plan_id, options.step_id, options.requirement_id)
           : undefined;
@@ -231,11 +231,14 @@ export async function executeAssistantStep(
         const scopedHistory = run
           ? options.requirement_id && run.requirement_id === options.requirement_id && !options.plan_id && !options.step_id
           : options.plan_id && options.step_id;
+        const logStep = options.ownerConnectorContext ? undefined : createAssistantOnStepHandler(instance_id, site_id, user_id, provider, options?.plan_id, options?.step_id, options?.requirement_id, instance_node_id, logOptions);
         executionResult = await executor.act({
                 tools: prepared.tools,
                 system: activeSystemPrompt,
                 messages: hydratedMessages,
-                onStep: options.ownerConnectorContext ? undefined : createAssistantOnStepHandler(instance_id, site_id, user_id, provider, options?.plan_id, options?.step_id, options?.requirement_id, instance_node_id, logOptions),
+                onStep: options.deferAnswer && logStep ? async step => {
+                  if (step.toolCalls?.length) await logStep({...step,text:''});
+                } : logStep,
                 stream: !options.executionBoundary && (!!streamingCallbacks || !!nodeWriter),
                 onStreamStart: wrappedOnStreamStart,
                 onStreamChunk: wrappedOnStreamChunk,
@@ -250,6 +253,7 @@ export async function executeAssistantStep(
                   !options.ownerConnectorContext && !options.checkpointMediaOnly &&
                   { planContextView: true as const }),
                 maxIterations: nodeMaxIterations,
+                ...(options.reasoningEffort && {reasoningEffort:options.reasoningEffort,askReasoning:true as const}),
                 executionBoundary: options.executionBoundary,
                 maxOutputTokens: options.maxOutputTokens,
                 enforceSingleTurn: options?.enforceSingleTurn,

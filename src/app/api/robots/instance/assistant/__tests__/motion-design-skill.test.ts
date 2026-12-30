@@ -141,6 +141,15 @@ describe('assistant tenant lookup', () => {
 });
 
 describe('prompt and neighboring skill contracts', () => {
+  it('pairs art direction with Canvas operations and keeps HTML delivery separate', async () => {
+    const skill=SkillsService.getSkillBySlugOrName('canvas-design')!;
+    expect(skill.types).toContain('design');
+    for(const key of ['cv-html','cv-svg','data-keys','preview_canvas','second','structural only'])expect(skill.content).toContain(key);
+    expect(MOTION_DESIGN_INSTRUCTION).toContain('skill_name="canvas-design"');
+    expect(SkillsService.getSkillBySlugOrName('makinari-canvas')!.content).toContain('`canvas-design`');
+    expect(SkillsService.getSkillBySlugOrName(slug)!.content).not.toContain('load `makinari-canvas` instead');
+    expect(await skillLookupTool({siteId:'site-a'}).execute({action:'get',skill_name:'canvas-design'})).toMatchObject({content:skill.content});
+  });
   it('routes both assistant prompt branches without retaining the blanket video rule', () => {
     const context = source('src/app/api/robots/instance/assistant/assistant-context.ts');
     expect(MOTION_DESIGN_INSTRUCTION).toContain('skill_name="motion-design-html"');

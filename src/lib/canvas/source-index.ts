@@ -86,7 +86,9 @@ function readLayer(doc: CanvasDocument, node: ElementNode, counts: Map<string,nu
   const keys = validateKeys(keyData, outMs - inMs) ? keyData : null
   if (!keys) errors.push('Invalid or conflicting clip-local keys.')
   for (const end of ['enter','exit']) {
-    if (!['none','fade','slide-up','zoom'].includes(attrs[`data-${end}`] ?? 'none') || !Number.isFinite(boundedInt(attrs[`data-${end}-ms`], 0, 0, 7200000))) errors.push('Unsupported transition.')
+    if (!['none','fade','slide-up','zoom'].includes(attrs[`data-${end}`] ?? 'none') ||
+      !Number.isFinite(boundedInt(attrs[`data-${end}-ms`], 0, 0, 7200000)) ||
+      !Number.isFinite(boundedInt(attrs[`data-${end}-offset-ms`], 0, 0, 7200000))) errors.push('Unsupported transition.')
   }
   const nested = descendants(node)
   const slot = kind === 'text' ? textSlot(node, nested) : null

@@ -1,5 +1,6 @@
 import './ordinary-ask-dependencies';
 import { exerciseEditorSpeech } from './ordinary-ask-speech';
+import * as recoveryStore from '@/lib/services/robot-instance/assistant-recovery-store';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { start } from 'workflow/api';
@@ -44,11 +45,77 @@ beforeEach(()=>{
 });
 afterEach(()=>{process.env=env;jest.restoreAllMocks();});
 
-async function ask(message: string, token:string|null=db.token, requestId=randomUUID()) {
+async function ask(message: string, token:string|null=db.token, requestId=randomUUID(), reasoning_effort?:string) {
   return POST(new NextRequest('https://api.example.invalid/api/robots/instance/assistant',{method:'POST',
     headers:token?{Authorization:`Bearer ${token}`}:{},
-    body:JSON.stringify({instance_id:instanceId,site_id:siteId,request_id:requestId,message})}));
+    body:JSON.stringify({instance_id:instanceId,site_id:siteId,request_id:requestId,message,reasoning_effort})}));
 }
+
+function objectiveReply(request:string,kind:string,operations:unknown[]=[],qualitative=false) {
+  let saved:any={version:1,revision:randomUUID(),execution:{askReview:'v2',executionMode:'direct',customTools:[],useSdkTools:false},
+    inFlight:true,inFlightKind:'turn',messages:[],respawnCount:0};
+  jest.spyOn(recoveryStore,'readRecovery').mockImplementation(async scope=>({message:request,details:{},snapshot:{...saved,turnId:scope.turnId}}));
+  jest.spyOn(recoveryStore,'compareAndSwap').mockImplementation(async (_scope,_active,next)=>saved=next);
+  jest.spyOn(recoveryStore,'persistCheckpoint').mockImplementation(async (_scope,_active,next)=>{saved=next.assistant_recovery;});
+  provider.mockImplementationOnce(async()=>{
+    expect(saved.objective.status).toBe('running');
+    return {choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({kind,operations,criteria:[],qualitative})}}]};
+  });
+  return ()=>saved;
+}
+
+it.each(['low','medium','high'])('propagates %s through the real Ask executor, no judge on a simple answer',async level=>{
+  process.env.ASSISTANT_OBJECTIVE_SITES=siteId;
+  const saved=objectiveReply('What is a CRM?','answer');
+  provider.mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',
+    content:'ASK_RESULT {"outcome":"answer","qualitative":false,"criteria":[],"operations":[]}\nDefinition.'}}]});
+  const response=await ask('What is a CRM?',db.token,randomUUID(),level);
+  const wire=await response.text();
+  expect(response.headers.get('X-Ask-Effort-Supported')).toBe('true');
+  expect(wire).toContain('Definition.');
+  expect(wire).not.toContain('ASK_RESULT');
+  expect(provider).toHaveBeenCalledTimes(2);
+  expect(saved().objective).toMatchObject({status:'ready',kind:'answer'});
+  expect(provider.mock.calls[0][0]).not.toHaveProperty('tools');
+  expect(provider.mock.calls[1][0].reasoning).toEqual({effort:level});
+  expect(provider.mock.calls[0][0].reasoning).toEqual({effort:level});
+  expect(jest.mocked(initializeAssistantRecovery).mock.calls[0][1]).toMatchObject({askReview:'v2',reasoningEffort:level});
+});
+
+it('checkpoints an unsupported promise and never delivers another promise disguised as a clarification',async()=>{
+  process.env.ASSISTANT_OBJECTIVE_SITES=siteId;
+  objectiveReply('Create 3 records','execute',[{tool:'record',action:'create',count:3,quantity:'exact'}]);
+  const completion=(outcome:string,text:string)=>({choices:[{finish_reason:'stop',message:{role:'assistant',content:
+    `ASK_RESULT ${JSON.stringify({outcome,qualitative:false,criteria:[],operations:[{tool:'record',action:'create',count:3}]})}\n${text}`}}]});
+  provider.mockResolvedValueOnce(completion('answer','I will do this later.')).mockResolvedValueOnce(completion('needs_input','I will definitely do this later.'));
+  const wire=await (await ask('Create 3 records')).text();
+  expect(wire).toContain('Verification incomplete');
+  expect(wire).not.toContain('later');
+  expect(provider).toHaveBeenCalledTimes(3);
+  expect(provider.mock.calls[2][0].messages.at(-1).content).toContain('0 unique confirmed of 3');
+  expect(permits).toHaveLength(2);
+  expect(checkpointAssistantRecovery).toHaveBeenCalledTimes(1);
+  expect(setUserMessageStatus).toHaveBeenCalledTimes(1);
+});
+
+it('hands off the candidate, not an accepted answer, at the live deadline before charging a judge',async()=>{
+  process.env.ASSISTANT_OBJECTIVE_SITES=siteId;
+  objectiveReply('Propose a growth strategy','deliverable',[],true);
+  const now=Date.now();
+  const clock=jest.spyOn(Date,'now').mockReturnValue(now);
+  provider.mockImplementationOnce(async()=>{
+    clock.mockReturnValue(now+610_000);
+    return {choices:[{finish_reason:'stop',message:{role:'assistant',content:'ASK_RESULT {"outcome":"answer","criteria":[],"operations":[],"qualitative":true}\nDraft strategy'}}]};
+  });
+  const wire=await (await ask('Propose a growth strategy')).text();
+  expect(wire).toContain('event: continuing');
+  expect(wire).not.toContain('Draft strategy');
+  const checkpoint=jest.mocked(checkpointAssistantRecovery).mock.calls[0][1];
+  expect(checkpoint.requestHandoff).toBe(true);
+  expect(checkpoint.messages.at(-1)).toMatchObject({name:'ask_review_pending_v1'});
+  expect(provider).toHaveBeenCalledTimes(2);
+  expect(setUserMessageStatus).not.toHaveBeenCalled();
+});
 
 it.each(['new task','private followup','revoked'])('ordinary Ask with prior private evidence: %s',async mode=>{
   jest.spyOn(agentBinding,'bindDirectPromptAgentStep').mockResolvedValue(true);

@@ -1,4 +1,5 @@
 import type { RecoveryToolObservation } from './assistant-recovery-context';
+import { objectiveCheckpoint, type ObjectiveCheckpoint } from './working-objective';
 import { checkpointHasUnknownToolEffect, interruptedContextHasUnknownToolEffect, observationHasUnknownToolEffect } from './assistant-recovery-tool-effect';
 import { containsRecoveryDataUrl } from './recovery-data-url';
 import { MAX_RESPAWNS } from './assistant-respawn-policy';
@@ -19,6 +20,8 @@ export type AssistantRecoveryExecution = {
   /** Browser mutation of recovery details is forbidden by the identity guard migration. */
   callerSource?: 'interactive' | 'background';
   modelProfile?: 'instance-assistant';
+  reasoningEffort?: import('@/lib/custom-automation/executor/types').ActOptions['reasoningEffort'];
+  askReview?: 'v1' | 'v2';
   leadBulkUserSession?: true;
   catalogUserSession?: true;
   connectorIdHint?: string;
@@ -75,6 +78,10 @@ export type AssistantRecoverySnapshot = {
   history?: { digest: string; through: number };
   /** A clean, closed live batch offered to the admitted workflow, not to cron. */
   requestHandoff?: true;
+  objective?: ObjectiveCheckpoint;
+  review?: { key:string; status:'running'|'accepted'|'limited';eventId?:string } | {key:string;status:'continue';feedback:string;eventId?:string};
+  askDelivery?: string;
+  askReviewPending?: true;
   /** Per-action budget and restriction; preserved even across generation changes. */
   settledRecovery?: 'context' | 'evidence_only';
   /** Same-run handoff, not a completed checkpoint eligible for a new workflow. */
@@ -196,7 +203,7 @@ export function assertRecoveryScope(scope: AssistantRecoveryScope): void {
 export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecution {
   if (!isRecord(value)) throw new RecoveryError('invalid_state');
   const stringKeys = ['systemPrompt', 'agentType', 'userPhone', 'instanceNodeId', 'contextString'];
-  const optionalKeys = [...stringKeys, 'expectedResultsAmount', 'toolOverrides', 'selectedSkills', 'approvedImport', 'executionMode', 'resumePlanId', 'executionRouting', 'modelProfile', 'callerSource', 'connectorIdHint', 'leadBulkUserSession', 'catalogUserSession'];
+  const optionalKeys = [...stringKeys, 'expectedResultsAmount', 'toolOverrides', 'selectedSkills', 'approvedImport', 'executionMode', 'resumePlanId', 'executionRouting', 'modelProfile', 'callerSource', 'connectorIdHint', 'leadBulkUserSession', 'catalogUserSession', 'reasoningEffort', 'askReview'];
   onlyKeys(value, ['customTools', 'useSdkTools', ...optionalKeys]);
   // Absent optional arguments are common at the workflow boundary. Only this top-level
   // omission is permitted; nested undefined values could erase a tool receipt.
@@ -210,6 +217,10 @@ export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecuti
   }
   const result = cloneRecoveryJson(present, MAX_RECOVERY_EXECUTION_BYTES);
   if ('modelProfile' in result && result.modelProfile !== 'instance-assistant') throw new RecoveryError('invalid_state');
+  if (('reasoningEffort' in result || 'askReview' in result) && (result.executionMode !== 'direct' ||
+      result.instanceNodeId || result.agentType || (result.expectedResultsAmount ?? 1) !== 1 ||
+      ('reasoningEffort' in result && !['low','medium','high'].some(level => result.reasoningEffort === level)) ||
+      ('askReview' in result && result.askReview !== 'v1' && result.askReview !== 'v2'))) throw new RecoveryError('invalid_state');
   if ('connectorIdHint' in result && (result.callerSource !== 'interactive' || typeof result.connectorIdHint !== 'string' ||
       !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(result.connectorIdHint))) throw new RecoveryError('invalid_state');
   if ('callerSource' in result && result.callerSource !== 'interactive' && result.callerSource !== 'background') {
@@ -264,7 +275,7 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
   if (!isRecord(result)) throw new RecoveryError('invalid_state');
   onlyKeys(result, ['version', 'revision', 'execution', 'nodeFingerprint', 'messages', 'continuation', 'inFlight', 'respawnCount', 'lease_token',
     'inFlightSince', 'inFlightKind', 'turnId', 'turnDispatched', 'waitingPlanId', 'lastActivityAt', 'retryNotBefore', 'toolObservations', 'interruptionContext', 'conversationOnly',
-    'stepRetry', 'restrictedTurnEvidence', 'uncertainToolEffect', 'settledRecovery', 'settledTurnPending', 'searches', 'history', 'requestHandoff']);
+    'stepRetry', 'restrictedTurnEvidence', 'uncertainToolEffect', 'settledRecovery', 'settledTurnPending', 'searches', 'history', 'requestHandoff','review','objective','askDelivery','askReviewPending']);
   if (result.version !== 1 || typeof result.revision !== 'string' || !UUID.test(result.revision) || typeof result.inFlight !== 'boolean' ||
       !Number.isSafeInteger(result.respawnCount) || (result.respawnCount as number) < 0 ||
       ('lease_token' in result && (typeof result.lease_token !== 'string' || !UUID.test(result.lease_token)))) {
@@ -338,6 +349,22 @@ export function parseRecoverySnapshot(value: unknown): AssistantRecoverySnapshot
     }
   }
   const execution = parseRecoveryExecution(result.execution);
+  if ('askReviewPending' in result && (!execution.askReview || result.askReviewPending!==true || !Array.isArray(result.messages) ||
+      result.messages.at(-1)?.name!=='ask_review_pending_v1')) throw new RecoveryError('invalid_state');
+  if ('objective' in result && (execution.askReview !== 'v2' || !objectiveCheckpoint.safeParse(result.objective).success)) {
+    throw new RecoveryError('invalid_state');
+  }
+  if ('askDelivery' in result && (!execution.askReview || typeof result.askDelivery !== 'string' || !UUID.test(result.askDelivery))) {
+    throw new RecoveryError('invalid_state');
+  }
+  if ('review' in result) {
+    const review = result.review;
+    if (!execution.askReview || !isRecord(review) || typeof review.key !== 'string' || !/^[a-f0-9]{64}$/.test(review.key) ||
+        ('eventId' in review && (typeof review.eventId !== 'string' || !UUID.test(review.eventId))) ||
+        !['running','continue','accepted','limited'].some(state=>state===review.status)) throw new RecoveryError('invalid_state');
+    onlyKeys(review,review.status === 'continue' ? ['key','status','eventId','feedback'] : ['key','status','eventId']);
+    if (review.status === 'continue' && (typeof review.feedback !== 'string' || !review.feedback || review.feedback.length>8192)) throw new RecoveryError('invalid_state');
+  }
   if ('requestHandoff' in result && (result.requestHandoff !== true || result.inFlight || result.lease_token ||
       result.respawnCount !== 0 || result.stepRetry || result.settledRecovery || result.retryNotBefore ||
       result.restrictedTurnEvidence || result.uncertainToolEffect || execution.callerSource !== 'interactive' ||

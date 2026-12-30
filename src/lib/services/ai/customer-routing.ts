@@ -100,7 +100,7 @@ export async function withExecutionRouting<T>(value: ExecutionRoutingReference, 
 
 export async function resolveCustomerDispatch(value: ExecutionRoutingReference,
   capability: CustomerCapability, requiredChatCapabilities: readonly ChatCapability[] = []): Promise<{ apiKey: string; modelId: string; contextLength: number | null;
-    maxCompletionTokens?: number | null; embeddingDimensions?: number; providerTag?: string }> {
+    supportsReasoning?: boolean; maxCompletionTokens?: number | null; embeddingDimensions?: number; providerTag?: string }> {
   const pinned = reference(value, value.siteId);
   if (pinned.payer !== 'customer') throw new CustomerRoutingError('CUSTOMER_ROUTE_REQUIRED');
   const { resolveCustomerCredential } = await import('@/lib/integrations/openrouter/store');
@@ -133,6 +133,7 @@ export async function resolveCustomerDispatch(value: ExecutionRoutingReference,
     }
   }
   return { apiKey: resolved.apiKey, modelId: route.modelId, contextLength: model.contextLength,
+    ...(model.supportedParameters?.includes('reasoning') && { supportsReasoning:true }),
     maxCompletionTokens: model.maxCompletionTokens, embeddingDimensions: route.embeddingDimensions,
     providerTag: capability === 'image' ? route.verification?.providerTag : undefined };
 }

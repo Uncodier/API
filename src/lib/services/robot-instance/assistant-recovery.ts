@@ -21,6 +21,15 @@ export type {
   AssistantRecoveryExecution, AssistantRecoveryScope, AssistantRecoverySnapshot, RecoveryErrorCode,
 } from './assistant-recovery-schema';
 
+function pendingAskInference(snapshot: AssistantRecoverySnapshot) {
+  return snapshot.review?.status === 'running' || snapshot.objective?.status === 'running';
+}
+
+function hasReviewMarker(messages:unknown[]) {
+  const tail=messages.at(-1);
+  return !!tail && typeof tail==='object' && 'name' in tail && tail.name==='ask_review_pending_v1';
+}
+
 export async function initializeAssistantRecovery(scope: AssistantRecoveryScope, execution: AssistantRecoveryExecution): Promise<string> {
   return safeRecovery(async () => {
     const frozenExecution = parseRecoveryExecution(execution);
@@ -61,7 +70,7 @@ export async function markAssistantRecoveryInFlight(
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
     if (expectedRevision !== undefined && active.snapshot.revision !== expectedRevision) throw new RecoveryError('superseded');
-    if (active.snapshot.inFlight || active.snapshot.requestHandoff) throw new RecoveryError('in_flight');
+    if (active.snapshot.inFlight || active.snapshot.requestHandoff || pendingAskInference(active.snapshot) || active.snapshot.askDelivery) throw new RecoveryError('in_flight');
     const turnId = kind === 'turn' ? randomUUID() : undefined;
     if (turnId && !expectedRevision && active.snapshot.messages.length) throw new RecoveryError('superseded');
     if (active.snapshot.retryNotBefore && Date.parse(active.snapshot.retryNotBefore) > Date.now()) throw new RecoveryError('in_flight');
@@ -87,7 +96,7 @@ export async function releaseFailedAssistantTurn(scope: AssistantRecoveryScope, 
     if (retryAt !== undefined && (!Number.isFinite(retryAt) || retryAt - Date.now() > MAX_PROVIDER_RETRY_DELAY_MS)) {
       throw new RecoveryError('invalid_state');
     }
-    if (!active.snapshot.inFlight || active.snapshot.inFlightKind !== 'turn' || active.snapshot.stepRetry ||
+    if (pendingAskInference(active.snapshot) || active.snapshot.askDelivery || !active.snapshot.inFlight || active.snapshot.inFlightKind !== 'turn' || active.snapshot.stepRetry ||
         active.snapshot.settledRecovery || active.snapshot.restrictedTurnEvidence ||
         active.snapshot.execution.catalogUserSession || active.snapshot.execution.connectorIdHint ||
         active.snapshot.execution.instanceNodeId ||
@@ -122,7 +131,7 @@ export async function checkpointAssistantRecovery(
     scope = { ...scope };
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
-    if (active.snapshot.requestHandoff || (checkpoint.requestHandoff && !scope.turnId)) throw new RecoveryError('superseded');
+    if (pendingAskInference(active.snapshot) || active.snapshot.requestHandoff || (checkpoint.requestHandoff && !scope.turnId)) throw new RecoveryError('superseded');
     // Allow a pristine historical bootstrap, not an unfenced overwrite of an
     // already acknowledged revision, a plan lock or an outstanding retry.
     if ((!active.snapshot.inFlight && (confirmedTurn || active.snapshot.messages.length || active.snapshot.lastActivityAt)) ||
@@ -136,11 +145,12 @@ export async function checkpointAssistantRecovery(
       const frozen = { messages, ...(checkpoint.continuation !== undefined ? { continuation: checkpoint.continuation } : {}) };
       const restricted = protectConnectorCheckpoint(frozen, active.snapshot.execution.catalogUserSession === true);
       const { inFlightSince: _started, inFlightKind: _kind, turnId: _turn, turnDispatched: _spent, toolObservations: _tools, stepRetry: _retry,
-        retryNotBefore: _deadline, ...snapshot } = active.snapshot;
+        retryNotBefore: _deadline, askReviewPending: _pendingReview, ...snapshot } = active.snapshot;
       if (checkpoint.requestHandoff && (restricted || snapshot.restrictedTurnEvidence || _tools?.some(needsRestrictedEvidence))) {
         throw new RecoveryError('private_context_unavailable');
       }
       return { ...snapshot, ...frozen,
+        ...(snapshot.execution.askReview && hasReviewMarker(messages) && {askReviewPending:true as const}),
         ...(checkpoint.requestHandoff && { requestHandoff: true as const }),
         ...((restricted || _tools?.some(needsRestrictedEvidence)) && { restrictedTurnEvidence: true as const }),
         inFlight: false, lastActivityAt: new Date().toISOString() };
@@ -174,6 +184,7 @@ function retryDeadline(timestamp: number): string {
 
 function permitsStepRetry(snapshot: AssistantRecoverySnapshot): boolean {
   return snapshot.inFlight && snapshot.inFlightKind === 'turn' && snapshot.messages.length > 0 &&
+    !pendingAskInference(snapshot) && !snapshot.askDelivery && !hasReviewMarker(snapshot.messages) &&
     snapshot.toolObservations?.length === 0 && !snapshot.restrictedTurnEvidence && !snapshot.settledRecovery &&
     !snapshot.execution.instanceNodeId && (snapshot.execution.expectedResultsAmount ?? 1) === 1;
 }
@@ -251,6 +262,9 @@ export async function recoverSettledAssistantTurn(scope: AssistantRecoveryScope,
     const { snapshot } = active;
     assertOwner(scope, snapshot);
     if (active.details.status === 'paused') return { status: active.details.recovery_pause_reason === 'checkpoint_rejected' ? 'checkpoint_rejected' : 'paused' };
+    // A lost review reply is not permission to run the original executor
+    // with its unaccepted candidate or to make another potentially paid call.
+    if (pendingAskInference(snapshot) || snapshot.askDelivery || hasReviewMarker(snapshot.messages)) return {status:'paused'};
     if (!snapshot.inFlight || snapshot.inFlightKind !== 'turn' || snapshot.stepRetry?.state === 'permitted') return { status: 'unconfirmed' };
     if (snapshot.settledRecovery) return { status: 'paused' }; // budget exhausted; caller persists terminal pause
     const deadline = retryNotBefore === undefined ? undefined : retryDeadline(retryNotBefore);
@@ -289,7 +303,8 @@ export async function runAssistantRecoveryTool<T>(
   const prior = await safeRecovery(async () => {
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
-    if (!active.snapshot.inFlight || active.snapshot.stepRetry?.state === 'permitted' ||
+    if (!active.snapshot.inFlight || active.snapshot.stepRetry?.state === 'permitted' || pendingAskInference(active.snapshot) ||
+        active.snapshot.askDelivery || hasReviewMarker(active.snapshot.messages) ||
         active.snapshot.settledRecovery === 'evidence_only') throw new RecoveryError('inactive');
     // Plan/workflow steps have distinct receipts and freshness scopes even when
     // they share a parent user action. Still journal their effects here.
@@ -395,6 +410,8 @@ export async function claimAssistantRecovery(scope: AssistantRecoveryScope, opti
   return safeRecovery(async () => {
     const active = await readRecovery(scope);
     if (active.snapshot.lease_token) throw new RecoveryError('conflict');
+    if (pendingAskInference(active.snapshot) || active.snapshot.askDelivery ||
+        (active.snapshot.inFlight && hasReviewMarker(active.snapshot.messages))) throw new RecoveryError('in_flight');
     // A prepared same-run handoff isn't a successful turn checkpoint. Private
     // admission also cannot migrate to a new workflow after a settled failure.
     if (active.snapshot.requestHandoff || active.snapshot.settledTurnPending || (active.snapshot.settledRecovery &&

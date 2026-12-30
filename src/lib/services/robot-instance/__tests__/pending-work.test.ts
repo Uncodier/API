@@ -246,4 +246,35 @@ describe('queued conversational output preferences', () => {
     expect((start as jest.Mock).mock.calls[0][1][13]).toEqual({ userMessageLogId: pendingRow.id, executionMode: 'harness', executionRouting: { payer: 'platform', siteId: 'site-1' }, callerSource: 'background' });
     expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
   });
+
+  it.each([['medium', 'medium'], [null, 'low']])('pins the queued Ask snapshot %s and instance model after a preference change', async (queued, expected) => {
+    const instance = createChain({ data: { site_id: claimedRow.site_id, user_id: claimedRow.user_id, reasoning_effort: 'high' } });
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({ data: { ...admission, reasoning_effort: queued } }))
+      .mockReturnValueOnce(instance);
+    await startPendingAssistant(claimedRow);
+    expect(instance.select).not.toHaveBeenCalledWith(expect.stringContaining('reasoning_effort'));
+    expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({ reasoningEffort: expected, modelProfile: 'instance-assistant' });
+    expect(insertUserActionLog).toHaveBeenCalledWith(expect.objectContaining({ details: expect.objectContaining({ reasoningEffort: expected }) }));
+  });
+
+  it('never applies a queued preference to another owner', async () => {
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({ data: { ...admission, reasoning_effort: 'high' } }))
+      .mockReturnValueOnce(createChain({ data: { site_id: claimedRow.site_id, user_id: 'other' } }));
+    await startPendingAssistant(claimedRow);
+    expect((start as jest.Mock).mock.calls[0][1][13]).not.toHaveProperty('reasoningEffort');
+  });
+
+  it('pins the same objective version on an authorized queued Ask', async()=>{
+    const prior=process.env.ASSISTANT_OBJECTIVE_SITES;
+    try {
+      process.env.ASSISTANT_OBJECTIVE_SITES=claimedRow.site_id;
+      (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:admission}))
+        .mockReturnValueOnce(createChain({data:{site_id:claimedRow.site_id,user_id:claimedRow.user_id}}));
+      await startPendingAssistant(claimedRow);
+      expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({askReview:'v2',reasoningEffort:'low'});
+    } finally {
+      if (prior===undefined) delete process.env.ASSISTANT_OBJECTIVE_SITES;
+      else process.env.ASSISTANT_OBJECTIVE_SITES=prior;
+    }
+  });
 });

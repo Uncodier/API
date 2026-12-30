@@ -25,6 +25,10 @@ export async function exactSnapshot(store:ScreenStore,siteId:string,id:string,v:
  * re-delivering their contents in a later model step, not just before a write. */
 export class CollectionSources {
   private pages=new SourceRanges(524288);
+  active?:{id:string;version:number};
+  requirePreviewRead(row:Awaited<ReturnType<typeof exactSnapshot>>,changes?:{old_text:string}[]){
+    this.pages.requireRead(row,changes);
+  }
   constructor(private store:ScreenStore,private site:string) {}
   async recheck() {for(const {id,version,digest} of this.pages.seen.values()) {
     const row=await exactSnapshot(this.store,this.site,id,version);
@@ -36,7 +40,8 @@ export class CollectionSources {
     const row=await exactSnapshot(this.store,this.site,input.canvas_id,input.version??null);
     if(row.archived_at!==null) fail('archived');
     const out=sourcePage(row,input.offset??0,input.max_chars??8000);
-    this.pages.record(row,out);return {...out,head_version:row.head_version};
+    this.pages.record(row,out);this.active={id:row.canvas_id,version:row.version};
+    return {...out,head_version:row.head_version};
   }
   async validate(input:any,caps:WriteCaps) {
     const parsed=collectionWriterSchema(caps).safeParse(input);if(!parsed.success) fail('invalid_input');

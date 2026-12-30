@@ -7,6 +7,7 @@ import { RequestDataView } from '@/lib/services/robot-instance/request-data-view
 
 type Call=Parameters<AssistantExecutionBoundary['executeTool']>[0];
 export type RequestExecutor = {
+  signal?: AbortSignal;
   access: ToolRequest;
   pinned?: boolean;
   execute(messages:any[],options:AssistantExecutionOptions,plan:()=>string|undefined,offerFollowup?:boolean):Promise<any>;

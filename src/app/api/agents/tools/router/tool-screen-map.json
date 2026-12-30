@@ -6,6 +6,7 @@
     "resolve_canvas_by_title": { "screens": ["aiWorkspace", "robots", "canvases"], "requiresUser": true, "bindActor": true, "binding": "canvas", "hosts": ["canvases"] },
     "read_screen_context": { "screens": ["aiWorkspace", "robots", "canvases"], "requiresUser": true, "bindActor": true, "binding": "canvas", "hosts": ["canvases", "contentCreator", "assets"] },
     "read_canvas": { "screens": ["aiWorkspace", "robots", "canvases"], "requiresUser": true, "bindActor": true, "binding": "canvas", "hosts": ["canvases", "contentCreator"] },
+    "preview_canvas": { "screens": ["aiWorkspace", "robots", "canvases"], "requiresUser": true, "bindActor": true, "binding": "canvas", "hosts": ["canvases", "contentCreator"] },
     "verify_canvas_revision": { "screens": ["aiWorkspace", "robots", "canvases"], "requiresUser": true, "bindActor": true, "binding": "canvasRevision", "readOnly": true },
     "read_canvas_media_references": { "screens": ["aiWorkspace", "robots", "canvases", "assets"], "requiresUser": true, "bindActor": true, "binding": "canvas", "hosts": ["canvases", "contentCreator"] },
     "transcribe_canvas_video": { "screens": ["aiWorkspace", "robots", "canvases", "assets"], "requiresUser": true, "bindActor": true, "binding": "canvas", "hosts": ["canvases", "contentCreator"] },

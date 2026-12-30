@@ -14,7 +14,7 @@ jest.mock('../user-message-log',()=>({insertUserActionLog:jest.fn()}));
 jest.mock('@/lib/security/tool-request-principal',()=>({resolveToolRequestPrincipal:jest.fn(),canToolPrincipalAccessSite:async()=>true}));
 jest.mock('@/lib/security/assistant-instance-access',()=>({assistantInstanceAccess:async()=>200}));
 jest.mock('@/lib/database/supabase-client',()=>({supabaseAdmin:{from:jest.fn()}}));
-jest.mock('../execution-routing',()=>({admitAssistantRouting:async(siteId:string)=>({siteId,payer:'platform'}),validateAssistantInferenceAdmission:async()=>true}));
+jest.mock('../execution-routing',()=>({admitAssistantRouting:async(siteId:string)=>({siteId,payer:'platform'}),supportsAskEffort:async()=>true,validateAssistantInferenceAdmission:async()=>true}));
 jest.mock('../skill-selection',()=>({assistantSkillSelectionSchema:{shape:{}},approvedCommunityImport:()=>undefined,resolveAssistantSkillSelection:async()=>({skills:[],skill_mode:'auto'})}));
 const SITE=randomUUID(),USER=randomUUID(),LOG=randomUUID(),INSTANCE=randomUUID();
 const payload={site_id:SITE,message:'Check Canvas',instance_id:INSTANCE,request_id:'first'};

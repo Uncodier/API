@@ -6,7 +6,8 @@ import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { Sandbox } from '@vercel/sandbox';
-import { renderCloudHtml } from '../inspect-renderer';
+import { renderCanvasStage, renderCloudHtml } from '../inspect-renderer';
+import { previewStage } from '../../canvas/assistant/preview-stage';
 
 jest.mock('@vercel/sandbox', () => ({ Sandbox: { create: jest.fn() } }));
 jest.mock('../../harness/sandbox-auth', () => ({ resolveSandboxAuth: () => ({}) }));
@@ -61,6 +62,17 @@ it.each(['install', 'isolate', 'upload', 'render'])('fails closed and stops the 
   expect(box.stop).toHaveBeenCalledTimes(1);
 });
 
+it('constrains stage size, disables page scripts and stops before provisioning on cancellation',async()=>{
+  const box=fixture();
+  await expect(renderCanvasStage('test',1441,120)).rejects.toThrow('Invalid stage');
+  await expect(renderCanvasStage('test',100,120,AbortSignal.abort())).rejects.toThrow();
+  expect(Sandbox.create).not.toHaveBeenCalled();
+  expect(await renderCanvasStage('test',720,1440)).toEqual(jpeg);
+  expect(box.writeFiles.mock.calls[0][0][0].content.toString()).toContain('if (stage) await page.setJavaScriptEnabled(false)');
+  expect(box.runCommand.mock.calls[1][0].args.at(-1)).toBe('stage:720x1440');
+  expect(box.stop).toHaveBeenCalledTimes(1);
+});
+
 it('checks input bytes and viewport before provisioning', async () => {
   await expect(renderCloudHtml('é'.repeat(524289), 'mobile')).rejects.toThrow('1 MiB');
   await expect(renderCloudHtml('hi', 'unknown' as 'mobile')).rejects.toThrow('viewport');
@@ -90,7 +102,8 @@ const chrome = execFileSync(process.execPath, ['-p', "require('puppeteer').execu
     box.writeFiles.mockImplementation(async files => {
       for (const file of files) await writeFile(join(dir, basename(file.path)), file.content);
     });
-    box.runCommand.mockResolvedValueOnce({ exitCode: 0 }).mockImplementationOnce(async ({ args, timeoutMs }) => {
+    box.runCommand.mockImplementation(async ({ cmd, args, timeoutMs }) => {
+      if(cmd==='npm')return {exitCode:0};
       // Give local Chrome the same bounded startup and render window as the VM.
       await promisify(execFile)(process.execPath, ['render.cjs', args.at(-1)], { cwd: dir, timeout: timeoutMs,
         env: { NODE_ENV: 'test', HOME: dir, PATH: process.env.PATH, NODE_PATH: join(process.cwd(), 'node_modules') } });
@@ -106,5 +119,16 @@ const chrome = execFileSync(process.execPath, ['-p', "require('puppeteer').execu
     expect(Math.max(...result.console.map(s => s.length))).toBe(512);
     expect(result.page_errors.join()).toContain('fixture error');
     expect(result.failed_requests.join()).toContain('https://example.invalid');
+    const source=`<main class="cv-stage" data-cv-runtime="1" data-width="400" data-height="800" data-duration-ms="3000"><div class="cv-layer cv-html" data-layer-id="a" data-in="1500" style="--w:400px;--h:800px;background:#904055"><span style="font-size:72px">Visible</span></div></main>`;
+    const capture=async(ms:number)=>{
+      const stage=previewStage(source,ms);
+      const image=await renderCanvasStage(stage.document,stage.width,stage.height);
+      const marker=image.indexOf(Buffer.from([0xff,0xc0]));
+      expect(marker).toBeGreaterThan(0);
+      expect([image.readUInt16BE(marker+7),image.readUInt16BE(marker+5)]).toEqual([720,1440]);
+      return image;
+    };
+    const before=await capture(1499),after=await capture(1500);
+    expect(before.equals(after)).toBe(false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 40000);

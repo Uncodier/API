@@ -7,7 +7,7 @@ export type GeometryField = (typeof geometryFields)[number]
 export type CanvasGeometry = Record<GeometryField, number>
 export const easingNames = ['linear', 'ease-in', 'ease-out', 'ease-in-out'] as const
 export type CanvasEase = (typeof easingNames)[number]
-export type CanvasKey = { t: number; ease?: CanvasEase } & Partial<CanvasGeometry>
+export type CanvasKey = { t: number; ease?: CanvasEase; easeRange?: [number, number] } & Partial<CanvasGeometry>
 export type CanvasLayer = CanvasGeometry & {
   id: string; name: string; kind: CanvasKind; tag: string; editable: boolean; diagnostics: string[]
   text: string | null; textRange: CanvasRange | null; range: CanvasRange
@@ -36,9 +36,14 @@ export function validateKeys(keys: unknown, span: number): keys is CanvasKey[] {
   return keys.every(key => {
     if (!key || typeof key !== 'object' || Array.isArray(key) || !Number.isInteger(key.t) || key.t < 0 || key.t >= span) return false
     if (key.ease !== undefined && !easingNames.includes(key.ease)) return false
+    if (key.easeRange !== undefined) {
+      if (!Array.isArray(key.easeRange) || key.easeRange.length !== 2) return false
+      const [start, end] = key.easeRange
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 1 || start >= end) return false
+    }
     let fields = 0
     for (const prop of Object.keys(key)) {
-      if (prop === 'ease' || prop === 't') continue
+      if (prop === 'ease' || prop === 'easeRange' || prop === 't') continue
       if (!geometryFields.includes(prop as GeometryField) || !validGeometry(prop as GeometryField, key[prop])) return false
       const slot = `${key.t}:${prop}`
       if (seen.has(slot)) return false

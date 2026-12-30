@@ -75,6 +75,8 @@ export interface ActOptions {
   maxOutputTokens?: number;
   temperature?: number;
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Only a host-admitted Ask can opt into forwarding its setting to BYOK. */
+  askReasoning?: true;
   verbosity?: 'low' | 'medium' | 'high';
   stream?: boolean;
   onStreamStart?: () => Promise<string>;

@@ -145,6 +145,22 @@ function expectNoFurtherWork(completedTurns = 1) {
 }
 
 describe('recovery failure across the durable assistant boundary', () => {
+  it('continues a checkpointed review under a new permit without treating feedback as an executed tool',async()=>{
+    const key=randomBytes(32).toString('hex');
+    const marker={role:'user',name:'ask_review_pending_v1',content:key};
+    const feedback={role:'user',name:'ask_feedback_v1',content:`Host review: review=${key}. Missing evidence.`};
+    core.mockImplementationOnce(async(_ctx,rows)=>({isDone:false,text:'',messages:[...rows,{role:'assistant',content:'Candidate'},marker]}));
+    core.mockImplementationOnce(async(_ctx,rows)=>({isDone:false,text:'',messages:[...rows.slice(0,-1),feedback],reviewContinued:true}));
+    core.mockImplementationOnce(async(_ctx,rows)=>({isDone:true,text:'Verified',messages:[...rows,{role:'assistant',content:'Verified'}]}));
+    const result=await run(scope.instanceId,request,scope.siteId,scope.userId,[],false,undefined,undefined,undefined,undefined,1,
+      undefined,undefined,{userMessageLogId:scope.userMessageLogId,askReview:'v1',executionMode:'direct',reasoningEffort:'medium'});
+    expect(result.assistant_response).toBe('Verified');
+    expect(core.mock.calls[2][1].at(-1)).toEqual(feedback);
+    expect(new Set(core.mock.calls.map(([ctx])=>ctx.recoveryScope.turnId)).size).toBe(3);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it.each(['deadline','duplicate','lost access','changed owner','cancelled','in flight'])(
     'A1: consumes the authorized live checkpoint once, without a new action, private capability or recovery: %s', async mode => {
       access.mockResolvedValue(mode !== 'lost access');
@@ -154,6 +170,7 @@ describe('recovery failure across the durable assistant boundary', () => {
       Object.assign(db.action().details, {prompt_source:'assistant_route',ask_request_sha256:randomBytes(32).toString('hex'),
         native_canvas_owner_hash:randomBytes(32).toString('hex'),plan_control_session:true});
       const revision = await recovery.initializeAssistantRecovery(scope, {...execution,executionMode:'direct',callerSource:'interactive',
+        reasoningEffort:'high', askReview:'v1',
         catalogUserSession:true,leadBulkUserSession:true,executionRouting:{payer:'platform',siteId:scope.siteId}});
       const permit = await recovery.markAssistantRecoveryInFlight(scope, undefined, 'turn', revision);
       if (typeof permit !== 'object') throw Error('Missing permit');
@@ -167,6 +184,8 @@ describe('recovery failure across the durable assistant boundary', () => {
       }
       core.mockImplementation(async(ctx,prior) => {
         expect(ctx.initialMessage).toBe(request);
+        expect(ctx.executionOptions.reasoningEffort).toBe('high');
+        expect(ctx.askReview).toBe('v1');
         expect(ctx.catalogUserSession).toBeUndefined();
         expect(ctx.leadBulkUserSession).toBeUndefined();
         expect(ctx.planControlSession).toBeUndefined();

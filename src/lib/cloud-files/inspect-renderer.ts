@@ -26,17 +26,19 @@ const chromium = require('@sparticuz/chromium');
 async function main() {
   const html = await fs.readFile('document.html', 'utf8');
   const mobile = process.argv[2] === 'mobile';
+  const stage = /^stage:([0-9]+)x([0-9]+)$/.exec(process.argv[2]);
   const browser = await puppeteer.launch({
     executablePath: await chromium.executablePath(), headless: 'shell', pipe: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
     env: {HOME:'/tmp', TMPDIR:'/tmp', LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH,
       FONTCONFIG_PATH:process.env.FONTCONFIG_PATH},
-    defaultViewport: {width:mobile ? 390 : 1440, height:mobile ? 844 : 900,
+    defaultViewport: {width:stage ? Number(stage[1]) : mobile ? 390 : 1440, height:stage ? Number(stage[2]) : mobile ? 844 : 900,
       isMobile:mobile, hasTouch:mobile, deviceScaleFactor:1},
     timeout:10000, protocolTimeout:10000
   });
   try {
     const page = await browser.newPage();
+    if (stage) await page.setJavaScriptEnabled(false);
     const logs = {console: [], page_errors: [], failed_requests: []};
     const record = (list, text) => {
       if (list.length < ${MAX_EVENTS}) list.push(String(text).slice(0, ${MAX_TEXT}));
@@ -106,10 +108,23 @@ function events(value: unknown): string[] {
 
 /** Node runtime only. Results are untrusted, document-controlled data. */
 export async function renderCloudHtml(html: string, viewport: 'desktop' | 'mobile'): Promise<CloudHtmlRender> {
-  if (typeof html !== 'string' || Buffer.byteLength(html) > 1024 * 1024) throw new Error('Expected HTML up to 1 MiB');
   if (viewport !== 'desktop' && viewport !== 'mobile') throw new Error('Invalid viewport');
+  return renderInSandbox(html, viewport);
+}
+
+/** Inert Canvas projection only. No authored scripts, network or local browser fallback. */
+export async function renderCanvasStage(html: string, width: number, height: number, signal?: AbortSignal) {
+  if (![width,height].every(n=>Number.isInteger(n) && n>0 && n<=1440)) throw new Error('Invalid stage');
+  const result=await renderInSandbox(html,`stage:${width}x${height}`,signal);
+  return result.screenshot;
+}
+
+async function renderInSandbox(html: string, viewport: string, parent?:AbortSignal): Promise<CloudHtmlRender> {
+  if (typeof html !== 'string' || Buffer.byteLength(html) > 1024 * 1024) throw new Error('Expected HTML up to 1 MiB');
   const { Sandbox } = await import('@vercel/sandbox');
-  const signal = AbortSignal.timeout(LIFETIME_MS);
+  const timeout = AbortSignal.timeout(LIFETIME_MS);
+  const signal = parent ? AbortSignal.any([parent,timeout]) : timeout;
+  signal.throwIfAborted();
   let vm: Sandbox | undefined;
   let phase = 'provision';
   try {

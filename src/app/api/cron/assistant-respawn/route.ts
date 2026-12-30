@@ -53,7 +53,7 @@ async function runCron(req: Request) {
       // recent scan still sees fresh logs; stale checks below remain authoritative.
       .is('details->assistant_recovery->>lease_token', null)
       .or(`details->assistant_recovery->>retryNotBefore.is.null,details->assistant_recovery->>retryNotBefore.lte.${staleAt}`)
-      .or('details->assistant_recovery->>inFlight.eq.true,details->assistant_recovery->>settledRecovery.in.(context,evidence_only)')
+      .or('details->assistant_recovery->>inFlight.eq.true,details->assistant_recovery->>settledRecovery.in.(context,evidence_only),details->assistant_recovery->>askDelivery.not.is.null')
       // Consuming a permit or beginning a prepared turn clears retryNotBefore
       // but refreshes lastActivityAt. A crash there may leave no new log row.
       .or(`created_at.gte.${dayAgo},details->assistant_recovery->>retryNotBefore.gte.${dayAgo},details->assistant_recovery->>lastActivityAt.gte.${dayAgo}`)
@@ -80,6 +80,8 @@ async function runCron(req: Request) {
           version:details->assistant_recovery->version,in_flight:details->assistant_recovery->inFlight,
           activity:details->assistant_recovery->>lastActivityAt,kind:details->assistant_recovery->>inFlightKind,
            revision:details->assistant_recovery->>revision,tries:details->assistant_recovery->respawnCount,
+           review_state:details->assistant_recovery->review->>status,objective_state:details->assistant_recovery->objective->>status,
+           delivery:details->assistant_recovery->>askDelivery,review_pending:details->assistant_recovery->askReviewPending,
            fingerprint:details->assistant_recovery->>nodeFingerprint,
            settled:details->assistant_recovery->>settledRecovery,pending:details->assistant_recovery->settledTurnPending,
            deadline:details->assistant_recovery->>retryNotBefore,
@@ -115,7 +117,9 @@ async function runCron(req: Request) {
         results.push({ instance_id: instanceId, status: 'skipped_unsafe_checkpoint' });
         continue;
       }
-      const waitingForTurn = action.in_flight === true || sameRunOnly;
+      const askFence = action.review_state === 'running' || action.objective_state === 'running' ||
+        !!action.delivery || action.review_pending === true;
+      const waitingForTurn = action.in_flight === true || sameRunOnly || !!action.delivery;
       const logs = await readStallTail(instanceId, STALL_LOG_TYPES, waitingForTurn);
       if (!logs?.length) continue;
 
@@ -133,8 +137,8 @@ async function runCron(req: Request) {
       // The rolling instance cap (also used on count lookup errors) is not
       // evidence of exhaustion. Only the action's persisted generation is.
       const exhausted = typeof action.tries === 'number' && action.tries >= MAX_RESPAWNS;
-      const pauseTurn = !action.node_id && (action.in_flight === false ? sameRunOnly :
-        action.in_flight === true && action.kind === 'turn' && (sameRunOnly || privateSession || exhausted));
+      const pauseTurn = !action.node_id && (action.in_flight === false ? sameRunOnly || !!action.delivery :
+        action.in_flight === true && action.kind === 'turn' && (sameRunOnly || privateSession || exhausted || askFence));
       const pauseCandidate = pauseNode || pauseTurn;
       if (decision !== 'respawn' && !(pauseCandidate && decision === 'max_respawns_reached')) {
         results.push({ instance_id: instanceId, status: decision });

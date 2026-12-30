@@ -19,6 +19,7 @@ export type RequestTurn = {
   receipt(): Promise<Receipt | undefined>;
   onVerified?(receipt: Receipt): void;
   checkpoint?(messages: any[]): Promise<'continue' | 'released'>;
+  currentScope?(): NonNullable<AssistantContext['recoveryScope']>;
   assertActive(): Promise<unknown>;
   signal: AbortSignal;
   vision?: ResourceVision;
@@ -159,20 +160,39 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   return withAssistantRouting(site_id, routing, async () => {
     const tools=ordinary?.tools ?? [{...definitions[0],execute:(args:unknown) => definitions[0].execute(args)}];
     stage?.('inference');
-    const run = () =>
-      executeAssistantStep(input.messages, context.instance, {
+    const run = (messages:any[] = input.messages) =>
+      executeAssistantStep(messages, context.instance, {
         ...context.executionOptions, system_prompt: context.systemPrompt, custom_tools: tools,
         ownerConnectorContext: true, privateAssetsHydrated: true, use_sdk_tools: false,
         ...(ordinary && {conversationContextView:true as const}),
         executionBoundary: boundary,
       });
-    const result = await (ordinary ? run() : withCustomerOperation(`assistant-turn:${instance_id}:${operation}`, run, {durableBoundary:true})).catch(error => {
+    let result = await (ordinary ? run() : withCustomerOperation(`assistant-turn:${instance_id}:${operation}`, run, {durableBoundary:true})).catch(error => {
         if (isInsufficientCreditsError(error)) fail('insufficient_credits');
         if (fatal) throw fatal;
         if (error instanceof ScreenError) throw error;
         if (error instanceof Error && error.name === 'OpenRouterBillingError') fail('inference_billing_unconfirmed');
         fail('unknown_outcome');
       });
+    // Only clean, checkpointable ordinary work can leave the live request.
+    // Each rejected candidate or pending review consumes the old turn permit.
+    if (context.askReview && ordinary && input.checkpoint && input.currentScope) {
+      const {reviewCandidate}=await import('./ask-review');
+      const {pendingReview,candidateText}=await import('./ask-objective');
+      while (!fatal && !released && !ordinary.settled() && result.isDone && result.text?.trim()) {
+        if (ordinary.liveOnly()) { result.text=candidateText(result.text); break; }
+        await active();
+        const assess = (rows:any[]) => reviewCandidate({...context,recoveryScope:input.currentScope!()},rows,signal);
+        let reviewed=await assess(result.messages);
+        if (pendingReview(reviewed.messages)) {
+          if (await input.checkpoint(reviewed.messages)==='released') return {text:'',released:true};
+          reviewed=await assess(reviewed.messages);
+        }
+        if (reviewed.isDone) { result={...result,...reviewed}; break; }
+        if (await input.checkpoint(reviewed.messages)==='released') return {text:'',released:true};
+        result=await run(reviewed.messages);
+      }
+    }
     if (fatal) throw fatal;
     if (released) return { text: '', released: true };
     await active();

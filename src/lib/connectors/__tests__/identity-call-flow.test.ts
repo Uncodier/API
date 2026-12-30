@@ -17,7 +17,7 @@ const site = randomUUID(), actor = randomUUID(), instance = randomUUID(), agent 
 const action = randomUUID();
 const base = 'src/app/api/robots/instance/assistant/';
 const routing = { withAssistantRouting: (_s: unknown, _r: unknown, fn: () => unknown) => fn(),
-  admitAssistantRouting: async () => ({ payer: 'platform', siteId: site }), validateAssistantInferenceAdmission: async () => true };
+  admitAssistantRouting: async () => ({ payer: 'platform', siteId: site }), supportsAskEffort:async()=>true, validateAssistantInferenceAdmission: async () => true };
 let admitted: any, snapshot: any, principal: any, observed: any, privateAnswerReady: boolean;
 let run: (...args: any[]) => Promise<any>;
 
@@ -97,9 +97,12 @@ beforeEach(() => {
 async function route(body: Record<string, unknown>) {
   const { POST } = load<any>(base + 'route.ts', {
     'node:crypto': { randomBytes, createHash },
+    '@/lib/tools/resource-context': jest.requireActual('@/lib/tools/resource-context'),
+    '@/lib/services/robot-instance/queue-reconciliation': {bindQueueRun:jest.fn()},
     '@/lib/canvas/assistant/ask-hint': jest.requireActual('@/lib/canvas/assistant/ask-hint'),
     './new-ask-title': { NEW_ASK_NAME: 'New Ask', scheduleNewAskTitle: jest.fn() },
     'next/server': { NextRequest, NextResponse }, zod: { z }, './execution-routing': routing,
+    './effort-access': { effortAccessStatus: async () => 403 },
     '@/lib/database/supabase-client': { supabaseAdmin },
     'workflow/api': { start: async (_fn: any, args: any[]) => ({ result: await run(...args) }) },
     './workflow': { runAssistantWorkflow: run },
@@ -168,6 +171,7 @@ test.each(['background', undefined, 'interactive'])('claimed recovery owns sourc
 test('queue actor admission rejects legacy/missing/forged actors and never borrows instance owner', async () => {
   const start = jest.fn();
   const pending = load<any>('src/lib/services/robot-instance/pending-work.ts', {
+    './queue-reconciliation': {bindQueueRun:jest.fn()},
     '@/lib/harness/assistant-features': jest.requireActual('@/lib/harness/assistant-features'),
     '@/lib/database/supabase-client': { supabaseAdmin }, 'workflow/api': { start },
     '@/lib/security/tool-request-principal': { canToolPrincipalAccessSite: async () => true },
@@ -193,6 +197,7 @@ test.each([
   });
   const start = jest.fn(async (_fn: any, args: any[]) => run(...args));
   const pending = load<any>('src/lib/services/robot-instance/pending-work.ts', {
+    './queue-reconciliation': {bindQueueRun:jest.fn()},
     '@/lib/harness/assistant-features': jest.requireActual('@/lib/harness/assistant-features'),
     '@/lib/database/supabase-client': { supabaseAdmin }, 'workflow/api': { start },
     '@/lib/security/tool-request-principal': { canToolPrincipalAccessSite: async () => record.access },

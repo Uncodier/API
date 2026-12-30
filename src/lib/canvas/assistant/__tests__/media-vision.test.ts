@@ -3,7 +3,6 @@ import {privateVisualMessages} from '../media-vision';
 import {MediaEvidence} from '../media-reader';
 import {resolveCustomerDispatch,resolveExecutionRouting} from '../../../services/ai/customer-routing';
 import type {ScreenStore} from '../store';
-import type {ScreenSession} from '../session';
 jest.mock('../../../services/ai/customer-routing',()=>({resolveCustomerDispatch:jest.fn(),resolveExecutionRouting:jest.fn()}));
 const site=randomUUID(),canvas=randomUUID(),asset=randomUUID(),frame=randomUUID();
 const bytes=Buffer.from([255,216,255,217]),digest=createHash('sha256').update(bytes).digest('hex'),routing={siteId:site,payer:'platform' as const};
@@ -18,9 +17,33 @@ it('fetches private JPEGs only by authorized revision/layer/ref and never return
   expect(rpc).toHaveBeenLastCalledWith('canvas_media_frame',{p_site_id:site,p_canvas_id:canvas,p_version:1,p_layer_id:'clip',p_reference_id:frame});
   rpc.mockRejectedValue(new Error('Revoked'));await expect(media.frame(row)).rejects.toThrow();
 });
+it('delivers a platform preview without requiring customer routing storage',async()=>{
+  delete process.env.OPENROUTER_ROUTING_STORAGE_READY;
+  process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL='selected';
+  const session={hasMediaSample:()=>true,discardPreview:jest.fn(),mediaSample:jest.fn().mockResolvedValue({
+    id:'canvas-preview',jpeg:bytes.toString('base64'),timeline_ms:0,preview:{draft:false,version:1,placeholders:false},
+  })};
+  expect(await privateVisualMessages(session,routing,'unapproved',[])).toBeUndefined();
+  expect(session.mediaSample).not.toHaveBeenCalled();
+  const visual=await privateVisualMessages(session,routing,'selected',[]);
+  expect(visual?.[0].content).toContainEqual(expect.objectContaining({type:'image_url'}));
+  expect(resolveExecutionRouting).not.toHaveBeenCalled();
+});
+it('distinguishes a single draft instant from sampled footage and rechecks routing after rendering',async()=>{
+  process.env.OPENROUTER_ROUTING_STORAGE_READY='true';process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL='selected';
+  const sample=jest.fn().mockResolvedValue({id:'canvas-preview',jpeg:bytes.toString('base64'),timeline_ms:1250,preview:{draft:true,version:3,placeholders:true}});
+  const session={hasMediaSample:()=>true,mediaSample:sample,discardPreview:jest.fn()};
+  jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
+  const visual=await privateVisualMessages(session,routing,'selected',[]);
+  expect(visual?.[0].content).toEqual([expect.objectContaining({text:expect.stringMatching(/unsaved draft.*1.25 s.*placeholders/)}),
+    {type:'image_url',image_url:{detail:'high',url:'data:image/jpeg;base64,'+bytes.toString('base64')}}]);
+  expect(session.discardPreview).toHaveBeenCalledTimes(1);
+  jest.mocked(resolveExecutionRouting).mockResolvedValueOnce(routing).mockResolvedValueOnce({...routing,siteId:randomUUID()});
+  await expect(privateVisualMessages(session,routing,'selected',[])).rejects.toThrow('route changed');
+});
 it('requires an approved route and fetches fresh bytes for that model only; does not mutate text history',async()=>{
   process.env.OPENROUTER_ROUTING_STORAGE_READY='true';
-  const sample=jest.fn().mockResolvedValue({id:frame,jpeg:bytes.toString('base64'),timeline_ms:1200});const session={hasMediaSample:()=>true,mediaSample:sample} as unknown as ScreenSession;
+  const sample=jest.fn().mockResolvedValue({id:frame,jpeg:bytes.toString('base64'),timeline_ms:1200});const session={hasMediaSample:()=>true,mediaSample:sample,discardPreview:jest.fn()};
   const text=[{role:'user' as const,content:'Identify the sample'}];jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
   expect(await privateVisualMessages(session,routing,'unapproved',text)).toBeUndefined();expect(sample).not.toHaveBeenCalled();
   process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL='selected';const visual=await privateVisualMessages(session,routing,'selected',text);

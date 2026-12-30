@@ -45,6 +45,7 @@ export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,prote
   let answer:Awaited<ReturnType<typeof runRequestAssistant>>|undefined;
   let ordinary: RequestCatalog | undefined;
   const result=await processAssistantTurn(context,[{role:'user',content}],undefined,{
+    signal:turn.signal,
     pinned,
     access: {
       siteId:scope.siteId, userId:scope.userId, instanceId:scope.instanceId, actionId:scope.userMessageLogId,

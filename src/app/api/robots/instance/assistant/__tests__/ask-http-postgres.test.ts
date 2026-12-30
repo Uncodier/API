@@ -10,12 +10,12 @@ import { firstAskInstanceId } from '../ask-submission';
 
 jest.mock('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: jest.fn() } }));
 jest.mock('@/lib/security/tool-request-principal', () => ({ canToolPrincipalAccessSite: jest.fn(), resolveToolRequestPrincipal: jest.fn() }));
-jest.mock('@/lib/security/assistant-instance-access', () => ({ assistantInstanceAccess: jest.fn() }));
+jest.mock('@/lib/security/assistant-instance-access', () => ({ assistantInstanceAccess: jest.fn(), assistantUserDatabase:jest.fn() }));
 jest.mock('@/lib/connectors/account-access', () => ({ getVisibleConnector: async () => ({}) }));
 jest.mock('@/lib/security/site-access', () => ({}));
 jest.mock('@/lib/services/site-skill-access', () => ({}));
 jest.mock('@/app/api/agents/tools/router/screen-access', () => ({ assertToolScreenAccess: async () => {} }));
-jest.mock('../execution-routing', () => ({ admitAssistantRouting: async () => ({}), validateAssistantInferenceAdmission: async () => true }));
+jest.mock('../execution-routing', () => ({ admitAssistantRouting: async () => ({}), supportsAskEffort:async()=>true, validateAssistantInferenceAdmission: async () => true }));
 jest.mock('../skill-selection', () => {
   const { z } = jest.requireActual('zod');
   return { assistantSkillSelectionSchema: z.object({ skill_mode: z.string().default('auto'), skill_slugs: z.array(z.string()).default([]) }),
@@ -41,10 +41,44 @@ beforeEach(() => {
   jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({ internal: false, userSession: true, userId: user, siteId: null });
   jest.mocked(canToolPrincipalAccessSite).mockResolvedValue(true);
   jest.mocked(assistantInstanceAccess).mockResolvedValue(200);
+  jest.mocked(require('@/lib/security/assistant-instance-access').assistantUserDatabase).mockReturnValue({
+    rpc:async(name:string)=>({data:name==='user_can' ? true : {actor_id:user,site_id:site,location_restricted:false,blocked_screens:[]}}),
+  });
   jest.mocked(start).mockResolvedValue({ runId: 'fixture-run', status: Promise.resolve('completed'), returnValue: Promise.resolve({}) } as never);
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => jest.restoreAllMocks());
+
+it('pins the first choice, includes it in the digest and respects an omitted preference on replay', async () => {
+  expect((await post({...base,reasoning_effort:'invalid'})).status).toBe(400);
+  expect(start).not.toHaveBeenCalled();
+  const first={...base,instance_id:undefined,reasoning_effort:'high'};
+  const response=await post(first);
+  expect(response.headers.get('X-Ask-Effort-Supported')).toBe('true');
+  await response.text();
+  const args=(start as jest.Mock).mock.calls[0][1];
+  expect(args[13].reasoningEffort).toBe('high');
+  expect(db.query(`SELECT reasoning_effort FROM remote_instances WHERE id='${args[0]}'`)).toBe('high');
+  expect((await post({...first,reasoning_effort:'low'})).status).toBe(409);
+  const followup={...base,instance_id:args[0],request_id:'another'};
+  await (await post(followup)).text();
+  expect((start as jest.Mock).mock.calls[1][1][13].reasoningEffort).toBe('high');
+  db.query(`UPDATE remote_instances SET reasoning_effort='low'`);
+  expect((await post(followup)).status).toBe(202);
+  expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('guards shared preferences and keeps the queued snapshot immutable',()=>{
+  const asActor=(actor:string,allowed:string,query:string)=>db.query(`SET ROLE authenticated; SET ask.actor='${actor}'; SET ask.allowed='${allowed}'; ${query}`);
+  const save=`UPDATE remote_instances SET reasoning_effort='medium' WHERE id='${instance}'`;
+  expect(()=>asActor(randomUUID(),'yes',save)).toThrow();
+  expect(()=>asActor(user,'no',save)).toThrow();
+  asActor(user,'yes',save);
+  expect(db.query('SELECT reasoning_effort FROM remote_instances')).toBe('medium');
+  asActor(user,'yes',`INSERT INTO instance_pending_work(site_id,instance_id,user_id,activity,reasoning_effort) VALUES('${site}','${instance}','${user}','ask','low')`);
+  expect(()=>asActor(user,'yes',`UPDATE instance_pending_work SET reasoning_effort='high'`)).toThrow();
+  db.query('TRUNCATE instance_pending_work');
+});
 
 it.each([false, true])('arbitrates concurrent identical submissions, including session creation: %s', async firstSend => {
   const address = firstSend ? undefined : instance;

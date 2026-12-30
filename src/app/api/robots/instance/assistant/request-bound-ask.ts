@@ -20,6 +20,8 @@ import { recordLiveTool } from './request-tool-history';
 import { setUserMessageStatus } from './user-message-log';
 
 export type LiveAsk = {
+  reasoningEffort?: import('./types').AssistantContext['executionOptions']['reasoningEffort'];
+  askReview?: 'v1' | 'v2';
   siteId:string; instanceId:string; actorId:string; actionId:string;
   planControlSession?:boolean;
   standby?: { run: Pick<Run<unknown>, 'runId' | 'wakeUp'>; requestDeadline: number };
@@ -49,6 +51,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   };
   const revision = await withAssistantRouting(siteId, routing, () => initializeAssistantRecovery(scope, {
     callerSource:'interactive', executionMode:'direct', modelProfile:'instance-assistant',
+    reasoningEffort:input.reasoningEffort, askReview:input.askReview,
     catalogUserSession:true, leadBulkUserSession:true, executionRouting:routing, expectedResultsAmount:1,
     customTools:[], useSdkTools:false, selectedSkills, systemPrompt, contextString,
   }));
@@ -79,6 +82,8 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       undefined,undefined,undefined,1,contextString,undefined,selectedSkills,undefined,undefined,
       'direct',routing,undefined,'instance-assistant',{scope});
     context.recoveryScope = scope;
+    if (input.reasoningEffort) context.executionOptions.reasoningEffort = input.reasoningEffort;
+    if (input.askReview) context.askReview = input.askReview;
     context.executionRouting = routing;
     await prepareInteractiveContext(context,input,scope);
     // The prompt agent binding requires a pristine checkpoint. Admission of
@@ -118,7 +123,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       }
       return 'continue';
     };
-    const turn={context,assertActive,signal,tools,adapter:resource.adapter,receipt:verify,...(live && { checkpoint }),
+    const turn={context,assertActive,signal,tools,adapter:resource.adapter,receipt:verify,...(live && { checkpoint, currentScope:()=>scope }),
       recordTool:recordLiveTool(address,assertActive),
       vision:resource.vision,validateCompletion:resource.validateCompletion,
       onVerified:(receipt: Receipt) => { verified = { ...receipt }; },stage:(value:string)=>{stage=value;}};

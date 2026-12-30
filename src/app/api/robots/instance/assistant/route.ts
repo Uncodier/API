@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomBytes } from 'node:crypto';
 import { parseResourceContext, resourceFields, resourceOwnership, type ResourceContext } from '@/lib/tools/resource-context';
 import { linkedAskRecordIds } from '@/lib/services/robot-instance/ask-record-links';
-import { admitAssistantRouting, validateAssistantInferenceAdmission } from './execution-routing';
+import { admitAssistantRouting, supportsAskEffort, validateAssistantInferenceAdmission } from './execution-routing';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
@@ -18,6 +18,7 @@ import { isSiteSkillManager } from '@/lib/services/site-skill-access';
 import { isNodeSpecificContext, NODE_CONTEXT_REQUIRES_NODE, NODE_CONTEXT_REQUIRES_NODE_MESSAGE } from './node-context-boundary';
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { assistantInstanceAccess } from '@/lib/security/assistant-instance-access';
+import { effortAccessStatus } from './effort-access';
 import { isPlainPlanControlContext } from './plan-control-admission';
 import { resolveAssistantRequestMode } from './execution-mode';
 
@@ -45,6 +46,7 @@ const AssistantSchema = z.object({
   tool_overrides: z.record(z.any()).optional(),
   request_id: z.string().min(1).max(200).refine(value => value.trim().length > 0, 'request_id cannot be blank').optional(),
   execution_mode: z.enum(['direct', 'harness']).optional(),
+  reasoning_effort: z.enum(['low','medium','high']).optional(),
   ...assistantSkillSelectionSchema.shape,
 });
 
@@ -116,6 +118,13 @@ export async function POST(request: NextRequest) {
     if (!selectionSiteId) return NextResponse.json({ error: 'site_id is required' }, { status: 400 });
     const verifiedUserId = principal.userId;
     const catalogUserSession = principal.userSession === true && !principal.internal && executionMode === 'direct' && !providedNodeId && expectedResults === 1;
+    const ordinaryAsk = catalogUserSession && (!system_prompt || system_prompt === 'answer');
+    let reasoningEffort = parsedBody.reasoning_effort;
+    if (reasoningEffort) {
+      if (!ordinaryAsk || !verifiedUserId) return NextResponse.json({execution_started:false,error:'Interactive Ask required.'},{status:403});
+      const status=await effortAccessStatus(request,selectionSiteId,verifiedUserId);
+      if (status!==200) return NextResponse.json({execution_started:false,error:'Effort preference unavailable.'},{status});
+    }
     if (catalogUserSession && !parsedBody.request_id) {
       return NextResponse.json({ success: false, execution_started: false, error: {
         code: 'ASSISTANT_REQUEST_ID_REQUIRED', message: 'A request ID is required for an interactive Ask submission.',
@@ -222,6 +231,7 @@ export async function POST(request: NextRequest) {
       if (!userId) return NextResponse.json({ error: 'Assistant actor unavailable' }, { status: 403 });
       const reservedId = parsedBody.request_id && firstAskInstanceId(siteId, userId, principal.internal, parsedBody.request_id);
       const inserted = await supabaseAdmin.from('remote_instances').insert({
+        ...(reasoningEffort && { reasoning_effort: reasoningEffort }),
         ...(reservedId ? { id: reservedId } : {}), name: NEW_ASK_NAME, instance_type: 'ubuntu',
         status: 'uninstantiated', site_id: siteId, user_id: userId, created_by: userId, timeout_hours: 1,
       }).select('id,updated_at').single();
@@ -242,7 +252,7 @@ export async function POST(request: NextRequest) {
     let planControlSession = false;
     if (!created) {
       const { data: instance, error } = checkedParent ? {data:checkedParent,error:null} : await supabaseAdmin.from('remote_instances')
-        .select('site_id, user_id, status, is_archived').eq('id', instanceId).single();
+        .select('site_id, user_id, status, is_archived, reasoning_effort').eq('id', instanceId).single();
       if (error || !instance || !site_id_for_validation || instance.site_id !== site_id_for_validation ||
           (!providedInstanceId && instance.user_id !== userId)) {
         return NextResponse.json({ error: 'Instance not found' }, { status: 404 });
@@ -250,6 +260,12 @@ export async function POST(request: NextRequest) {
       const rowAccess = checkedParent ? 200 : await assistantInstanceAccess(request, principal, { ...instance, id: instanceId });
       if (rowAccess !== 200) return NextResponse.json({ error: rowAccess === 503 ? 'Instance verification unavailable' : 'Instance unavailable' }, { status: rowAccess });
       if (instance.is_archived === true) throw new Error('instance_archived');
+      if (reasoningEffort && instance.user_id !== verifiedUserId) {
+        return NextResponse.json({execution_started:false,error:'Effort preference requires instance ownership.'},{status:403});
+      }
+      if (ordinaryAsk && instance.user_id === verifiedUserId && 'reasoning_effort' in instance) {
+        reasoningEffort ??= instance.reasoning_effort ?? undefined;
+      }
       siteId = instance.site_id;
       userId = principal.internal ? providedUserId || instance.user_id : principal.userId!;
       instanceStatus = instance.status || 'running';
@@ -279,10 +295,22 @@ export async function POST(request: NextRequest) {
     // The verified live bearer, not the wording of the message, admits discovery.
     // A pinned editor cannot fall back to an unbound conversation.
     const eligible = liveEligible && verifiedUserId && !recordIds.length && !approvedImport && executionRouting;
+    const effortSupported = ordinaryAsk && executionRouting
+      ? await supportsAskEffort(executionRouting) : undefined;
+    const askOptions = {
+      ...(reasoningEffort && { reasoningEffort }),
+      ...(ordinaryAsk && !resourceContext && !recordIds.length && !approvedImport && !connectorIdHint &&
+        !customTools.length && !use_sdk_tools && !normalizedToolOverrides &&
+        process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),
+    };
+    function withCapability(response: Response) {
+      if (effortSupported !== undefined) response.headers.set('X-Ask-Effort-Supported', String(effortSupported));
+      return response;
+    }
     const ownerProof = eligible && request.headers.has('authorization') ? randomBytes(32).toString('hex') : undefined;
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
       details: { ...(ownerProof && resourceOwnership(ownerProof)), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
-        status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
+        ...askOptions, status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
     const turn = { instance_id: instanceId, user_log_id: userAction.id };
     if (userAction.replay) {
       // A durable admission is not a workflow result. Never start/join by
@@ -301,10 +329,10 @@ export async function POST(request: NextRequest) {
         { userMessageLogId: userAction.id, requestDeadline }]);
       await bindQueueRun(userAction.id, run.runId, 'standby');
       if (createdRevision) scheduleNewAskTitle(request,{instanceId,siteId,userId:verifiedUserId,createdRevision},message);
-      return requestBoundAsk(request, {siteId, instanceId, actorId:verifiedUserId, actionId:userAction.id,
+      return withCapability(requestBoundAsk(request, {...askOptions, siteId, instanceId, actorId:verifiedUserId, actionId:userAction.id,
         ownerProof, message, context:resourceContext, routing:executionRouting, selectedSkills,
         planControlSession, standby: { run, requestDeadline },
-        contextString:parsedBody.context, systemPrompt:system_prompt});
+        contextString:parsedBody.context, systemPrompt:system_prompt}));
     }
     // Persisting a conversational turn must not implicitly resume plans or advance
     // requirement execution, even for its owner. Changes and explicit retries go
@@ -324,7 +352,7 @@ export async function POST(request: NextRequest) {
       expectedResults,
       parsedBody.context,
       normalizedToolOverrides,
-      { selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
+      { ...askOptions, selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
         modelProfile: 'instance-assistant',
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
@@ -336,8 +364,8 @@ export async function POST(request: NextRequest) {
     if (createdRevision && catalogUserSession && verifiedUserId && !recordIds.length && !approvedImport) {
       scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
     }
-    return assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
-      actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } });
+    return withCapability(assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
+      actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } }));
 
   } catch (err: any) {
     if (err instanceof Error && err.message==='screen_node_required') return screenNodeDenied();

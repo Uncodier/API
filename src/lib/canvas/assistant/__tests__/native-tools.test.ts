@@ -3,6 +3,8 @@ import { createNativeCanvasTools,nativeCanvasCatalog } from '../native';
 import { parseAskCanvasHint } from '../ask-hint';
 import { fail } from '../contract';
 import type { ScreenStore } from '../store';
+import { renderCanvasStage } from '../../../cloud-files/inspect-renderer';
+jest.mock('../../../cloud-files/inspect-renderer',()=>({renderCanvasStage:jest.fn()}));
 const actor=randomUUID(),site=randomUUID(),instance=randomUUID(),action=randomUUID(),id=randomUUID(),other=randomUUID(),asset=randomUUID();
 const proof=randomBytes(32).toString('hex'),hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const html=`<main class="cv-stage" data-cv-runtime="1" data-width="640" data-height="480" data-duration-ms="5000"><div class="cv-layer cv-video" data-layer-id="clip"><video data-asset-id="${asset}"></video></div><b>Title</b></main>`;
@@ -29,6 +31,49 @@ function open(context=undefined as ReturnType<typeof hint>,message='Edit Deck'){
   const call=async(name:string,a:any={})=>(await get(name)).execute(a);
   return {catalog,names,get,call,state,rpc,write,journal,titles,listing,caps,visible,verify,attest,store,setHead:(n:number)=>{head=n;}};
 }
+describe('private Canvas composition previews',()=>{
+  const frame={canvas_id:id,version:1,second:2.5};
+  beforeEach(()=>{
+    jest.mocked(renderCanvasStage).mockReset().mockResolvedValue(Buffer.from([255,216,255,217]));
+  });
+  it('offers previews by default for editable and read-only canvases',async()=>{
+    for(const readOnly of [true,false])expect(await open(hint(readOnly)).names()).toContain('preview_canvas');
+  });
+  it('requires the original before a draft, never saves or returns pixels, and renders only once at inference',async()=>{
+    const h=open(hint()),draft={...frame,changes:patch.changes};
+    expect(await h.call('preview_canvas',draft)).toMatchObject({ok:false});
+    await h.call('read_canvas',{canvas_id:id});
+    const res=await h.call('preview_canvas',draft);
+    expect(res).toMatchObject({ok:true,output:{status:'requested',draft:true,timeline_ms:2500,media_placeholders:true}});
+    expect(JSON.stringify(res)).not.toMatch(/Updated|jpeg|base64|<div/);
+    expect(renderCanvasStage).not.toHaveBeenCalled();
+    expect(await h.catalog.mediaSample()).toMatchObject({timeline_ms:2500,preview:{draft:true,version:1}});
+    expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('Updated'),1440,1080,expect.anything());
+    expect(h.catalog.hasMediaSample()).toBe(false);expect(h.write).not.toHaveBeenCalled();
+    expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:true,output:saved});
+    expect(await h.call('preview_canvas',{...frame,version:2})).toMatchObject({ok:true,output:{draft:false}});
+  });
+  it('pins the saved frame, disallows drafts on read-only targets and rechecks access after rendering',async()=>{
+    const h=open(hint(true));
+    for(const a of [{...frame,canvas_id:other},{...frame,second:5},{...frame,version:2},{...frame,html},{html,second:0}]){
+      expect(await h.call('preview_canvas',a)).toMatchObject({ok:false});
+    }
+    expect(await h.call('preview_canvas',frame)).toMatchObject({ok:true});
+    jest.mocked(renderCanvasStage).mockImplementationOnce(async()=>{h.state.actor_id=other;return Buffer.alloc(4);});
+    await expect(h.catalog.mediaSample()).rejects.toThrow('access');
+    expect(h.catalog.hasMediaSample()).toBe(false);
+  });
+  it('allows a new unsaved layout only with insert capability and enforces a per-turn budget',async()=>{
+    const h=open();const args={html,second:0};
+    h.caps.insert=false;expect(await h.names()).not.toContain('preview_canvas');h.caps.insert=true;
+    for(let i=0;i<3;i++){
+      expect(await h.call('preview_canvas',args)).toMatchObject({ok:true});
+      h.catalog.discardPreview();
+    }
+    expect(await h.call('preview_canvas',args)).toMatchObject({ok:false,error:{code:'quota_exceeded'}});
+    expect(h.write).not.toHaveBeenCalled();
+  });
+});
 it('rejects unrenderable CSS before dispatch and permits a corrected save on the same revision',async()=>{
   const h=open(hint());
   await h.call('read_canvas',{canvas_id:id});

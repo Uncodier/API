@@ -23,8 +23,6 @@ it('A8: trigger → webhook → workflow in FIFO order without cron; an ambiguou
     const [site,user,instance,first,second]=Array.from({length:5},()=>randomUUID());
     db.query(`INSERT INTO sites VALUES ('${site}','${user}');
       INSERT INTO remote_instances(id,site_id,user_id,status) VALUES ('${instance}','${site}','${user}','running');
-      CREATE TABLE instance_pending_work(id uuid PRIMARY KEY,instance_id uuid,site_id uuid,user_id uuid,message text,
-        status text DEFAULT 'pending',actor_verified boolean DEFAULT true,created_at timestamptz,claimed_at timestamptz,sent_at timestamptz);
       CREATE SCHEMA net; CREATE SCHEMA vault;
       CREATE TABLE vault.decrypted_secrets(name text,decrypted_secret text);
       INSERT INTO vault.decrypted_secrets VALUES ('workflow_webhook_url','https://example.invalid/api/workflow/webhook'),
@@ -42,9 +40,9 @@ it('A8: trigger → webhook → workflow in FIFO order without cron; an ambiguou
     });
     Object.assign(supabaseAdmin,{rpc,from:db.from});
     db.query(`INSERT INTO assistant_queue_private.rehearsal VALUES (true);
-      INSERT INTO instance_pending_work(id,instance_id,site_id,user_id,message,created_at) VALUES
-        ('${first}','${instance}','${site}','${user}','First','2026-12-01'),
-        ('${second}','${instance}','${site}','${user}','Second','2026-12-02');`);
+      INSERT INTO instance_pending_work(id,instance_id,site_id,user_id,message,created_at,activity,reasoning_effort) VALUES
+        ('${first}','${instance}','${site}','${user}','First','2026-12-01','ask','high'),
+        ('${second}','${instance}','${site}','${user}','Second','2026-12-02','ask','medium');`);
     const signal=()=>db.query('SELECT body FROM net.events ORDER BY seq DESC LIMIT 1');
     const deliver=async(body:string)=>{
       const response=await POST(new NextRequest('https://example.invalid/api/workflow/webhook',{method:'POST',body}));
@@ -64,6 +62,7 @@ it('A8: trigger → webhook → workflow in FIFO order without cron; an ambiguou
     await deliver(release);
     await deliver(release);
     expect(jest.mocked(start).mock.calls.map(([,args])=>(args as any[])[13].userMessageLogId)).toEqual([first,second]);
+    expect(jest.mocked(start).mock.calls.map(([,args])=>(args as any[])[13].reasoningEffort)).toEqual(['high','medium']);
     expect(db.query(`SELECT status FROM instance_pending_work WHERE id='${second}'`)).toBe('claimed');
     expect(db.query('SELECT count(*) FROM instance_logs WHERE trusted_user_action')).toBe('2');
     expect(rpc).toHaveBeenCalledTimes(5);

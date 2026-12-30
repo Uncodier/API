@@ -112,6 +112,8 @@ export function askStorage(siteId: string, instanceId: string) {
   const client = jest.fn((_url:string, _publicKey:string, options:any) => {
     if (options.global.headers.Authorization !== `Bearer ${token}`) throw Error('Missing original delegation');
     return {auth,rpc:(name:string,args:any)=>{
+      if (name==='user_can') return Promise.resolve({data:args.p_site_id===siteId && args.p_command==='update',error:null});
+      if (name==='read_workspace_screen_scope') return Promise.resolve({data:{actor_id:actor,site_id:siteId,role:'collaborator',location_restricted:false,blocked_screens:state.blockedScreens},error:null});
       const result=rpc(name,args);return Object.assign(result,{abortSignal:()=>result});
     },from:(table:string) => {
       if (table==='remote_instances') return query(instance);
