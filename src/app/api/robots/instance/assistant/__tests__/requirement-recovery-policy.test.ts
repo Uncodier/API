@@ -1,6 +1,15 @@
 import { requirementRecoveryPolicy, REQUIREMENT_RECOVERY_GUIDANCE } from '../requirement-recovery-policy';
 import type { HarnessTool } from '@/lib/harness/types';
 
+test('summary readers do not grant retries to drafts, provider operations or scheduling writes', () => {
+  const call = { action: 'call', name: 'hr_jobs', args: { action: 'list' } };
+  expect(requirementRecoveryPolicy('tools', call, new Map())).toBe('read');
+  for (const change of [{ name: 'scheduling', args: { action: 'schedule' } }, { args: { action:'create_draft' } },
+    { tool_origin:'provider' }, { connector_id:'account' }]) {
+    expect(requirementRecoveryPolicy('tools', { ...call, ...change }, new Map())).toBe('verify_external');
+  }
+});
+
 test('only native objective batches with a preview contract are safe to reconcile',()=>{
   const routed={action:'call',name:'leads_bulk_operations',args:JSON.stringify({action:'change_status',dry_run:false,preview_id:'id',expected_count:1})};
   expect(requirementRecoveryPolicy('tools',routed,new Map())).toBe('retry_safe');

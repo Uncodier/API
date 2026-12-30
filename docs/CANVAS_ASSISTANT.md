@@ -29,7 +29,7 @@ Use `describe` for current parameters, then `call` with the exact name and JSON-
 | Operation | Authorized use |
 | --- | --- |
 | `list_canvases` | Browse accessible collection titles and head revisions. No browsing from a pinned editor or card. |
-| `resolve_canvas_by_title` | Resolve one exact collection title. Clarify ambiguity; a match alone cannot authorize an edit. |
+| `resolve_canvas_by_title` | Resolve one exact collection title. A filtered, paginated or multi-result list permits discovery but does not select an edit target. A premature edit of the read revision returns `canvas_selection_required` before dispatch; the same Ask can resolve the title and check the revision or ask for clarification. A changed selection or revision is not permission to replay a write. |
 | `read_screen_context` | Pass `{}` for the admitted selection, stage, visible videos and playhead when available. An empty selection does not imply an empty composition. |
 | `read_canvas` | Read exact source at one version. Continue using `next_offset` as `offset` with that version. Read all changed ranges before patching and the complete original before replacement or captions. |
 | `read_canvas_media_references` | Inspect authorized existing clip evidence and timing coverage without dispatching analysis. |

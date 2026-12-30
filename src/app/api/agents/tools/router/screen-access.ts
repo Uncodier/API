@@ -3,7 +3,10 @@ import { screenToolNames } from './tool-routing-policy';
 import { readScreenAccess, ScreenAccessReadError } from './screen-access-read';
 
 /** Host-owned scope captured in a closure; never read from model/tool arguments. */
-export type ToolScreenScope = { siteId: string; userId?: string; screenHost?: {
+export type ToolScreenScope = { siteId: string; userId?: string;
+  /** Process-local lifecycle guard; never taken from the call envelope. */
+  beforeNative?: (name: string) => Promise<void>;
+  screenHost?: {
   /** Supplied only by the dedicated user-delegated screen catalog, never from JSON. */
   authorize: () => Promise<ReadonlySet<string>>;
   screen: 'assets' | 'canvases' | 'contentCreator';

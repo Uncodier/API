@@ -10,18 +10,18 @@ export interface PassRedeemableItemsToolParams {
   offset?: number;
 }
 
-export function passRedeemableItemsTool(current_site_id?: string) {
+export function passRedeemableItemsTool(current_site_id?: string, readOnly = false) {
   return {
     name: 'pass_redeemable_items',
-    requiredByAction: { create: ['pass_catalog_item_id', 'reservable_catalog_item_id'], delete: ['id'] },
-    description:
+    requiredByAction: readOnly ? undefined : { create: ['pass_catalog_item_id', 'reservable_catalog_item_id'], delete: ['id'] },
+    description: readOnly ? 'List the reservable items linked to passes in this workspace.' :
       'Manage which reservable items can be booked using a specific pass. Use action="create" to link a pass (digital_subtype="pass") to a reservable item (is_reservation=true). Use action="list" to view links, and "delete" to remove them.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'create', 'delete'],
+          enum: readOnly ? ['list'] : ['list', 'create', 'delete'],
           description: 'Action to perform.'
         },
         id: { type: 'string', description: 'Link UUID (required for delete)' },
@@ -35,6 +35,9 @@ export function passRedeemableItemsTool(current_site_id?: string) {
     },
     execute: async (args: PassRedeemableItemsToolParams) => {
       const { action, ...params } = args;
+      if (readOnly && (action !== 'list' || !current_site_id || (params.site_id && params.site_id !== current_site_id))) {
+        return { success: false, executed: false, code: 'TOOL_SCREEN_ACCESS_DENIED' };
+      }
 
       if (action === 'create' && (!params.pass_catalog_item_id || !params.reservable_catalog_item_id)) {
         throw new Error('Missing required fields for create: pass_catalog_item_id, reservable_catalog_item_id');

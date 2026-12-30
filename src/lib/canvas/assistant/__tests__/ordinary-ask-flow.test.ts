@@ -546,6 +546,36 @@ it('A6: the saved revision is a receipt, not the end of the task; do not resend 
   expect(sinks).not.toContain('<!--edited-->');
 });
 
+it.each(['resolve','clarify'] as const)('continues inference after a Canvas edit without an exact selection: %s',async mode=>{
+  const audit=observeDispatches(provider);
+  db.listing.push({canvas_id:randomUUID(),title:'Another deck',head_version:1},
+    {canvas_id:db.canvas,title:db.title,head_version:1});
+  const page={canvas_id:db.canvas,version:1};
+  const edit={action:'patch',canvas_id:db.canvas,expected_version:1,changes:[{old_text:'</main>',new_text:'<!--edited--></main>'}]};
+  provider.mockResolvedValueOnce(nativeBatch(['list_canvases',{}]))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',page]))
+    .mockResolvedValueOnce(nativeBatch(['write_on_canvas',edit]));
+  if(mode==='resolve')provider.mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',page]))
+    .mockResolvedValueOnce(nativeBatch(['write_on_canvas',edit]));
+  const answer=mode==='resolve'?'Guardé la edición.':'¿Qué Canvas quieres editar?';
+  provider.mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:answer}}]});
+  const wire=await (await ask(mode==='resolve'?`Edita ${db.title}`:'Edita mi Canvas')).text();
+  expect(wire).toContain(answer);
+  const rejection=JSON.parse(provider.mock.calls[3][0].messages.at(-1).content).result;
+  expect(rejection).toMatchObject({ok:false,error:{code:'canvas_selection_required',message:expect.stringContaining('resolve_canvas_by_title')}});
+  const terminal=JSON.parse(wire.split('\n').filter(line=>line.startsWith('data: ')).at(-1)!.slice(6));
+  expect(terminal.data).toMatchObject({assistant_response:answer,resource_outcome:'completed'});
+  if(mode==='resolve')expect(terminal.data.resource_receipt).toEqual(db.saved);
+  else expect(terminal.data).not.toHaveProperty('resource_receipt');
+  expect(db.rpc.mock.calls.filter(([name])=>name==='write_native_canvas')).toHaveLength(mode==='resolve'?1:0);
+  const logs=db.published.mock.calls.flat(2) as any[];
+  expect(logs.filter(row=>row.log_type==='agent_action').map(row=>row.message)).toEqual([answer]);
+  expect(JSON.stringify(logs)).not.toContain(db.sourceMarker);
+  expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
+  audit.verify();
+});
+
 it('preserves ordinary discovery when the user has no Canvas access',async()=>{
   db.state.blockedScreens=['canvases'];
   provider.mockResolvedValueOnce({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{

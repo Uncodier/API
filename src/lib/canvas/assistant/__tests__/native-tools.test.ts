@@ -51,7 +51,7 @@ it('uses strict bounded discovery, not guessed identifiers, title fragments, or 
   const h=open();expect(await h.names()).not.toContain('read_canvas_media_references');
   expect(await h.call('read_canvas',{canvas_id:id})).toMatchObject({ok:false,error:{code:'not_found'}});
   expect(await h.call('list_canvases',{limit:101})).toMatchObject({ok:false});await h.call('list_canvases',{query:'De'});
-  await h.call('read_canvas',{canvas_id:id});expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  await h.call('read_canvas',{canvas_id:id});expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'canvas_selection_required'}});
   h.titles.push({canvas_id:other,title:'Deck',head_version:4});expect(await h.call('resolve_canvas_by_title',{title:'Deck'})).toMatchObject({output:{status:'ambiguous'}});
   expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false});h.titles.pop();
   expect(await h.call('resolve_canvas_by_title',{title:'Deck'})).toMatchObject({output:{status:'resolved',canvas_id:id}});
@@ -82,11 +82,27 @@ it('uses the only active result after reading it, never an incomplete or changed
     if(mode==='rename')f.titles[0]={...f.titles[0],title:'Renamed'};
     if(mode==='missing')f.titles.splice(0);
     if(mode==='failed resolution')expect(await f.call('resolve_canvas_by_title',{title:'Deck v2'})).toMatchObject({ok:false});
-    expect(await f.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+    const unresolved=['search','cursor','next','multiple'].includes(mode);
+    expect(await f.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:unresolved?'canvas_selection_required':'stale_selection'}});
     expect(f.write).not.toHaveBeenCalled();
   }
 });
 
+it('does not turn a different target, revision or changed head into a missing selection',async()=>{
+  const h=open();
+  h.listing.items.push({canvas_id:other,title:'Other deck',head_version:1});
+  expect(await h.call('list_canvases')).toMatchObject({output:{edit_guidance:expect.stringContaining('resolve_canvas_by_title')}});
+  await h.call('read_canvas',{canvas_id:id,version:1});
+  for(const edit of [{...patch,canvas_id:other},{...patch,expected_version:2}]) {
+    expect(await h.call('write_on_canvas',edit)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  }
+  expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'canvas_selection_required'}});
+  await h.call('resolve_canvas_by_title',{title:'Deck'});
+  await h.call('read_canvas',{canvas_id:id,version:1});
+  h.setHead(2);
+  expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:false,error:{code:'version_conflict',current_version:2}});
+  expect(h.write).not.toHaveBeenCalled();
+});
 it('exposes usable object schemas, requires exact changed spans, and returns only a journal-verified canonical save',async()=>{
   const h=open(hint());const t=await h.get('write_on_canvas');expect(t.parameters).toMatchObject({type:'object',properties:{action:{enum:['replace','patch']},changes:{type:'array'}}});
   expect(await t.execute(patch)).toMatchObject({ok:false,error:{code:'stale_selection'}});

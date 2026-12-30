@@ -1,6 +1,6 @@
-import { boundMemberActor, pendingMemberActor } from '@/lib/connectors/channel-command';
+import { boundMemberActor, pendingMemberActor, hasMemberSession } from '@/lib/connectors/channel-command';
 import { activeAssignments, type AgentHost } from './mcp-assignments';
-import { memberDefinitions, memberOnly } from './mcp-catalog';
+import { memberDefinitions, memberOnly, requiresWorkspaceAdmin } from './mcp-catalog';
 import { hasMcpNativeTool, resolveMcpNativeToolName } from '@/lib/agentbase/agents/toolEvaluator/executor/mcpNativeTools';
 import { supportNativeDefinitions } from '../customer-support-tool-catalog';
 import { getCommerceReservationsPolicy, getCustomerSupportPolicies } from '@/app/api/agents/customerSupport/support-policies';
@@ -15,12 +15,13 @@ function getName(tool: any): string {
 }
 const denied = () => new Error('Tool unavailable in this conversation.');
 
-async function allowedNames(siteId: string, agentId: string, host: Host, member?: string) {
+async function allowedNames(siteId: string, agentId: string, host: Host, command: object | string, member?: string) {
   const active = await activeAssignments({ siteId, agentId }, host);
   if (!member) return new Set([...active].filter(name => !memberOnly(name)));
   const { loadToolScreenAccess, canUseToolScreen } = await import('@/app/api/agents/tools/router/screen-access');
   const access = await loadToolScreenAccess({ siteId, userId: member });
   return new Set([...active].filter(name => access && canUseToolScreen(name, access) &&
+    (!requiresWorkspaceAdmin(name) || (access.isAdmin && hasMemberSession(command))) &&
     (name !== 'companies' || canUseToolScreen('leads', access))));
 }
 
@@ -43,13 +44,13 @@ export async function configureMessageTools(command: Message, host: Host) {
       if (actor && actor !== command.user_id) throw denied();
       const member = actor;
       if (member || host === 'support' || host === 'chat') {
-        const active = await allowedNames(siteId, agentId, host, member);
+        const active = await allowedNames(siteId, agentId, host, command, member);
         const definitions = supportNativeDefinitions(siteId);
         const extras = member && [...active].some(memberOnly)
           ? (await memberDefinitions(siteId, member)).filter(tool => active.has(tool.name)) : [];
         // Keep the original channel tools direct. Bound the extra schema cost;
         // the router only ever receives the permitted private subset.
-        if (member && extras.length > 4) {
+        if (member && (extras.length > 4 || extras.some(t => requiresWorkspaceAdmin(t.name)))) {
           const { toolsRouterTool } = await import('@/app/api/agents/tools/router/assistantProtocol');
           const { parameters } = toolsRouterTool(extras as RoutedTool[], { siteId, userId: member });
           const names = extras.map(t => t.name);
@@ -91,7 +92,7 @@ export async function executeAssignedTool(commandId: string | undefined, siteId:
   if (!['chat', 'support', 'sales', 'cmo'].includes(host)) throw denied();
   const member = await boundMemberActor(commandId, siteId, row.agent_id);
   if ((member && member !== row.user_id) || (!member && (entry.agent_mcp_private !== false || memberOnly(name) || host === 'sales' || host === 'cmo'))) throw denied();
-  const active = await allowedNames(siteId, row.agent_id, host, member);
+  const active = await allowedNames(siteId, row.agent_id, host, commandId, member);
   if (name === 'tools') {
     if (!member || !Array.isArray(entry.agent_mcp_names) || !args || !['list','search','describe','call'].includes(String(args.action))) throw denied();
     const current = (await memberDefinitions(siteId, member)).filter(t => active.has(t.name) && entry.agent_mcp_names.includes(t.name));
@@ -100,7 +101,8 @@ export async function executeAssignedTool(commandId: string | undefined, siteId:
     const router = toolsRouterTool(current as RoutedTool[], { siteId, userId: member });
     return router.execute(args as Parameters<typeof router.execute>[0]);
   }
-  if (!active.has(name)) throw denied();
+  // Expanded capabilities always use the native router's validation and scope guards.
+  if (!active.has(name) || requiresWorkspaceAdmin(name)) throw denied();
   const definitions = member && memberOnly(name) ? await memberDefinitions(siteId, member) : supportNativeDefinitions(siteId);
   const tool = definitions.find(t => t.name === name);
   if (!tool?.execute || !args || Array.isArray(args) || typeof args !== 'object') throw denied();

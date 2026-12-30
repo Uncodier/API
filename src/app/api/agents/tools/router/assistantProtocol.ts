@@ -76,6 +76,7 @@ export function screenAccessFailure(error: ToolScreenAccessDenied | ToolScreenAc
  * @param definitions Native tools and lazy resource definitions for this host.
  */
 export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenScope, platform?: PlatformContext) {
+  const beforeNative = scope?.beforeNative;
   scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
   const host = scope?.screenHost;
   const sets = new Map<string, BoundToolSet>();
@@ -344,6 +345,8 @@ export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenSco
           ? ['arguments.sort_order'] : undefined;
         const issue = gateway ? null : nativeArgumentIssue(tool, prepared.args, strictPaths);
         if (issue) return routedArgumentFailure(tool, issue);
+        // Outside the dispatch catch: an expired claim is not an uncertain write.
+        if (!gateway && !binding && beforeNative) await beforeNative(tool.name);
         try {
           const result = await tool.execute(prepared.args);
           if (gateway) return result;
@@ -409,7 +412,8 @@ export function withToolsRouter(allTools: RoutedTool[], alwaysOnNames: ReadonlyS
 }
 
 function partitionTools(allTools: NativeTool[], alwaysOn: (name: string) => boolean, scope?: ToolScreenScope, platform?: PlatformContext): RoutedTool[] {
-  scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost } : undefined;
+  const beforeNative = scope?.beforeNative;
+  scope = scope ? { siteId: scope.siteId, userId: scope.userId, screenHost: scope.screenHost, beforeNative } : undefined;
   const direct: RoutedTool[] = [];
   const routed: NativeTool[] = [];
   for (const tool of allTools) {
@@ -422,9 +426,10 @@ function partitionTools(allTools: NativeTool[], alwaysOn: (name: string) => bool
     if (!screenToolNames.has(tool.name) && alwaysOn(tool.name)) {
       // The screen/scope guard is outermost. Do not catch dispatch here: host-owned
       // results, context arguments, and control-flow exceptions keep their direct contract.
-      const guarded = guardToolScreen({ ...tool, execute: (args: unknown, ...context: unknown[]) => {
+      const guarded = guardToolScreen({ ...tool, execute: async (args: unknown, ...context: unknown[]) => {
         const issue = nativeArgumentIssue(tool, args);
         if (issue) return argumentFailure(issue);
+        if (beforeNative) await beforeNative(tool.name);
         return tool.execute(args, ...context);
       } }, scope);
       direct.push(injectThoughtProcess(guarded));

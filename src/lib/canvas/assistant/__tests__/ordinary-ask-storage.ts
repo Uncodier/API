@@ -12,6 +12,7 @@ export function askStorage(siteId: string, instanceId: string) {
   const excerpt = {id:randomUUID(),kind:'transcript',text:speech,source_from_ms:31000,source_to_ms:32500,timeline_from_ms:800,timeline_to_ms:2300};
   const locator = `not-for-inference/${randomUUID()}`;
   const history:string[]=[];
+  const listing:{canvas_id:string;title:string;head_version:number}[]=[];
   const versions = [source], instance = {id:instanceId,site_id:siteId,user_id:actor,status:'running'};
   const auth = {getUser: jest.fn(async (bearer: string) => ({data:{user:bearer === token ? {id:actor,role:'authenticated',is_anonymous:false} : null},error:null}))};
   const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, owner:false, blockedScreens:[] as string[]};
@@ -81,7 +82,7 @@ export function askStorage(siteId: string, instanceId: string) {
       case 'canvas_workspace_videos':return clip && args.p_asset_ids?.[0]===asset ? ok([clip.info]):denied;
       case 'claim_native_canvas_audio':return clip && args.p_action_id===state.actionId && digest(args.p_owner)===state.ownerHash
         && args.p_canvas_id===canvas && args.p_version===1 ? ok({claimed:true,operation_id:randomUUID()}):denied;
-      case 'canvas_collection': return ok({permissions:{insert:false,update:true},items:[],next_cursor:null});
+      case 'canvas_collection': return ok({permissions:{insert:false,update:true},items:listing,next_cursor:null});
       case 'native_canvas_title': return ok(args.p_title === title ? [{canvas_id:canvas,title,head_version:versions.length}] : []);
       case 'canvas_snapshot': {
         const version = args.p_version ?? versions.length, html = versions[version-1];
@@ -118,8 +119,8 @@ export function askStorage(siteId: string, instanceId: string) {
         const q=query({user_id:actor,canvas:state.ownerHash});q.limit=q.order=()=>q;return q;
       }
       if (table!=='canvases') throw Error(`Unexpected delegated table: ${table}`);
-      const q=query(null); q.in=async(_key:string, ids:string[])=>({data:ids.includes(canvas)?[{id:canvas}]:[],error:null});return q;
+      const q=query(null); q.in=async(_key:string, ids:string[])=>({data:ids.filter(id=>id===canvas || listing.some(row=>row.canvas_id===id)).map(id=>({id})),error:null});return q;
     }};
   });
-  return {installVideo,history,actor,token,sourceMarker,source,asset,canvas,locator,excerpt,speech,title,versions,saved,state,insertAction,published,ordinary,client,rpc};
+  return {installVideo,history,listing,actor,token,sourceMarker,source,asset,canvas,locator,excerpt,speech,title,versions,saved,state,insertAction,published,ordinary,client,rpc};
 }

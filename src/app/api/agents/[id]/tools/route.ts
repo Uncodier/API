@@ -32,7 +32,7 @@ async function handle(request: Request, context: Context, save: boolean) {
     if (agent.error) throw new Error('Agent unavailable');
     if (!agent.data) return failure(404, 'Agent not found.');
     const scope = { siteId, agentId };
-    const catalog = await agentCatalog(siteId, user.id);
+    const catalog = await agentCatalog();
     if (save) {
       if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') return failure(415, 'JSON required.');
       const { changes } = patch.parse(await readCatalogJson(request, 65536));

@@ -17,6 +17,7 @@ export const errorCodes = {
   invalid_input: [400,'Invalid screen request.'], unauthorized:[401,'A verified user session is required.'],
   forbidden:[403,'Screen access is unavailable.'], not_found:[404,'The bound resource is unavailable.'],
   stale_selection:[409,'The selected object or revision has changed. Select it again.'],
+  canvas_selection_required:[422,'No write was attempted. Listing and reading did not select the Canvas. If the intended title is clear, call resolve_canvas_by_title with the exact title, then read_canvas and verify the same ID and revision before editing. Otherwise ask the user for the editor link. Never guess or silently rebase.'],
   operation_mismatch:[409,'The request or operation ID was already used for different input.'],
   version_conflict:[409,'The head changed. Compare revisions before making a new edit.'], patch_conflict:[409,'The requested text did not match exactly once.'],
   quota_exceeded:[422,'The request exceeds its quota.'], archived:[409,'The target is archived.'],
@@ -38,7 +39,7 @@ export function uncertainResourceEffect(code: Code) {
   return code === 'unknown_outcome' || code === 'transcription_unconfirmed' || code === 'inference_billing_unconfirmed';
 }
 export function stopAfterResourceFailure(code: Code, write = false) {
-  if (write && code !== 'invalid_input' && code !== 'unsupported_canvas_style') return true;
+  if (write && code !== 'invalid_input' && code !== 'unsupported_canvas_style' && code !== 'canvas_selection_required') return true;
   return uncertainResourceEffect(code) || ['version_conflict','stale_selection','speech_retry_unverified','unavailable',
           'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable',
           'video_download_timeout','video_download_failed'].includes(code);

@@ -2,22 +2,29 @@ import mapping from '@/app/api/agents/tools/router/tool-screen-map.json';
 import { categoryOf } from '@/app/api/agents/tools/router/tool-categories';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import type { CustomerSupportToolDefinition } from '../customer-support-tool-catalog';
+import { hasMcpNativeTool } from '@/lib/agentbase/agents/toolEvaluator/executor/mcpNativeTools';
+import { DEFAULT_MCP_INSTANCE_ID } from '@/lib/mcp/context';
 
-// Screen access by itself never opts a tool into a delegated conversation.
+// These are narrower member contracts, not the picker inventory.
 const modes = new Map(Object.entries(mapping.tools).flatMap(([name, rule]) =>
   'agentAccess' in rule && (rule.agentAccess === 'list' || rule.agentAccess === 'search')
     ? [[name, rule.agentAccess] as const] : []));
-export function memberOnly(name: string) { return modes.has(name); }
+export function memberOnly(name: string) {
+  return Object.hasOwn(mapping.tools, name) && !hasMcpNativeTool(name);
+}
+export function requiresWorkspaceAdmin(name: string) { return memberOnly(name) && !modes.has(name); }
 
 export async function memberDefinitions(siteId: string, userId: string): Promise<CustomerSupportToolDefinition[]> {
   const { getAssistantToolDefinitions } = await import('@/app/api/robots/instance/assistant/assistant-tools');
-  const tools = getAssistantToolDefinitions(siteId, userId, 'default');
+  const { listMcpCatalog } = await import('../workflow-robot/mcp-catalog');
+  const tools = getAssistantToolDefinitions(siteId, userId, DEFAULT_MCP_INSTANCE_ID);
+  const published = new Set(listMcpCatalog(tools).map(t => t.name));
   const result: CustomerSupportToolDefinition[] = [];
   for (const definition of tools) {
     const { name } = definition;
     const mode = modes.get(name);
-    if (!mode || typeof definition.execute !== 'function') continue;
-    if (mode === 'search') {
+    if (!published.has(name) || !memberOnly(name) || typeof definition.execute !== 'function') continue;
+    if (mode !== 'list') {
       result.push(definition);
       continue;
     }
@@ -41,13 +48,25 @@ export async function memberDefinitions(siteId: string, userId: string): Promise
   return result;
 }
 
-export async function agentCatalog(siteId: string, userId: string) {
+export async function agentCatalog() {
+  const { getAssistantToolDefinitions } = await import('@/app/api/robots/instance/assistant/assistant-tools');
   const { supportNativeDefinitions } = await import('../customer-support-tool-catalog');
-  const { actionValues, toolLabel } = await import('../workflow-robot/mcp-catalog');
-  const tools = [...supportNativeDefinitions(siteId), ...await memberDefinitions(siteId, userId)];
-  if (new Set(tools.map(t => t.name)).size !== tools.length) throw new Error('Duplicate agent tool');
-  return tools.map(({ name, description, parameters }) => ({
-    name, label: toolLabel(name), description, category: name === 'companies' ? 'crm' : categoryOf(name),
-    actions: actionValues(parameters), memberOnly: memberOnly(name),
-  })).sort((a, b) => a.label.localeCompare(b.label));
+  const { listMcpCatalog, pickerDefinitions, actionValues, toolLabel } = await import('../workflow-robot/mcp-catalog');
+  const definitions = pickerDefinitions(getAssistantToolDefinitions);
+  const sources = new Map(definitions.map(t => [t.name, t]));
+  const catalog = new Map(listMcpCatalog(definitions).map(({name, label, actions, screenPolicy}) => [name, {
+    name, label, actions, description: sources.get(name)?.description ?? '', ownerOnly: !!screenPolicy?.siteOwnerOnly,
+  }]));
+  // Preserve native channel contracts, including any not yet in the workflow picker.
+  for (const {name, description, parameters} of supportNativeDefinitions()) {
+    catalog.set(name, {name, label: toolLabel(name), description, actions: actionValues(parameters), ownerOnly: false});
+  }
+  return Array.from(catalog.values(), tool => {
+    const { name } = tool;
+    const lookup = modes.get(name) === 'list';
+    return { ...tool, category: name === 'companies' ? 'crm' : categoryOf(name),
+      memberOnly: memberOnly(name), adminOnly: requiresWorkspaceAdmin(name),
+      ...(lookup && { actions: ['list'], description: `Look up ${tool.label} in this workspace. Read only.` }),
+    };
+  }).sort((a,b) => a.name.localeCompare(b.name));
 }

@@ -17,7 +17,7 @@ export class NativeSources {
   readonly listed=new Set<string>();
   private readonly pages=new SourceRanges();
   // Only a fresh, unambiguous selection in this request can precede an effect.
-  private selection?:{item:z.infer<typeof item>;only:boolean};
+  private selection?:'unresolved' | {item:z.infer<typeof item>;only:boolean};
   active?:Pin;
   constructor(private store:ScreenStore,private site:string,private bound?:Pin,private link?:Pin | {id:string;version?:undefined}) {}
   async row(id:string,v:number|null) {
@@ -40,6 +40,9 @@ export class NativeSources {
     this.remember(out.data.items.map(x=>x.canvas_id));
     if(!a.query && !a.cursor && !out.data.next_cursor && out.data.items.length===1) {
       this.selection={item:out.data.items[0],only:true};
+    } else if(out.data.items.length) {
+      this.selection='unresolved';
+      return {...out.data,edit_guidance:'Before editing an existing Canvas, call resolve_canvas_by_title with the intended exact title, then read_canvas. If unclear, ask the user.'};
     }
     return out.data;
   }
@@ -66,7 +69,7 @@ export class NativeSources {
   }
   async selectedTitle(id:string) {
     const selection=this.selection;
-    if(!selection || selection.item.canvas_id!==id || this.active?.id!==id)return;
+    if(!selection || selection==='unresolved' || selection.item.canvas_id!==id || this.active?.id!==id)return;
     const {title}=selection.item;
     if(selection.only) {
       const current=page.safeParse(await this.store.rpc('canvas_collection',{
@@ -84,6 +87,11 @@ export class NativeSources {
     if(c.action==='create'){if(this.bound || this.link)fail('forbidden');checkCanvasEdit(c);return null;}
     const id=c.canvas_id!,v=c.version??c.expected_version!;
     const pin=this.bound??this.link;
+    // Discovery permits a read, not an edit. Only a missing selection is
+    // correctable here; a previously resolved target that no longer matches is stale.
+    if(!pin && this.selection==='unresolved' && this.active?.id===id && this.active.version===v) {
+      fail('canvas_selection_required');
+    }
     const title=pin?undefined:await this.selectedTitle(id);
     if(pin) {if(pin.id!==id || (pin.version!==undefined && pin.version!==v))fail('forbidden');}
     else if(!title)fail('stale_selection');

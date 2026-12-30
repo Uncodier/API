@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { enableMemberConversationGateway } from '../channel-member-host';
 import { supportConnectorTool } from '../support-runtime-contract';
 import { channelRequestTool } from '../channel-request';
-import { emitBoundCommand, requestBoundCommandReview } from '../channel-command';
+import { boundMemberActor, emitBoundCommand, hasMemberSession, pendingMemberActor, requestBoundCommandReview } from '../channel-command';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { proposeConversationConnectorAction } from '../approval-proposals';
@@ -27,6 +27,23 @@ beforeEach(() => {
   for (const key of ['select','eq','abortSignal']) agentQuery[key] = jest.fn(() => agentQuery);
   jest.mocked(supabaseAdmin.from).mockImplementation((table: string) => table === 'agents' ? agentQuery : query);
 });
+it.each(['Customer Support','Sales'])('distinguishes interactive %s sessions from same-user keys', async role => {
+  agentQuery.maybeSingle.mockResolvedValue({data:{...support,role}});
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({userId:owner,siteId:null,internal:false,userSession:true});
+  const cmd = create();
+  await enableMemberConversationGateway(req, cmd, conv);
+  expect(await pendingMemberActor(cmd)).toBe(owner);
+  expect(hasMemberSession(cmd)).toBe(true);
+  await emitBoundCommand(cmd,cmd,async () => {
+    expect(await boundMemberActor(id,site,agent)).toBe(owner);
+    expect(hasMemberSession(id)).toBe(true);
+    jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({userId:owner,siteId:site,internal:false});
+    expect(await boundMemberActor(id,site,agent)).toBe(owner);
+    expect(hasMemberSession(id)).toBe(false);
+  });
+  expect(hasMemberSession(id)).toBe(false);
+});
+
 it('requires the verified workspace conversation owner and assigned agent even for a member of the site', async () => {
   for (const patch of [{ user_id: randomUUID() }, { agent_id: randomUUID() }, { site_id: randomUUID() }, { id: randomUUID() },
     { lead_id: randomUUID() }, { visitor_id: randomUUID() }, { channel: 'whatsapp' },

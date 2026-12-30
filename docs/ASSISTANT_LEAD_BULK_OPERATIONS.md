@@ -4,7 +4,9 @@ Ask and an actively leased autonomous objective discover `leads_bulk_operations`
 
 ## Autonomous objectives
 
-Deploy `20261229031600_requirement_runner_actor` then `20261229031700_business_lead_batches` after the existing interactive migrations, before the workers. The objective must have a current authorized actor, assigned instance, generation, worker and session lease, and a pending native tool call. The runner cannot claim a chat preview or approve a deletion. Chat cannot apply an objective's preview.
+Deploy `20261229031600_requirement_runner_actor`, `20261229031700_business_lead_batches` and `qualify_lead_batch_session` in order after the interactive migrations, before the workers. The objective must have a current authorized actor, assigned instance, generation, worker and session lease, and a pending native tool call. The runner cannot claim a chat preview or approve a deletion. Chat cannot apply an objective's preview.
+
+If delegated preview returns `LEAD_BULK_UNAVAILABLE` while Ask works, correlate the RPC status and PostgreSQL error at the same timestamp without logging contact data. HTTP 400 with SQLSTATE `42702` for `source` means the session comparison needs `lead_batch.source`, not `requirements.source`. Verify the installed definition and deployment ledger, not just RPC existence. A failed preview is not a receipt. Do not restart completed objectives or replay uncertain writes as a deployment check.
 
 For `create`, `assign_to_me`, `assign_to_member` and `change_status`, preview and apply **1–50** rows at a time. Continue larger tasks as consecutive batches in the same durable objective, using the verified results to track progress. Never start a second scheduler. An interrupted write can only be reconciled using its original preview and exact payload. Count each receipt once. Deletions and `job_*` commands below are interactive only.
 

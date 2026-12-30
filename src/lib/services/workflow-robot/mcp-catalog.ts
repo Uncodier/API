@@ -44,6 +44,11 @@ export function toolLabel(name: string): string {
     .join(' ');
 }
 
+/** Both pickers must start from the same unbound definitions, never a live session. */
+export function pickerDefinitions(factory: (site: string, actor: undefined, instance: string) => RoutedTool[]) {
+  return factory('workflow-catalog', undefined, 'workflow-catalog');
+}
+
 /** Project the base native definitions, never a session's routed or injected tools. */
 export function listMcpCatalog(tools: readonly RoutedTool[]): McpCatalogEntry[] {
   const entries: McpCatalogEntry[] = [];

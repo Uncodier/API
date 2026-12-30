@@ -1,6 +1,10 @@
 # Interactive hiring and contracts
 
-These capabilities are available across all workspaces without environment switches, subject to the user's permissions. They are not workflow, Gear, MCP, demo or API-key actions. Use an ordinary authenticated Ask, not a pinned document. A screen label is a discovery hint, not the identity of a person or agreement.
+These capabilities are subject to the user's permissions. Use an ordinary authenticated Ask, not a pinned document, for drafts and approvals. A screen label is a discovery hint, not the identity of a person or agreement.
+
+## Delegated summaries
+
+After the live prerequisites below, install `20261230042000_requirement_business_summary` before releasing the catalog. A leased objective in the actor's own instance can use Recruitment aggregates (owner only, counts below five suppressed) and authorized contract references, structural checks and billing counts. The service-only RPC checks the persisted native call and exact lease, then verifies the actor under authenticated RLS. Recruitment retains its private owner check. These projections are not available to a shared-instance runner, generic workflow, Gear, MCP, demo or API key. A preview path or review link does not authorize saving, hiring, signing, sending or charging. The existing live RPCs still require their original turn proofs.
 
 ## Deployment gates
 

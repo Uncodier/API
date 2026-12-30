@@ -123,8 +123,8 @@ function parameters(name: Name) {
   return { type: 'object', properties, required: ['action'], additionalProperties: false, oneOf: variants };
 }
 
-/** Only registered behind the live assistant's native router and screen guard. */
-export function createSalesContractTools(dispatch: SalesContractDispatch): RoutedTool[] {
+/** Both hosts validate the same projected receipts. Only live Ask can save. */
+export function createSalesContractTools(dispatch: SalesContractDispatch, mode: 'live' | 'summary' = 'live'): RoutedTool[] {
   if (typeof dispatch !== 'function') return [];
   const tools = (Object.keys(inputs) as Name[]).map<RoutedTool>(name => ({
     name, description: descriptions[name], effect: 'read',
@@ -142,6 +142,7 @@ export function createSalesContractTools(dispatch: SalesContractDispatch): Route
       }
     },
   }));
+  if (mode === 'summary') return tools;
   return tools.map(tool => tool.name === 'sales_contract_draft'
     ? withDraft(tool, 'sales_contract_draft', input => dispatch('sales_contract_draft', input)) : tool);
 }

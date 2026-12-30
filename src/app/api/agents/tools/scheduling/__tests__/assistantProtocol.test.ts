@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { schedulingTool, type SchedulingToolParams } from '../assistantProtocol';
 import { buildSchedulingRecovery } from '@/lib/scheduling/recovery';
 
@@ -38,6 +38,24 @@ describe('scheduling assistant transport', () => {
     await expect(schedulingTool('site', 'instance', source, 'user').execute(args)).rejects.toMatchObject({ status: 403 });
     expect(transport).toHaveBeenCalledTimes(5);
     expect(() => schedulingTool('other-site', 'instance', source, 'user')).toThrow('scope');
+  });
+
+  it('keeps the appointment key across a worker handoff but never reuses it for another occurrence or chat', async () => {
+    transport.mockImplementation(async () => json({ success: true }));
+    const actor = { siteId: randomUUID(), userId: randomUUID(), instanceId: randomUUID() };
+    const run = { ...actor, sessionId: randomUUID(), runId: randomUUID(), requirementId: randomUUID(), executionGeneration: 1 };
+    const lease = randomUUID();
+    const args = { action: 'schedule' as const, title: 'Visit', context_id: randomUUID(), timezone: 'UTC',
+      start_datetime: '2099-01-01T09:00:00Z', duration: 30 };
+    for (const claim of [run, { ...run, runId: randomUUID() }, { ...run, sessionId: randomUUID() }]) {
+      await schedulingTool(actor.siteId, actor.instanceId, { run: claim, lease, assertActive: jest.fn() }, actor.userId).execute(args);
+    }
+    await schedulingTool(actor.siteId, actor.instanceId, { ...actor, actionId: run.sessionId }, actor.userId).execute(args);
+    const turns = transport.mock.calls.map(([, init]) => init.headers['x-native-scheduling-turn']);
+    expect(turns[0]).toEqual(expect.any(String));
+    expect(turns[0]).toBe(turns[1]);
+    expect(new Set(turns).size).toBe(3);
+    for (const value of [run.runId, run.sessionId, lease]) expect(JSON.stringify(transport.mock.calls)).not.toContain(value);
   });
 
   it.each([{}, { calendar_id: 'team-calendar' }, { user_id: 'personal-profile' }, { team_id: 'legacy-calendar' }])(

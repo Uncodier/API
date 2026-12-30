@@ -1,6 +1,6 @@
 import { getApiBaseUrl } from '@/app/api/agents/tools/utils/fetch-helper';
 import { buildSchedulingRecovery } from '@/lib/scheduling/recovery';
-import type { RequirementCommandSource } from '@/lib/services/requirement-command';
+import type { BusinessToolHost } from '@/lib/services/tool-execution-context';
 import { v5 as uuidv5 } from 'uuid';
 /**
  * Assistant Protocol Wrapper for Scheduling Tool
@@ -158,13 +158,16 @@ async function fetchSchedulingTool(
   }
 }
 
-export function schedulingTool(site_id: string, instanceId?: string, source?: RequirementCommandSource, userId?: string) {
-  // Persisted user-message identity comes from the host, never tool arguments.
-  if (source && (source.siteId !== site_id || source.instanceId !== instanceId || source.userId !== userId || !source.actionId || !source.userId)) {
+export function schedulingTool(site_id: string, instanceId?: string, source?: BusinessToolHost, userId?: string) {
+  // Stable across worker handoffs. A requirement is not a fabricated chat turn.
+  const actor = source && ('run' in source ? source.run : source);
+  if (source && (!actor || actor.siteId !== site_id || actor.instanceId !== instanceId || actor.userId !== userId || !userId ||
+      ('run' in source ? !source.run.sessionId || !source.run.requirementId : !source.actionId))) {
     throw new Error('Invalid scheduling turn scope');
   }
-  const turn = source && uuidv5(JSON.stringify(['native-scheduling-turn:v1', site_id, instanceId,
-    source.userId, source.actionId]), uuidv5.URL);
+  const turn = source && uuidv5(JSON.stringify('run' in source
+    ? ['native-scheduling-requirement:v1', site_id, instanceId, userId, source.run.requirementId, source.run.sessionId]
+    : ['native-scheduling-turn:v1', site_id, instanceId, source.userId, source.actionId]), uuidv5.URL);
   return {
     name: 'scheduling',
     requiredByAction: {

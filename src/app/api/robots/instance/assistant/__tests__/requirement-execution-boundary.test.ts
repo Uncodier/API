@@ -58,6 +58,16 @@ function fixture(options: { session?: Partial<HarnessSession>; tools?: HarnessTo
 }
 
 describe('canonical requirement execution durability boundary (offline)', () => {
+  test.each(['tasks','sales_contracts','hr_jobs','sendEmail','record'])('does not publish %s arguments or results in shared logs', async name => {
+    const f = fixture(); await f.adapter.initialize();
+    const subject = randomUUID(), value = randomUUID();
+    const args = { action:'call', name, args:JSON.stringify({action:'list',subject}) };
+    await f.model([{name:'tools',id:'business',args}]);
+    await f.execute('tools','business',args,async()=>({success:true,name,result:{value}}));
+    expect(JSON.stringify(f.logs)).not.toContain(subject);
+    expect(JSON.stringify(f.logs)).not.toContain(value);
+    expect(JSON.stringify(f.adapter.getMessages())).toContain(value);
+  });
   test('keeps CRM batches out of shared call and result logs while preserving the private receipt',async()=>{
     const f=fixture(); await f.adapter.initialize();
     const contact=randomUUID(), preview=randomUUID();

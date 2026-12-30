@@ -22,6 +22,7 @@ export function instanceCatalog(overrides: Record<string, unknown>) {
   }
   return loadRuntimeModule<typeof import('@/app/api/robots/instance/assistant/assistant-tools')>(filename, {
     ...dependencies,
+    '@/lib/tools/business-policy': jest.requireActual('@/lib/tools/business-policy'),
     '@/lib/procurement/tools': { createProcurementTools: () => [] },
     '@/lib/hr/tools': { createHrTools: () => [] },
     '@/app/api/agents/tools/router/screen-access': {

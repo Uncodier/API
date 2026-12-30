@@ -55,6 +55,14 @@ export async function pendingMemberActor(command: object) {
   return scope?.audience === 'member' ? scope.userId : undefined;
 }
 
+// Consult only after the corresponding member actor has been re-authorized.
+// An API key with the same owner's user_id is not an interactive session.
+export function hasMemberSession(command: object | string): boolean {
+  if (typeof command !== 'string') return pending.get(command)?.host.hasUserSession?.() === true;
+  const bound = active.getStore();
+  return bound?.commandId === command && bound.host.hasUserSession?.() === true;
+}
+
 export function requestBoundCommandReview(commandId: string | undefined, siteId: string | undefined, args: unknown) {
   const bound = active.getStore();
   if (!bound || bound.commandId !== commandId || bound.host.siteId !== siteId) return requestChannelReview(undefined, args);

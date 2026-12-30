@@ -1,6 +1,9 @@
 import { normalizePhoneForStorage } from '@/lib/utils/phone-normalizer';
 import { assistantConnectorContext, type ConnectorContextResolver } from '@/lib/connectors/host-context';
-import { businessToolHost, readToolExecutionContext, type ToolExecutionContext, type ToolRun } from '@/lib/services/tool-execution-context';
+import { businessToolHost, readToolExecutionContext, type BusinessToolHost, type ToolExecutionContext, type ToolRun } from '@/lib/services/tool-execution-context';
+import { businessAdmission, isBusinessTool, isReservedTool, summaryDispatch } from '@/lib/tools/business-policy';
+import { priceListsTool } from '@/app/api/agents/tools/price_lists/assistantProtocol';
+import { passRedeemableItemsTool } from '@/app/api/agents/tools/pass_redeemable_items/assistantProtocol';
 import { hasInstanceHistoryScope } from '@/lib/services/robot-instance/instance-history-reader';
 
 // Tool imports
@@ -67,7 +70,7 @@ import { assetsTool } from '@/app/api/agents/tools/assets/assistantProtocol';
 import { instancePlanTool } from '@/app/api/agents/tools/instance_plan/assistantProtocol';
 import { recordCategoryTool } from '@/app/api/agents/tools/record_category/assistantProtocol';
 import { recordTool, type PlanRecordWriter } from '@/app/api/agents/tools/record/assistantProtocol';
-import { bindRequestTools, type ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
+import { bindRequestTools, isAlwaysOnToolName, type ToolRequest } from '@/app/api/agents/tools/router/tool-routing-policy';
 import type { PlatformContext } from '@/lib/tools/platform-knowledge';
 import { createCanvasTools } from '@/app/api/agents/tools/canvas/assistantProtocol';
 import {
@@ -142,6 +145,7 @@ export const getAssistantToolDefinitions = (
   beforeEffect?: BeforeEffect,
   planRecordWrite?: PlanRecordWriter,
   trash?: ToolRequest['trash'],
+  business?: BusinessToolHost,
 ) => {
   const allowedMediaTool = uiMediaOutputType === 'image'
     ? 'generate_image'
@@ -199,7 +203,7 @@ export const getAssistantToolDefinitions = (
     ...createProcurementTools({ siteId, userId }),
     subscriptionPlanItemsTool(siteId),
     subscriptionsTool(siteId),
-    schedulingTool(siteId, instanceId, commandSource, userId),
+    schedulingTool(siteId, instanceId, business ?? commandSource, userId),
     getFinderCategoryIdsTool(siteId),
     analyzeICPTotalCountTool(siteId),
     createIcpMiningTool(siteId),
@@ -228,7 +232,7 @@ export const getAssistantToolDefinitions = (
     systemNotificationTool(siteId),
     requirementStatusTool(siteId, instanceId, { readOnly: Boolean(commandSource) }),
     requirementBacklogTool(siteId),
-    companiesTool(),
+    companiesTool(business ? siteId : undefined),
     instanceLogsTool(siteId, userId ?? '', instanceId),
     // MCP's legacy "default" and schema-only catalogs have no real instance.
     // Do not construct a reader (or broaden its scope) in those contexts.
@@ -331,11 +335,11 @@ export const getAssistantTools = (
 // cannot introduce a privileged name; controls enter only via the private native branch.
 const isChannelSetupName = (name: unknown) => name === 'configure_email' || name === 'configure_whatsapp';
 
-function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string },
+function routeAssistantCatalog(definitions: RoutedTool[], scope: { siteId: string; userId?: string; beforeNative?: (name: string) => Promise<void> },
   decorate?: (tools: RoutedTool[]) => RoutedTool[], nativeTools: NativeTool[] = [], platform?: PlatformContext) {
   const decorated = decorate ? decorate(definitions) : definitions;
   return refreshHarnessToolManifest(routeTools([...decorated.filter(tool => typeof tool?.name === 'string' && !isChannelSetupName(tool.name) && !isPlanControlName(tool.name) &&
-    !salesContractNames.has(tool.name) && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas' && tool.name !== 'leads_bulk_operations'), ...nativeTools], scope, platform));
+    !salesContractNames.has(tool.name) && !recruitmentNames.has(tool.name) && tool.name !== TECHNICAL_SUPPORT_TOOL_NAME && tool.name !== 'canvas' && tool.name !== 'leads_bulk_operations'), ...nativeTools], scope, platform));
 }
 
 const skillTools = new Set(['skill_lookup', 'external_skill_lookup']);
@@ -384,6 +388,7 @@ export async function getInstanceAssistantTools(
   technicalSupport?: TechnicalSupportAdmission,
   planRecordWrite?: PlanRecordWriter,
   toolRun?: ToolRun,
+  assertAskActive?: () => Promise<void>,
 ) {
   const connectorContext = assistantConnectorContext({ siteId, userId, instanceId, host: connectorHost, agentId: connectorAgentId, requestId: commandSource?.actionId, sourceDigest, connectorIdHint, beforePrivateRead, ...(catalogUserSession === true && connectorHost === 'assistant' && { catalogUserSession: true as const }) });
   const gateway = composioActionTool(connectorContext,{accountPinned:connectorIdHint!==undefined});
@@ -393,16 +398,26 @@ export async function getInstanceAssistantTools(
     if (!connectorIdHint || !catalogUserSession || connectorHost !== 'assistant') return [];
     return routeTools([gateway], {siteId,userId});
   }
-  const interactiveAction = leadBulkUserSession === true && connectorHost === 'assistant' && commandSource && commandSource.siteId === siteId
-    && commandSource.userId === userId && commandSource.instanceId === instanceId ? commandSource : undefined;
+  const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;
+  const business = businessToolHost({ siteId, userId, instanceId, requirementId },
+    leadBulkUserSession && connectorHost === 'assistant' && !toolRun ? commandSource : undefined,
+    !commandSource && !agentType && !userPhone && !connectorIdHint && !uiMediaOutputType && !approvedImport ? run : undefined);
+  const interactiveAction = business && 'actionId' in business ? business : undefined;
+  const delegated = business && 'run' in business ? business : undefined;
+  // A claimed objective must never fall through to legacy workflow handlers
+  // if the host identity is incomplete or no longer matches this catalog.
+  if (toolRun?.host === 'requirement' && toolRun.requirement && !delegated) throw Error('Objective tool scope mismatch');
   const candidate = directAsk?.live;
   const live = candidate && interactiveAction && !agentType && !connectorIdHint && !approvedImport &&
     !decorateHostTools && !requirementId && !uiMediaOutputType && !userPhone && candidate.siteId === siteId &&
     candidate.instanceId === instanceId && candidate.userId === userId && candidate.actionId &&
     candidate.actionId === interactiveAction.actionId ? candidate : undefined;
   const instanceTools = [
-    ...customTools.filter(tool => !(typeof tool?.name === 'string' && tool.name.startsWith('hr_')) && !['use_composio_tools', 'leads_bulk_operations'].includes(tool?.name)),
-    gateway,
+    ...customTools.filter(tool => typeof tool?.name === 'string' && !tool.name.startsWith('hr_') &&
+      !['use_composio_tools', 'leads_bulk_operations'].includes(tool.name) && (!business || !isReservedTool(tool.name))),
+    // A generic workflow gateway is not a connector grant. Do not advertise
+    // disabled account operations to the objective or resolve private accounts.
+    ...(!delegated ? [gateway] : []),
     // No background or service-role fallback: only a live HTTP request can delegate HR.
     ...(interactiveAction && freshHrUserSession === true && live?.hr?.dispatch
       ? createHrTools(interactiveAction, live.hr.dispatch, live.hr.beforeOnboard) : []),
@@ -410,7 +425,7 @@ export async function getInstanceAssistantTools(
 
   const definitions = getAssistantToolDefinitions(siteId, userId, instanceId, instanceTools,
     agentType, userPhone, requirementId, uiMediaOutputType, approvedImport, executionContext, commandSource, connectorContext,
-    directAsk !== undefined, decorateHostTools?.beforeEffect, planRecordWrite, live?.trash);
+    directAsk !== undefined, decorateHostTools?.beforeEffect, planRecordWrite, live?.trash, business);
   const planControl = directAsk?.planControl;
   const bound = planControl && connectorHost === 'assistant' && !decorateHostTools && connectorIdHint === undefined &&
     agentType === undefined && userPhone === undefined && requirementId === undefined && uiMediaOutputType === undefined &&
@@ -434,29 +449,30 @@ export async function getInstanceAssistantTools(
   // Never grant project provisioning from a background actor, Gear, or tool-supplied IDs.
   const channelSetup = interactiveAction && !connectorIdHint && !agentType && !uiMediaOutputType && !requirementId && !decorateHostTools
     ? [configureEmailTool(siteId, interactiveAction.userId), configureWhatsAppTool(siteId, interactiveAction.userId)] : [];
-  const recruitment = live?.recruitment && freshHrUserSession === true
+  const summaries = delegated && run?.requirement?.ownInstance === true ? summaryDispatch(delegated) : undefined;
+  const recruitment = summaries ? createRecruitmentTools(summaries, 'summary') : live?.recruitment && freshHrUserSession === true
     ? createRecruitmentTools(live.recruitment) : [];
-  const contracts = live?.salesContracts ? createSalesContractTools(live.salesContracts) : [];
-  const run = !directAsk && connectorHost === 'workflow' ? toolRun : undefined;
-  const business = businessToolHost({ siteId, userId, instanceId, requirementId }, interactiveAction,
-    !commandSource && !agentType && !userPhone && !connectorIdHint && !uiMediaOutputType && !approvedImport ? run : undefined);
+  const contracts = summaries ? createSalesContractTools(summaries, 'summary') : live?.salesContracts ? createSalesContractTools(live.salesContracts) : [];
   const resourceSets = !userId || connectorIdHint || approvedImport ? []
     : candidate && interactiveAction && !agentType ? bindRequestTools({siteId,userId,instanceId,actionId:interactiveAction.actionId},candidate)
     : run ? createCanvasTools({siteId,userId,instanceId}, { ...run, requirement: undefined }) : [];
-  const scope = { siteId, userId };
+  const scope = { siteId, userId, ...(business && { beforeNative: businessAdmission(business, assertAskActive) }) };
   const nativeTools = [...controls, ...support, ...channelSetup, ...contracts, ...recruitment, ...resourceSets,
-    ...(business ? [leadBulkOperationsTool(business)] : [])];
+    ...(business ? [leadBulkOperationsTool(business), priceListsTool(siteId), passRedeemableItemsTool(siteId, true)] : [])];
   const interactive = connectorHost === 'assistant';
   const mapEnabled = userId && !connectorIdHint && !approvedImport && !agentType && !uiMediaOutputType &&
     (interactive || run?.host === 'requirement');
   if (!mapEnabled && (!interactive || !definitions.some(tool => skillTools.has(tool.name)))) {
     return routeAssistantCatalog(definitions, scope, decorateHostTools, nativeTools);
   }
-  const access = await loadToolScreenAccess(scope).catch(error => {
+  const access = await loadToolScreenAccess({ siteId, userId }).catch(error => {
     if (error instanceof ToolScreenAccessUnavailable) return null;
     throw error;
   });
-  const visible = definitions.filter(tool => !skillTools.has(tool.name) || canUseToolScreen(tool.name, access));
+  // Direct schemas are visible to inference immediately. Routed tools must
+  // stay behind the live router so a denied call is not reported as missing.
+  const visible = definitions.filter(tool => !(skillTools.has(tool.name) ||
+    (business && isBusinessTool(tool.name) && isAlwaysOnToolName(tool.name))) || canUseToolScreen(tool.name, access));
   const platform = mapEnabled && access ? { access, intent: readToolExecutionContext(executionContext, siteId)?.intent,
     skills: canUseToolScreen('skill_lookup', access) } : undefined;
   const catalog = routeAssistantCatalog(visible, scope, decorateHostTools, nativeTools, platform);

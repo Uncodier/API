@@ -32,7 +32,7 @@ const stages = z.object({ Applied: count, Screening: count, Interview: count, Of
   Rejected: count, Withdrawn: count, Declined: count }).strict();
 const denied = { success: false, error: 'Recruitment summary unavailable.' };
 
-export function createRecruitmentTools(dispatch: RecruitmentDispatch): RoutedTool[] {
+export function createRecruitmentTools(dispatch: RecruitmentDispatch, mode: 'live' | 'summary' = 'live'): RoutedTool[] {
   if (typeof dispatch !== 'function') return [];
   const tools = (Object.keys(operations) as Name[]).map<RoutedTool>(name => ({
     name, effect: 'read',
@@ -72,6 +72,7 @@ export function createRecruitmentTools(dispatch: RecruitmentDispatch): RoutedToo
       }
     },
   }));
+  if (mode === 'summary') return tools;
   return tools.map(tool => tool.name === 'hr_jobs'
     ? withDraft(tool, 'hr_jobs', input => dispatch('hr_jobs', input)) : tool);
 }

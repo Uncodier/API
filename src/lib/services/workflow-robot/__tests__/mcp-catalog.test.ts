@@ -5,7 +5,7 @@ import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol
 import mapping from '@/app/api/agents/tools/router/tool-screen-map.json' with { type: 'json' };
 import { createProcurementTools } from '@/lib/procurement/tools';
 import { procurementSchemas } from '@/lib/procurement/schemas';
-import { listMcpCatalog } from '../mcp-catalog';
+import { listMcpCatalog, pickerDefinitions } from '../mcp-catalog';
 
 const execute = jest.fn(() => { throw new Error('Catalog projection must not dispatch'); });
 function definition(name: string, actions: unknown[] = []): RoutedTool {
@@ -84,7 +84,7 @@ it('serves metadata from the unbound catalog, without supplying an actor, instan
     'src/app/api/workflows/mcp-catalog/route.ts', {
       'next/server': { NextResponse },
       '@/app/api/robots/instance/assistant/utils': { getAssistantToolDefinitions },
-      '@/lib/services/workflow-robot/mcp-catalog': { listMcpCatalog },
+      '@/lib/services/workflow-robot/mcp-catalog': { listMcpCatalog, pickerDefinitions },
     });
   const response = await GET();
   expect(getAssistantToolDefinitions.mock.calls).toEqual([['workflow-catalog', undefined, 'workflow-catalog']]);

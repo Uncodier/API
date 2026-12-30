@@ -27,6 +27,10 @@ export function catalog(loadScreenAccess = async (_scope: unknown) => ({ isAdmin
     dependencies[specifier] = exports;
   }
   dependencies['@/lib/services/tool-execution-context'] = contextModule;
+  dependencies['@/lib/tools/business-policy'] = jest.requireActual('@/lib/tools/business-policy');
+  dependencies['@/app/api/agents/tools/router/tool-routing-policy'] = jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy');
+  dependencies['@/lib/sales-contracts/tools'] = jest.requireActual('@/lib/sales-contracts/tools');
+  dependencies['@/lib/hr/recruitment'] = jest.requireActual('@/lib/hr/recruitment');
   dependencies['@/app/api/agents/tools/router/screen-access'] = routerScreens ?? {
     ...jest.requireActual<typeof import('@/app/api/agents/tools/router/screen-access')>('@/app/api/agents/tools/router/screen-access'),
     loadToolScreenAccess: loadScreenAccess, guardToolScreen: (tool: unknown) => tool,

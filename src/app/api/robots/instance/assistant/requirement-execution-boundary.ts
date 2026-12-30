@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isBusinessTool } from '@/lib/tools/business-policy';
 import { z } from 'zod';
 import { AssistantExecutionBoundaryError, type AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import { persistResult, RECEIPT_MAX_BYTES, RESULT_MAX_BYTES, serializedBytes, SNAPSHOT_MAX_BYTES } from '@/lib/harness/engine-results';
@@ -410,7 +411,10 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (!call || incoming.id !== call.id || incoming.name !== call.name || !sameJson(incoming.args, JSON.parse(call.arguments))) return fatal();
       const args = argsFor(call);
       const search = searchKey(call.name, args);
-      const privateBatch = call.name==='leads_bulk_operations' || (call.name==='tools' && args.name==='leads_bulk_operations');
+      // Private business receipts stay in the actor's checkpoint. The shared
+      // timeline is not an additional destination for arguments or results.
+      const target = call.name === 'tools' && typeof args.name === 'string' ? args.name : call.name;
+      const privateBatch = isBusinessTool(target);
       const previousSearch = search && session.searchReceipts?.generation === generation
         ? session.searchReceipts.entries.findLast(entry => entry.key === search) : undefined;
       const diagnosticRead = isRequirementDiagnosticRead(call.name, args);

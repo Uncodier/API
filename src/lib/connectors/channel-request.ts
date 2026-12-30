@@ -16,6 +16,7 @@ export const channelRequestTool = {
 type Binding = { memberUserId?: string; leadId?: string; siteId: string; agentId: string; conversationId: string; idempotencyKey: string; source?: ApprovalSource };
 export type ChannelRequestHost = {
   siteId: string; agentId: string;
+  hasUserSession?: () => boolean;
   messageDigest?: string;
   resolve: () => Promise<Binding | null>;
 };

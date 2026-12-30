@@ -31,6 +31,10 @@ function catalog(env:Record<string,string>, verify: (params: Record<string, unkn
     dependencies[(statement.moduleSpecifier as ts.StringLiteral).text] = exports;
   }
   dependencies['@/lib/services/tool-execution-context'] = toolContext;
+  dependencies['@/lib/tools/business-policy'] = jest.requireActual('@/lib/tools/business-policy');
+  dependencies['@/app/api/agents/tools/router/tool-routing-policy'] = jest.requireActual('@/app/api/agents/tools/router/tool-routing-policy');
+  dependencies['@/lib/sales-contracts/tools'] = jest.requireActual('@/lib/sales-contracts/tools');
+  dependencies['@/lib/hr/recruitment'] = jest.requireActual('@/lib/hr/recruitment');
   dependencies['@/app/api/agents/tools/leads_bulk_operations/assistantProtocol'] = jest.requireActual('@/app/api/agents/tools/leads_bulk_operations/assistantProtocol');
   dependencies['@/app/api/agents/tools/canvas/assistantProtocol'] = loadRuntimeModule(
     'src/app/api/agents/tools/canvas/assistantProtocol.ts', {

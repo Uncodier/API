@@ -13,21 +13,25 @@ An authenticated member should be able to complete the same authorized work in t
 
 ## Acceptance and rollout
 
-### Catalog inventory (186 mapped names, 2026-12-29)
+### Catalog inventory (186 mapped names, 2026-12-30)
 
 Classification by required evidence, not a grant or a claim that every alias is registered. Verify both discovery and dispatch; do not infer operation-level parity from matching names.
 
 | Surface | Names | Admission and exceptions |
 | --- | ---: | --- |
-| Business and utility candidates | 85 | Remaining screen-map entries, including CRM, procurement, Records, commerce, communications, skills, research and legacy aliases. Use common definitions and actor/screen checks. Check each action separately: e.g. Records trash, secret management, publishing, approval and billing still require their own policy. |
+| Business and utilities | 81 | Shared Ask and leased-objective factories. Includes CRM, procurement, Records, commerce, communications, skills and research. Companies are tenant-linked lookups; pass links are read-only. Price list batches retain the existing manager gate. |
+| Business summaries | 9 | The same five Recruitment and four Contracts definitions can expose projected reads on a current objective in the actor's own instance. Draft creation remains live-only. No individual candidate or contract body is delegated. |
+| Legacy aliases | 4 | The screen map also covers `create_secret`, `save_on_memory`, `get_memories` and `social_media_publish`; do not let custom tools activate these aliases. |
 | Environment | 50 | Cloud files, delivery, filesystem/process tools, sandbox, deployment, tracking, archive, provisioning, coding agents and repo updates. Match the persisted environment; do not introduce a competing runner. |
 | Host lifecycle and diagnostics | 22 | Requirement, plan, history, artifact, manifest and harness tools, finish and verification controls, including the retired reconciliation name. Keep control of the active run with its host. |
-| Live authority or channel | 21 | HR/recruitment, sales contracts, channel setup, account verification/project switching, connector gateways and support. Do not synthesize user replies or reuse live credentials. Some reads may be delegable once they have actor-scoped authorization. |
+| Live authority or channel | 12 | Personnel, payroll, attendance, channel setup, account verification/project switching, connector gateways and support. Do not synthesize user replies or reuse live credentials. |
 | Bound resource | 8 | Screen context and Canvas tools. Delegated revision verification is not permission to read, export or edit a document. |
 
 ### Checks
 
-**Business tool parity:** use the common Assistant catalog. A verified Ask action and a matching in-process objective permit are alternative proofs, not interchangeable credentials. Share operation schemas, implementation, screen checks and effect receipts. Keep human approval, live account bindings and runtime controls separate. The first delegated write adapter is [CRM batches](ASSISTANT_LEAD_BULK_OPERATIONS.md); its deployment requires `20261229031700_business_lead_batches`. Test both cloud and workspace hosts and deny ordinary workflows, spoofed bindings and stale leases. This does not grant unattended access to HR, private connectors or editor contents.
+**Business tool parity:** [the classification](../src/lib/tools/business-policy.ts) is checked against every screen-map entry. The [catalog regression](../src/app/api/robots/instance/assistant/__tests__/business-parity.test.ts) compares the real Ask, cloud and workspace definitions, not 90 live provider operations. A verified action and a matching in-process objective permit are alternative proofs, never interchangeable credentials. Direct and routed dispatch recheck active ownership after argument validation, including late administrative handlers. Session-stable appointment IDs protect worker handoff without enabling blind retries. Business arguments/results belong in the authorized checkpoint, not shared tool log payloads. This does not make the final answer private.
+
+**Rollout:** install the [CRM migrations](ASSISTANT_LEAD_BULK_OPERATIONS.md), including `20261230012100_qualify_lead_batch_session`, then `20261230042000_requirement_business_summary` after the [Recruitment/Contracts prerequisites](ASSISTANT_HIRING_AND_CONTRACTS.md). Deploy the API and worker together only after verifying both RPCs in staging. Verify representative permissions, receipt recovery and live approvals using synthetic data. No migration restarts completed work. For rollback disable the new catalog first; retain receipts.
 
 **Scheduled objectives:** a requirement's assigned runner can belong to another member. A verified active claim must match site, requirement owner, runner, session, generation and lease. For different owners, require current parent RLS, original working access (not merely a read-only share), workspace permissions and actor-filtered attachments. Never impersonate the instance owner or apply this exception to orphan plans. A confirmed denial pauses with `assistant_execution_instance_access_denied`, not a minute-by-minute retry. Deploy `20261229031600_requirement_runner_actor` before the workers. A paused objective requires an authorized resume, not a new import.
 

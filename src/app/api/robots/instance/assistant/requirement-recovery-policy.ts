@@ -1,5 +1,6 @@
 import type { HarnessTool } from '@/lib/harness/types';
 import { isBoundRead } from '@/app/api/agents/tools/router/tool-routing-policy';
+import { isBusinessSummary } from '@/lib/tools/business-policy';
 import { isRequirementDiagnosticRead } from './requirement-operation';
 
 /** Selection is host-owned; model fields called recoveryPolicy are not authority. */
@@ -17,6 +18,9 @@ export function requirementRecoveryPolicy(name: string, args: Record<string, unk
       parameters = nested as Record<string, unknown>;
     } catch { return 'verify_external' as const; }
   }
+  if (name === 'tools' && target !== name && args.tool_origin === undefined && args.connector_id === undefined &&
+      isBusinessSummary(target) && parameters.action !== 'create_draft' && parameters.apply === undefined &&
+      parameters.save === undefined) return 'read' as const;
   // A submitted batch can only read or commit its exact locked preview once.
   // Do not extend this policy to provider targets, jobs or human approvals.
   if (name==='tools' && target==='leads_bulk_operations' && args.tool_origin===undefined && args.connector_id===undefined &&

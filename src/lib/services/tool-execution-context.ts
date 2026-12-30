@@ -11,7 +11,7 @@ export type ToolRun = {
   owner: string;
   generation: number;
   /** Live lease supplied only by the canonical requirement session. */
-  requirement?: { run: Readonly<RequirementRun>; lease: string };
+  requirement?: { run: Readonly<RequirementRun>; lease: string; ownInstance?: boolean };
   assertActive(): Promise<void>;
 };
 
@@ -24,12 +24,14 @@ export type BusinessToolHost = RequirementCommandSource | {
 export function businessToolHost(scope: { siteId: string; userId?: string; instanceId: string; requirementId?: string },
   action?: RequirementCommandSource, work?: ToolRun): BusinessToolHost | undefined {
   const { siteId, userId, instanceId, requirementId } = scope;
-  if (!userId) return;
+  if (!userId || ![siteId, userId, instanceId].every(id => UUID.test(id))) return;
   if (action) return !work && action.siteId === siteId && action.userId === userId && action.instanceId === instanceId && action.actionId
     ? { ...action } : undefined;
   if (work?.host !== 'requirement' || !work.requirement || work.stepId !== '' || typeof work.assertActive !== 'function') return;
   const { run, lease } = work.requirement;
-  if (!lease || !requirementId || run.siteId !== siteId || run.instanceId !== instanceId || run.userId !== userId ||
+  if (!lease?.trim() || lease.length > 200 || !run.runId?.trim() || !requirementId || !UUID.test(requirementId) ||
+      !UUID.test(run.sessionId) || !Number.isSafeInteger(work.generation) || work.generation < 0 ||
+      run.siteId !== siteId || run.instanceId !== instanceId || run.userId !== userId ||
       run.requirementId !== requirementId || run.runId !== work.owner || run.sessionId !== work.workId ||
       run.executionGeneration !== work.generation) return;
   return { run: { ...run }, lease, assertActive: work.assertActive };

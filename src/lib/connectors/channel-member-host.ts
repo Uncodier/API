@@ -22,7 +22,9 @@ function memberResolver(request: Request, candidate: Locator) {
   const {siteId, agentId, conversationId} = parsed.data;
   const idempotencyKey = `channel-member:${randomUUID()}`;
   let actor: string | undefined;
-  return { siteId, agentId, load: async () => {
+  let verifiedSession = false;
+  return { siteId, agentId, hasUserSession: () => verifiedSession, load: async () => {
+    verifiedSession = false;
     const principal = await resolveToolRequestPrincipal(request);
     if (!principal?.userId || principal.internal || (actor && principal.userId !== actor)
       || !await canToolPrincipalAccessSite(principal, siteId)) return null;
@@ -31,6 +33,7 @@ function memberResolver(request: Request, candidate: Locator) {
       .abortSignal(AbortSignal.timeout(5000)).maybeSingle();
     if (error || row?.id !== conversationId || row.site_id !== siteId || row.agent_id !== agentId || row.user_id !== principal.userId) return null;
     actor = principal.userId;
+    verifiedSession = principal.userSession === true;
     return { row, userId: principal.userId, scope: { conversationId, siteId, agentId, idempotencyKey } };
   } };
 }
@@ -53,7 +56,8 @@ export async function memberConversationHost(request: Request, candidate: Locato
     if (error || agent?.id !== agentId || agent.site_id !== siteId || agent.role !== 'Customer Support' || agent.status !== 'active') return null;
     return { ...owned.scope, audience: 'member', userId: owned.userId };
   };
-  try { if (await resolve()) return { siteId, agentId, resolve, messageDigest: typeof candidate.message === 'string' ? sourceDigest(candidate.message) : undefined }; } catch { /* No authorization fallback. */ }
+  try { if (await resolve()) return { siteId, agentId, resolve, hasUserSession: source.hasUserSession,
+    messageDigest: typeof candidate.message === 'string' ? sourceDigest(candidate.message) : undefined }; } catch { /* No authorization fallback. */ }
 }
 
 export async function enableMemberConversationReview(request: Request, command: Command, conversationId: unknown, message?: unknown) {
@@ -68,7 +72,8 @@ export async function enableMemberConversationReview(request: Request, command: 
   try {
     if (!await resolve()) return;
     command.tools.push({ type: 'function', function: channelRequestTool });
-    attachChannelRequestHost(command, { siteId: source.siteId, agentId: source.agentId, resolve, messageDigest: typeof message === 'string' ? sourceDigest(message) : undefined });
+    attachChannelRequestHost(command, { siteId: source.siteId, agentId: source.agentId, resolve, hasUserSession: source.hasUserSession,
+      messageDigest: typeof message === 'string' ? sourceDigest(message) : undefined });
   } catch { /* An unavailable review capability does not interrupt normal chat. */ }
 }
 

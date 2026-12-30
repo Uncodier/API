@@ -35,15 +35,15 @@ export interface CompaniesToolParams {
 export function companiesTool(linkedSiteId?: string) {
   return {
     name: 'companies',
-    requiredByAction: { create: ['name'], update: ['company_id'], delete: ['company_id'] },
-    description:
+    requiredByAction: linkedSiteId ? undefined : { create: ['name'], update: ['company_id'], delete: ['company_id'] },
+    description: linkedSiteId ? 'List companies linked to this workspace. Use search or company_id.' :
       'Manage companies (e.g. vendors, partners, clients). Use action="create" to record a new company. Use action="update" to modify a company. Use action="list" to search companies. Use action="delete" to remove a company record.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['create', 'list', 'update', 'delete'],
+          enum: linkedSiteId ? ['list'] : ['create', 'list', 'update', 'delete'],
           description: 'Action to perform on companies.'
         },
         company_id: { type: 'string', description: 'Company UUID (required for update/delete)' },

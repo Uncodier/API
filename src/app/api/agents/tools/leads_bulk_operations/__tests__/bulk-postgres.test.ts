@@ -124,7 +124,7 @@ beforeAll(() => {
     return scheduler.slice(start,scheduler.indexOf('$$;',start)+3);
   };
   db.query(`CREATE TABLE requirements(id uuid,site_id uuid,user_id uuid,cron_lock_run_id text,metadata jsonb,
-      cron_lock_active boolean,cron_lock_expires_at timestamptz,status text);
+      cron_lock_active boolean,cron_lock_expires_at timestamptz,status text,source text DEFAULT 'directory');
     CREATE TABLE harness_requirement_runs(requirement_id uuid,site_id uuid,session_id uuid,generation integer);
     CREATE TABLE harness_sessions(id uuid,site_id uuid,user_id uuid,lease_owner text,lease_expires_at timestamptz,snapshot jsonb);
     CREATE TABLE instance_plans(site_id uuid,instance_id uuid,status text,metadata jsonb);
@@ -149,6 +149,7 @@ beforeAll(() => {
     ${definition('assert_agent_requirement_run')}`);
   db.migrate('20261229031600_requirement_runner_actor.sql');
   db.migrate('20261229031700_business_lead_batches.sql');
+  db.migrate('20261230012100_qualify_lead_batch_session.sql');
 }, 30000);
 
 beforeEach(() => {
@@ -172,7 +173,8 @@ function scheduled(user=member) {
   const req=randomUUID(),session=randomUUID(),lease=randomUUID(),worker=randomUUID();
   const pending={call:{name:'tools',id:randomUUID()}};
   db.query(`UPDATE instance_logs SET details=details || '{"status":"completed"}';
-    INSERT INTO requirements VALUES('${req}','${site}','${user}','${worker}',
+    INSERT INTO requirements(id,site_id,user_id,cron_lock_run_id,metadata,cron_lock_active,cron_lock_expires_at,status)
+    VALUES('${req}','${site}','${user}','${worker}',
     '{"runner_instance_id":"${instance}","requirement_execution_generation":2}',true,now()+interval '5 minutes','in-progress');
     INSERT INTO harness_requirement_runs VALUES('${req}','${site}','${session}',2);
     INSERT INTO harness_sessions VALUES('${session}','${site}','${user}','${lease}',now()+interval '5 minutes',
@@ -188,6 +190,20 @@ function scheduled(user=member) {
   const run=(...args:Parameters<typeof query>)=>JSON.parse(db.query(service(query(...args))).split('\n').at(-1)!);
   return {run,query,session,lease,worker,req};
 }
+
+it('previews five drafts with requirements.source present and binds only the claimed session', () => {
+  const f = scheduled();
+  const payload = { leads: Array.from({ length: 5 }, (_, index) => ({
+    name: `Student ${index}`, email: `student${index}@example.test`, status: 'new',
+  })) };
+  const before = count();
+  const preview = f.run('create', payload);
+  expect(preview).toMatchObject({ success: true, dry_run: true, matched_count: 5, affected_count: 0,
+    preview_id: expect.any(String), missing_lead_ids: [] });
+  expect(db.query(`SELECT action_id FROM assistant_lead_bulk_previews WHERE id=${quote(preview.preview_id)}`)).toBe(f.session);
+  expect(f.run('create', payload).preview_id).toBe(preview.preview_id);
+  expect(count()).toBe(before);
+});
 
 it('reads a synthetic workbook and recovers after a partial import without duplicating a reviewed batch',async()=>{
   const f=scheduled();

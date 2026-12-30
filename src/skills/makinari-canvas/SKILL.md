@@ -26,7 +26,7 @@ Use `data-enter="slide-up" data-enter-ms="500"`, `fade` or `zoom` on timed layer
 | Tool | When to use |
 | --- | --- |
 | `list_canvases` | Browse accessible titles and head versions. A filtered or paginated result is not proof that only one Canvas exists. Listing is not edit permission. |
-| `resolve_canvas_by_title` | Resolve the exact title in collection scope. Never pick a partial or ambiguous match. |
+| `resolve_canvas_by_title` | After a filtered, paginated or multi-result list, resolve the intended exact title **before** reading for an edit. `canvas_selection_required` means no write was attempted. Resolve, read and check the same ID and revision before editing. If unclear or ambiguous, ask for the editor link instead. |
 | `read_screen_context` | Pass `{}` to inspect the admitted stage, selection, videos and playhead. |
 | `read_canvas` | Read exact source for `canvas_id`. Continue with the returned `version` and `next_offset` as `offset` until complete. |
 | `read_canvas_media_references` | Check existing evidence, timing and coverage without starting analysis. Frame metadata is not a viewed image. |

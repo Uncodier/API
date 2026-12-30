@@ -11,7 +11,7 @@ export const supportScope = z.discriminatedUnion('audience', [
   z.object({ ...base, audience: z.literal('anonymous') }).strict(),
 ]);
 export type SupportConnectorScope = z.infer<typeof supportScope>;
-export type SupportConnectorHost = { siteId: string; agentId: string; messageDigest?: string; resolve: () => Promise<SupportConnectorScope | null> };
+export type SupportConnectorHost = { siteId: string; agentId: string; messageDigest?: string; hasUserSession?: () => boolean; resolve: () => Promise<SupportConnectorScope | null> };
 
 const name = z.string().min(1).max(220);
 const cursor = z.string().max(128).optional();

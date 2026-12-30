@@ -334,7 +334,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         definitionOnlyAsk ? { planControl, ...(liveRequest && { live: liveRequest.access }) } : undefined,
         technicalSupport,
         recordEffects?.write,
-        ...(toolRun ? [toolRun] as const : []),
+        toolRun,
+        interactive && context.recoveryScope && context.leadBulkUserSession && !privateTurn
+          ? async () => { await assertAssistantRecoveryActive(context.recoveryScope!); } : undefined,
       );
   const trackedTools = !privateTurn && context.toolExecutionTracker && !context.conversationRecoveryOnly
     ? instrumentWorkflowTools(availableTools, context.toolExecutionTracker)

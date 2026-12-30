@@ -2,7 +2,9 @@
 
 Track cross-tool access, private follow-up and collaborator parity in the [harness repair checklist](ASSISTANT_HARNESS_REPAIR.md).
 
-**Decision date:** 2026-12-25 · **Scope:** all current and future tools in Robots Ask (`instance/assistant`).
+**Decision date:** 2026-12-25 · **Scope:** all current and future tools in Robots Ask and the canonical autonomous objective (`instance/assistant`).
+
+When adding a mapped name, classify its [execution surface](../src/lib/tools/business-policy.ts). For business operations compare both catalogs, named actions, actual screen/actor admission and pre-dispatch revocation. A requirement ID or an advertised schema is not a permit. Reserve user-turn proofs for live bindings and actual approvals. Do not set `retry_safe` just because two hosts use the same handler.
 **Status:** required design; **not yet satisfied** by the reviewed working trees. This is not a deployment report.
 
 **A tool implements an operation. It does not own the conversation.** Adding, removing or selecting a tool must not change which Assistant runs, how it continues, who can act, or how the platform charges for the same service.
