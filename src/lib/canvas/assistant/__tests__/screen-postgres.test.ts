@@ -43,7 +43,7 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
   it('lists/describes only admitted actions; patches selected revision and reconciles a replay even after head moves',async()=>{
     const store=db.store(),id=await create(store),s=ask({screen_context:hint(id)});
     const {router,call,session}=await open(s);
-    expect((await router.execute({action:'list',category:'content'})).tools.map((t:any)=>t.name)).toEqual(['read_canvas','preview_canvas','write_on_canvas']);
+    expect((await router.execute({action:'list',category:'content'})).tools.map((t:any)=>t.name)).toEqual(['read_canvas','preview_canvas','preview_canvas_storyboard','inspect_canvas_composition','get_brand_kit','canvas_component_library','write_on_canvas']);
     const described=JSON.stringify((await router.execute({action:'describe',name:'write_on_canvas'})).parameters);
     expect(described).toContain('patch');expect(described).not.toContain('clone_version');
     expect((await call('read_screen_context')).result.output.selection[0]).toMatchObject({kind:'layer',label:'Headline'});
@@ -102,6 +102,17 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
     expect((await v.call('read_screen_context')).success).toBe(false);db.db(`UPDATE canvas_site_features SET assistant_enabled=true`);
     db.db(`DELETE FROM assets WHERE id='${asset}'`);expect((await v.call('read_screen_context')).success).toBe(false);
   });
+  it('a same-batch card write is recoverable and cannot erase the pending review',async()=>{
+    const id=await create(db.store()),{session,call}=await open(ask({screen_context:hint(id)}));
+    await call('read_canvas',{canvas_id:id});
+    const changes=[{old_text:'font-size:',new_text:'color:blue;font-size:'}];
+    await call('preview_canvas',{canvas_id:id,version:1,second:1,changes});
+    const args={action:'patch',canvas_id:id,expected_version:1,changes};
+    expect((await call('write_on_canvas',args)).result.error.code).toBe('preview_pending');
+    expect(session.hasPreview()).toBe(true);expect((await session.inspect()).receipt).toBeUndefined();
+    session.discardPreview();
+    expect((await call('write_on_canvas',args)).result.output.version).toBe(2);
+  });
   it('sends a draft image only to the next authorized model step and saves one corrected revision',async()=>{
     const id=await create(db.store()),{session}=await open(ask({screen_context:hint(id)}));
     process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL=resolveAssistantHistoryModel('instance-assistant').model;
@@ -122,7 +133,7 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
       await executeScreenSession(session,AbortSignal.timeout(15000));
       expect(views.map(view=>view.includes('data:image/jpeg;base64,'+jpeg.toString('base64')))).toEqual([false,false,true,false]);
       expect(views[2]).toContain('at 1.25 s');
-      expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('color:red'),expect.any(Number),expect.any(Number),expect.anything());
+      expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('color:red'),expect.any(Number),expect.any(Number),expect.anything(),expect.any(Array));
       const {receipt,current}=await session.inspect();
       expect(receipt).toMatchObject({saved:true,canvas_id:id,version:2});
       expect(current?.html).toContain('color:blue');
@@ -163,7 +174,7 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
   it('history at head stays read-only; status cannot admit; a private instance or foreign site cannot be rebound',async()=>{
     const store=db.store(),id=await create(store),h=hint(id),s=ask({screen_read_only:true,screen_context:h});
     const {session,router,call}=await open(s);
-    expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['read_screen_context','read_canvas','preview_canvas']);
+    expect((await router.execute({action:'list'})).tools.map((t:any)=>t.name)).toEqual(['read_screen_context','read_canvas','preview_canvas','preview_canvas_storyboard','inspect_canvas_composition','get_brand_kit','canvas_component_library']);
     expect((await call('write_on_canvas',{action:'replace',canvas_id:id,expected_version:1,html:'changed'})).success).toBe(false);
     await expect(store.rpc('write_screen_canvas',{p_site_id:site,p_request_id:s.request_id,p_owner:executionOwner(store,s),p_step:1,p_operation_id:randomUUID(),p_command:{action:'replace',canvas_id:id,expected_version:1,html:'change'}})).rejects.toThrow();
     const other=await create(store);

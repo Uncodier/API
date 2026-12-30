@@ -111,6 +111,7 @@
     "remark-parse": "11.0.0",
     "rrweb": "2.1.4",
     "scrapybara": "2.5.2",
+    "sharp": "0.35.5",
     "stripe": "^18.2.1",
     "svix": "1.97.0",
     "unified": "11.0.5",

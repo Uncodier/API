@@ -33,6 +33,11 @@ Use `describe` for current parameters, then `call` with the exact name and JSON-
 | `read_screen_context` | Pass `{}` for the admitted selection, stage, visible videos and playhead when available. An empty selection does not imply an empty composition. |
 | `read_canvas` | Read exact source at one version. Continue using `next_offset` as `offset` with that version. Read all changed ranges before patching and the complete original before replacement or captions. |
 | `preview_canvas` | Request one private layout still at `second` before saving. Not playback, media analysis or a receipt. |
+| `preview_canvas_storyboard` | Same draft/revision, `seconds` instead of `second`. One sheet of 2–9 distinct samples; shares the three-request quota. |
+| `inspect_canvas_composition` | Same draft/revision with optional `seconds` for structural review. No visual budget consumed. |
+| `get_brand_kit` | Read authorized design tokens and literal asset-name matches. Current playback markers, attestation candidates and upload requirements are distinct. |
+| `prepare_canvas_asset` | Explicitly authorized copy of one previously offered brand raster into the private Canvas library. Never a Canvas edit or save receipt. |
+| `canvas_component_library` | Compile editable HTML/SVG or local pose tracks without reading media, running authored scripts or saving. |
 | `read_canvas_media_references` | Inspect authorized existing clip evidence and timing coverage without dispatching analysis. |
 | `transcribe_canvas_video` | For a requested, eligible clip only: `mode: "transcript"` returns speech; `classic` or `bold` stages timed captions. Neither saves a revision. |
 | `write_on_canvas` | Use only the currently described version-checked action. After staging, use `apply_captions` with optional exact animation changes against the original. Preserve locks, unrelated layers and bindings. |
@@ -100,6 +105,12 @@ Execution is inline and does not enqueue or respawn. Disconnect can interrupt ex
 
 ## Visual design and private preview
 
+Follow the [creative contract](CANVAS_CREATIVE_CONTRACT.md). Preview outcomes after `requested` travel only in the private model view. A tool log with `passed` never proves image delivery. Do not infer provider receipt or playback from an attached contact sheet.
+
+`preview_pending` rejects a same-batch save before dispatch; the pending review survives. If explicit references use all vision slots, `omitted_image_limit` replaces the preview label. The offline browser probes rendered text bounds and contrast against known opaque ancestors; these are bounded hints, not a full accessibility test. A storyboard projects only active roots and reports missing media per sample. Very large simultaneously visible cells still share the 1 MiB renderer limit. Native source pages retain their individual limit with a 512 KiB cumulative budget across the turn.
+
+`get_brand_kit` uses `canvas_asset_catalog`, checks each delivered ID and rechecks current workspace media generations in batches. Settings-derived colors, fonts and uploaded reference roles require owner/admin. The Makinari module illustrations are packaged public artwork offered only for the matching brand context. Components inherit authorized tokens from the last kit. Kit discovery alone never copies files. When the user explicitly authorizes a copy and the host permits writes, use `prepare_canvas_asset` with `operation:"copy_to_private_canvas_library"` and the exact returned resource handle. Do not use on a review-only task. A successful result contains `private_copy:true`, `saved:false` and an editable image layer. Preserve the marker, not the default geometry. No arbitrary URL or source path is accepted. Uploads use the signed-in actor, existing `canvas_admit_source` and immutable storage; verify the digest, generation and readback. On `asset_prepare_unconfirmed`, reconcile in the library; never replay an uncertain effect. The private copy can exist independently of a subsequent Canvas edit.
+
 Load `makinari-canvas` for operations and `canvas-design` for creative work before accessing private results. Use `motion-design-html` for storyboard and art direction only on timed designs. The isolated session has a compact design brief; it does not get extra tools for lookup. Use native layers for independently timed, selectable content, nested HTML for groups sharing a pose, and inline static SVG for shapes. The editor's runtime 1 positive projection, not arbitrary browser HTML, is the rendering contract.
 
 `preview_canvas` takes one explicit composition `second` (number, ms precision, 0 inclusive, duration exclusive). A saved frame needs `canvas_id` and `version`; an edit draft adds the intended `changes` or replacement `html` after reading the corresponding ranges. Only an unbound new draft with insert permission can use `html` without a target. Call alone. Inspect the returned image, correct the draft against the original, then compare the same second. No implicit playhead, mutation, export or extra revision. Up to three requests per turn. The tool result only acknowledges a request. Without an attached image the review was structural, not visual.
@@ -110,7 +121,7 @@ Keep the mirrored `projection`, `render-style`, `runtime`, `playhead-budget` and
 
 ## Host limits
 
-The eight names are an upper bound, not a promised catalog. The current definitions, live host authorization and operation checks all apply. Assets exposes only `read_screen_context` for authorized metadata, never a file locator. A bound editor or Content Creator node cannot browse other documents. The immutable selection remains at its original revision. Only a validated receipt can advance a bound target. Exact source pages are at most 8,000 UTF-16 units and never split a surrogate pair.
+The thirteen names are an upper bound, not a promised catalog. The current definitions, live host authorization and operation checks all apply. Assets exposes only `read_screen_context` for authorized metadata, never a file locator. A bound editor or Content Creator node cannot browse other documents. The immutable selection remains at its original revision. Only a validated receipt can advance a bound target. Exact source pages are at most 8,000 UTF-16 units and never split a surrogate pair.
 
 Collection actions remain permission-specific: insert for `create` or `clone_version`, update for `patch`, `replace` or `restore_version`. Read the original before cloning and the exact source and head before restoring. Never clone or restore without an explicit request. Writes compare the head in the command transaction. Read-only turns, unrelated conversations, other nodes, API keys and background runs have no Canvas writer.
 

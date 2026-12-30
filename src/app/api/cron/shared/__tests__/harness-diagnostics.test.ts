@@ -378,11 +378,11 @@ it('ships precisely the allowlisted source paths through Next file tracing', () 
   const traced = Array.from(reference.matchAll(/^  \w+: '((?:src|supabase)\/[^']+)',?$/gm), match => match[1]);
   expect(traced).toEqual(HARNESS_SOURCE_ALLOWLIST);
   const config = readFileSync(resolve(process.cwd(), 'next.config.mjs'), 'utf8');
-  // Only the reviewed source list, skill Markdown and the two private audio binaries plus license.
+  // Only the reviewed sources, skill Markdown, audio binaries/license and bundled public WebP module art.
   expect(config).toContain("const canvasAudioFiles = ['./build/canvas-audio/ffmpeg', './build/canvas-audio/ffprobe', './build/canvas-audio/COPYING.LGPLv2.1']");
-  expect(config).toContain("'/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles],");
+  expect(config).toContain("'/api/robots/instance/assistant': [...harnessSourceFiles, './src/skills/*/SKILL.md', ...canvasAudioFiles, './src/lib/canvas/module-art/*.webp'],");
   // Bound cards need the decoder, not a second copy of the Ask catalog or diagnostic sources.
-  expect(config).toContain("'/api/robots/instance/assistant/screen': [...canvasAudioFiles],");
+  expect(config).toContain("'/api/robots/instance/assistant/screen': [...canvasAudioFiles, './src/lib/canvas/module-art/*.webp'],");
   expect(config).not.toContain('/api/robots/instance/assistant/canvas');
   expect(config).toMatch(/workflow\/v1\/step'[\s\S]*?\.\.\.harnessSourceFiles/);
 });

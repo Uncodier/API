@@ -1,0 +1,107 @@
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import type {SupabaseClient} from '@supabase/supabase-js';
+import {assetKey,createBrandStorage,digest,moduleNames} from '../brand-storage';
+import {CanvasBrandKit} from '../brand-kit';
+import {staticRasterSize} from '../../media/static-raster';
+import {compileComponent} from '../components';
+import type {ScreenStore} from '../store';
+
+const origin='https://example.invalid',site=randomUUID(),actor=randomUUID(),id=randomUUID();
+const path=`${origin}/storage/v1/object/public/assets/${site}/logo.webp`;
+const prepare={resource:`asset:${id}`,operation:'copy_to_private_canvas_library'};
+async function fixture(){
+  const bytes=await readFile('src/lib/canvas/module-art/leads.webp');
+  const row={id,name:'logo.webp',file_type:'image/webp',is_public:false,file_path:path,file_size:bytes.length,canvas_import_source_id:null};
+  const source={id:'',digest:digest(bytes),bytes:bytes.length,mime:row.file_type,object_id:randomUUID(),object_version:'one'};
+  const state={rows:[row],stored:false,wrongBytes:false,modules:true,logo:randomUUID()+'.webp',reference:false,oversize:false};
+  const upload=jest.fn(async(key:string,value:Buffer,options:any)=>{
+    expect(key).toBe(`${site}/${source.id}/${source.digest}.webp`);
+    expect(value.equals(bytes)).toBe(true);expect(options.upsert).toBe(false);
+    state.stored=true;return {error:null};
+  });
+  const calls:string[]=[];
+  const db={from:(table:string)=>({select:()=>({eq:(field:string,value:string)=>({in:async(_:string,ids:string[])=>{
+    expect([table,field,value]).toEqual(['assets','site_id',site]);calls.push('rows');
+    return {data:state.rows.filter(a=>ids.includes(a.id)),error:null};
+  }})})}),storage:{from:(bucket:string)=>({upload,download:(key:string)=>({asStream:async()=>{
+    expect(key).toBe(bucket==='assets'?(state.reference?`brand-references/${site}/${state.logo}`:`${site}/logo.webp`):`${site}/${source.id}/${source.digest}.webp`);
+    return {data:new ReadableStream({start(c){c.enqueue(state.wrongBytes && bucket==='canvas-sources'?Buffer.alloc(bytes.length):bytes);if(state.oversize)c.enqueue(Buffer.alloc(8388608));c.close();}})};
+  }})})},rpc:async(name:string,a:any)=>{
+    calls.push(name);expect(a.p_site_id).toBe(site);
+    if(name==='canvas_admit_source'){
+      source.id=a.p_asset_id;
+      return {data:{id:source.id,mime:a.p_mime,name:a.p_name}};
+    }
+    if(name==='canvas_workspace_images')return {data:state.stored && a.p_asset_ids.includes(source.id)?[source]:[]};
+    throw Error('unexpected');
+  }};
+  const storage=createBrandStorage(db as unknown as SupabaseClient,origin,actor,new AbortController().signal);
+  const store={brandStorage:storage,designTokens:async()=>{
+    calls.push('identity');return {modules:state.modules,official:path,primary_font:'Inter',accent_color:'#efe',visual:{logo:state.logo,icon:path}};
+  },rpc:async(name:string,a:any)=>{
+    if(name==='canvas_asset_catalog'){
+      calls.push('catalog');return {items:state.rows.map(r=>({...r,public_media:false,insertable:false})),next:null,can_upload:true};
+    }
+    return (await db.rpc(name,a)).data;
+  }} as unknown as ScreenStore;
+  const kit=new CanvasBrandKit(store,site);
+  return {kit,store,source,state,calls,upload,row,check:()=>kit.recheck(true)};
+}
+it('validates all 24 bundled module images with the same full decoder as the editor',async()=>{
+  expect(new Set(moduleNames).size).toBe(24);
+  for(const name of moduleNames){
+    const data=await readFile(`src/lib/canvas/module-art/${name}.webp`);
+    expect(await staticRasterSize(data,'image/webp',new AbortController().signal)).toBeTruthy();
+  }
+});
+it('offers only scoped sources, copies once, verifies bytes and reconciles the same content in a later request',async()=>{
+  const {kit,store,check,source,upload}=await fixture();
+  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'forbidden'});
+  const found=await kit.read({});
+  expect(found.resources[0]).toMatchObject({role:'site_logo',status:'private_copy_available',resource:prepare.resource});
+  expect(JSON.stringify(found)).not.toContain(origin);
+  expect(found.modules).toContain('module:leads');
+  const ui=compileComponent({recipe:'message',label:'Hello'},kit.tokens);
+  expect(ui.html).toContain('Inter,sans-serif');expect(ui.html).toContain('#eeffee');
+  const ready=await kit.prepare(prepare,check);
+  expect(ready.saved).toBe(false);expect(ready.layer).toContain(`data-workspace-image="${source.id}:${source.digest}"`);
+  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'forbidden'});
+  const other=new CanvasBrandKit(store,site);await other.read({});
+  await expect(other.prepare(prepare,()=>other.recheck(true))).resolves.toMatchObject({marker:ready.marker});
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+it('resolves the official upload by role, never exposing the underlying filename',async()=>{
+  const {kit,state,check}=await fixture();state.reference=true;
+  const result=await kit.read({});
+  expect(result.visual_references).toEqual([{role:'logo',resource:'brand:logo',status:'private_copy_available'}]);
+  expect(JSON.stringify(result)).not.toContain(state.logo);
+  await expect(kit.prepare({...prepare,resource:'brand:logo'},check)).resolves.toMatchObject({private_copy:true});
+  state.logo=randomUUID()+'.webp';await expect(check()).rejects.toMatchObject({code:'stale_selection'});
+});
+it('bounds reference streams even without catalog length, before any upload',async()=>{
+  const {kit,state,check,upload}=await fixture();state.reference=true;state.oversize=true;await kit.read({});
+  await expect(kit.prepare({...prepare,resource:'brand:logo'},check)).rejects.toMatchObject({code:'asset_unavailable'});
+  expect(upload).not.toHaveBeenCalled();
+});
+it('rejects changed bytes after upload without a retry',async()=>{
+  const {kit,state,check,upload}=await fixture();await kit.read({});state.wrongBytes=true;
+  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'asset_prepare_unconfirmed'});
+  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'forbidden'});
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+it('accepts a new independent result, revalidates by ID once and still detects revocation',async()=>{
+  const {kit,state,row,calls,check}=await fixture();
+  for(const query of ['logo','icon','variant','hero'])await kit.read({query});
+  state.rows.unshift({...row,id:randomUUID(),name:'logo-other.webp'});calls.length=0;
+  await check();expect(calls.sort()).toEqual(['identity','rows']);
+  state.rows.pop();await expect(check()).rejects.toMatchObject({code:'forbidden'});
+});
+it('does not offer module art to other brands or accept unscoped source keys',async()=>{
+  const {kit,state,row,check}=await fixture();state.modules=false;
+  expect((await kit.read({})).modules).toEqual([]);
+  await expect(kit.prepare({...prepare,resource:'module:leads'},check)).rejects.toMatchObject({code:'forbidden'});
+  expect(assetKey(origin,randomUUID(),row)).toBeUndefined();
+  expect(assetKey('https://other.invalid',site,row)).toBeUndefined();
+  expect(assetKey(origin,site,{...row,file_path:path+'?variant=1'})).toBeUndefined();
+});

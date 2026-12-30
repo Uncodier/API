@@ -25,7 +25,10 @@ it('samples clip-local poses at exact composition ms and projects inert HTML wit
   expect(stage.document).toContain('translate(100px,40px)');
   expect(stage.document).toContain('display:flex;gap:12px');
   expect(stage.document).not.toMatch(/<script|never|example.invalid|data-keys/);
-  for(const t of [999,3000])expect(previewStage(html,t).document).toContain('[data-cv-l="0"]{display:none!important}');
+  for(const t of [999,3000]){
+    const hidden=previewStage(html,t);
+    expect(hidden.document).not.toContain('data-cv-l="0"');expect(hidden.media_placeholders).toBe(false);
+  }
   expect(previewStage(html,1000).document).toContain('translate(0px,40px)');
 });
 it('ships a renderable, editable hybrid example in the design skill',()=>{
@@ -36,4 +39,13 @@ it('ships a renderable, editable hybrid example in the design skill',()=>{
   expect(doc.layers.map(l=>l.kind)).toEqual(['box','svg','html','text']);
   expect(doc.layers.every(l=>l.editable)).toBe(true);
   expect(previewStage(example,2500).document).toContain('ASTRONOMÍA');
+});
+it('keeps the launch skill handoff continuous at the cut and its storyboard in source only',()=>{
+  const source=readFileSync('src/skills/product-launch-film/SKILL.md','utf8').split('```html')[1].split('```')[0];
+  expect(parseCanvasDocument(source).diagnostics).toEqual([]);
+  const shot=previewStage(source,3000);
+  expect(shot.document).toContain('translate(697px,476px)');
+  expect(shot.document).not.toContain('data-cv-storyboard');
+  expect(shot.document).not.toContain('Selection applied');
+  expect(previewStage(source,4500).document).toContain('Selection applied');
 });

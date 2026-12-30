@@ -1,5 +1,6 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {privateVisualMessages} from '../media-vision';
+import {filterImages,MAX_SCREENSHOT_HISTORY} from '../../../custom-automation/executor/vision';
 import {MediaEvidence} from '../media-reader';
 import {resolveCustomerDispatch,resolveExecutionRouting} from '../../../services/ai/customer-routing';
 import type {ScreenStore} from '../store';
@@ -35,11 +36,40 @@ it('distinguishes a single draft instant from sampled footage and rechecks routi
   const session={hasMediaSample:()=>true,mediaSample:sample,discardPreview:jest.fn()};
   jest.mocked(resolveExecutionRouting).mockResolvedValue(routing);
   const visual=await privateVisualMessages(session,routing,'selected',[]);
-  expect(visual?.[0].content).toEqual([expect.objectContaining({text:expect.stringMatching(/unsaved draft.*1.25 s.*placeholders/)}),
+  expect(JSON.parse(JSON.stringify(visual?.[0].content))).toEqual([expect.objectContaining({text:expect.stringMatching(/unsaved draft.*1.25 s.*placeholders/)}),
     {type:'image_url',image_url:{detail:'high',url:'data:image/jpeg;base64,'+bytes.toString('base64')}}]);
   expect(session.discardPreview).toHaveBeenCalledTimes(1);
   jest.mocked(resolveExecutionRouting).mockResolvedValueOnce(routing).mockResolvedValueOnce({...routing,siteId:randomUUID()});
   await expect(privateVisualMessages(session,routing,'selected',[])).rejects.toThrow('route changed');
+});
+it('retains explicit references and removes the attached claim when five images win selection',async()=>{
+  delete process.env.OPENROUTER_ROUTING_STORAGE_READY;
+  process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL='selected';
+  const session={hasMediaSample:()=>true,hasPreview:()=>true,discardPreview:jest.fn(),mediaSample:jest.fn().mockResolvedValue({
+    id:'canvas-preview',jpeg:bytes.toString('base64'),timeline_ms:0,preview:{draft:true,version:1,placeholders:false},
+  })};
+  const refs=Array.from({length:5},(_,i)=>{
+    const url=`https://example.invalid/${i}.png`;
+    return {role:'user' as const,content:[{type:'text' as const,text:`Image reference: {"current_attachment":true}\nSource URL: ${url}`},
+      {type:'image_url' as const,image_url:{url}}]};
+  });
+  const view=await privateVisualMessages(session,routing,'selected',refs);
+  filterImages(view!,MAX_SCREENSHOT_HISTORY);
+  const result=JSON.stringify(view!.at(-1));
+  expect(result).toContain('omitted_image_limit');expect(result).not.toContain('layout attached');
+  expect(result).not.toContain('image_url');expect(refs.every(m=>m.content[1].type==='image_url')).toBe(true);
+});
+it('returns private failure reasons, never a false image or a renderer exception',async()=>{
+  const session={hasMediaSample:()=>true,hasPreview:()=>true,discardPreview:jest.fn(),mediaSample:jest.fn().mockResolvedValue(undefined)};
+  delete process.env.OPENROUTER_ROUTING_STORAGE_READY;
+  delete process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL;
+  expect((await privateVisualMessages(session,routing,'selected',[]))?.[0].content).toContain('vision_unavailable');
+  expect(session.mediaSample).not.toHaveBeenCalled();
+  process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL='selected';
+  expect((await privateVisualMessages(session,routing,'selected',[]))?.[0].content).toContain('render_failed');
+  session.mediaSample.mockResolvedValue({jpeg:'a'.repeat(1400001)});
+  expect((await privateVisualMessages(session,routing,'selected',[]))?.[0].content).toContain('context_exceeded');
+  expect(session.discardPreview).toHaveBeenCalledTimes(3);
 });
 it('requires an approved route and fetches fresh bytes for that model only; does not mutate text history',async()=>{
   process.env.OPENROUTER_ROUTING_STORAGE_READY='true';

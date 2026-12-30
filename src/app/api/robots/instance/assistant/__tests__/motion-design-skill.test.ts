@@ -141,6 +141,13 @@ describe('assistant tenant lookup', () => {
 });
 
 describe('prompt and neighboring skill contracts', () => {
+  it.each(['product-launch-film','brand-asset-direction','motion-composition','product-ui-motion'])('loads and routes the Canvas specialist %s',name=>{
+    const skill=SkillsService.getSkillBySlugOrName(name)!;
+    expect(skill.types).toContain('design');
+    expect(MOTION_DESIGN_INSTRUCTION).toContain(name);
+    for(const section of ['## Objective','## Instructions','## Tools','## Artifacts'])expect(skill.content).toContain(section);
+    expect(SkillsService.getSkillBySlugOrName('canvas-design')!.content).toContain(name);
+  });
   it('pairs art direction with Canvas operations and keeps HTML delivery separate', async () => {
     const skill=SkillsService.getSkillBySlugOrName('canvas-design')!;
     expect(skill.types).toContain('design');

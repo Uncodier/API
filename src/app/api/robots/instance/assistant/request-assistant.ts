@@ -105,7 +105,7 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       const write = operation === 'write';
       const audio = operation === 'audio';
       if(saved && name && operation !== 'read')return {success:false,executed:false,effectStarted:false,code:'EFFECT_ALREADY_SETTLED'};
-      stage?.(write ? 'write' : audio ? 'audio' : name ? 'read' : 'discovery');
+      stage?.(write || operation==='asset' ? 'write' : audio ? 'audio' : name ? 'read' : 'discovery');
       const result = await execute();
       const code = result?.result?.error?.code ?? result?.error?.code ?? result?.code;
       // A scoped denial before dispatch exposes no result. It neither grants

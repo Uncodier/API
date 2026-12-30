@@ -31,10 +31,17 @@ Use `data-enter="slide-up" data-enter-ms="500"`, `fade` or `zoom` on timed layer
 | `resolve_canvas_by_title` | After a filtered, paginated or multi-result list, resolve the intended exact title **before** reading for an edit. `canvas_selection_required` means no write was attempted. Resolve, read and check the same ID and revision before editing. If unclear or ambiguous, ask for the editor link instead. |
 | `read_screen_context` | Pass `{}` to inspect the admitted stage, selection, videos and playhead. |
 | `read_canvas` | Read exact source for `canvas_id`. Continue with the returned `version` and `next_offset` as `offset` until complete. |
+| `get_brand_kit` | Search authorized candidates by literal `query` (default logo). Use returned playback layers with unique IDs and exact markers. An unavailable resource requires upload, not a fabricated URL. |
+| `prepare_canvas_asset` | Only with explicit authorization to copy an offered resource: `operation:"copy_to_private_canvas_library"` and exact `resource` from `get_brand_kit`. Private library effect, never a revision. Reuse the returned marker. Do not retry uncertain effects. |
+| `canvas_component_library` | List with `{}` or compile `recipe` with stage dimensions, clip times and actual copy. Adapt HTML or tracks to sibling layers. |
+| `inspect_canvas_composition` | Same revision/draft inputs as preview, `seconds` optional. Detect missing references, holds, timing and sampled bounds. No render, save or aesthetic guarantee. |
+| `preview_canvas_storyboard` | Same target/draft, `seconds` instead of `second`: 2–9 distinct explicit times for a contact sheet. Use for multiple scenes or transitions. Shares three requests with single stills. `requested` does not mean rendered. Report vision_unavailable, render_failed, context_exceeded or partial_render as applicable. |
 | `preview_canvas` | When available, request one still with explicit `second` (e.g. 2.5), `canvas_id` and `version`. Add `changes` or `html` for a proposed edit; only a new draft uses `html` without IDs. Call alone, inspect an actual attached image, correct before the authorized write. Media placeholders are not observed pixels of a clip. |
 | `read_canvas_media_references` | Check existing evidence, timing and coverage without starting analysis. Frame metadata is not a viewed image. |
 | `transcribe_canvas_video` | At most once for an eligible requested clip. Use `operation:"new"` for new work and `operation:"retry"` when asked to repeat a failed attempt. Never relabel a retry as new. `mode:"transcript"` returns text; `classic` or `bold` stages timed lines without saving. |
 | `write_on_canvas` | Use only described actions. After staging, use `action:"apply_captions"`, `canvas_id`, `expected_version` and optional exact `changes` (`old_text`, `new_text`) against the original for one combined revision. Do not retype staged lines. Create, clone or restore only on explicit request. |
+
+`preview_pending` means no write was attempted. Wait for the next model input and review the preview or diagnostic before submitting the edit separately. `omitted_image_limit` means the image was not included. Never claim a review based on the tool acknowledgement. Use per-frame media and layout diagnostics and compare the same samples after correcting.
 
 ## Artifacts
 Consumes authorized Canvas revisions and available clip evidence. An edit produces a versioned Canvas receipt, not an exported video or shared cloud document.

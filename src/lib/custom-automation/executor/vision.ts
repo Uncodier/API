@@ -1,5 +1,6 @@
 import { getVisionImageSourceUrl } from '@/lib/services/robot-instance/vision-message-images';
 import { isDocumentVisionImage } from '@/lib/services/robot-instance/document-vision-references';
+import { isPreview } from '@/lib/services/robot-instance/preview-evidence';
 
 export const MAX_SCREENSHOT_HISTORY = 5;
 export type ScreenshotState = { lastHash: string | null; identicalCount: number; history: string[] };
@@ -45,6 +46,9 @@ function linkedImageSources(content: any[]): Set<string> {
 function imageReferencePriority(content: any[], index: number, source: string, linked: Set<string>): number {
   // Node execution must use linked assets, not unrelated conversation history.
   if (linked.has(source)) return 3;
+  // Keep current previews ahead of historical screenshots, never ahead of
+  // explicit references from the user or a linked node.
+  if (isPreview(content[index])) return 0.75;
   const label = content[index - 1];
   const match = label?.type === 'text' && typeof label.text === 'string'
     ? label.text.match(/^Image reference: (\{[^\r\n]*\})\nSource URL: ([^\r\n]+)$/) : undefined;
@@ -95,6 +99,11 @@ export function filterImages(messages: any[], imagesToKeep: number): void {
   for (const candidate of candidates) {
     if (selected.get(candidate.source) === candidate) continue;
     const { messageIndex, partIndex, source } = candidate;
+    const parts=messages[messageIndex].content;
+    if(isPreview(parts[partIndex]) && isPreview(parts[partIndex-1])){
+      const code=selected.has(source)?'duplicate_preview':'omitted_image_limit';
+      parts[partIndex-1]={type:'text',text:`Canvas preview: ${code}. No separate preview attached. Structural checks only.`};
+    }
     // Never turn large inline bytes into text or a provider-specific metadata field.
     const identity = /^https?:\/\//.test(source) ? JSON.stringify(source)
       : `inline image at message ${messageIndex + 1}, part ${partIndex + 1}`;

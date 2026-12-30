@@ -3,7 +3,9 @@ import { workspaceClip, workspaceVideos } from './timed-captions';
 import type { LiveOptions } from './live-speech';
 import { SourceRanges } from './source-ranges';
 import { checkCanvasEdit } from './render-check';
-import { CanvasPreview, previewInput } from './preview';
+import { CanvasPreview, previewInput, storyboardInput, compositionInput } from './preview';
+import { CanvasBrandKit } from './brand-kit';
+import { compileComponent } from './components';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { resolveCanvasSelection } from '../resolve-selection';
@@ -22,6 +24,7 @@ const workspace=z.object({actor_id:uuid,site_id:uuid,role:z.enum(['owner','admin
 export class ScreenSession {
   private reads=new SourceRanges(524288);
   private preview=new CanvasPreview();
+  private brand:CanvasBrandKit;
   private previewSignal?:AbortSignal;
   enablePreview(signal:AbortSignal){this.previewSignal=signal;}
   private step=0;
@@ -44,7 +47,10 @@ export class ScreenSession {
   private evidence:MediaEvidence;
   private collection:CollectionSources;
   readonly host: 'canvases'|'assets'|'contentCreator';
-  constructor(readonly store:ScreenStore,readonly request:Submission,readonly instanceId:string) {this.host=request.hint?.screen_key??'canvases';this.collection=new CollectionSources(store,request.site_id);this.evidence=new MediaEvidence(store,request.site_id);}
+  constructor(readonly store:ScreenStore,readonly request:Submission,readonly instanceId:string) {
+    this.host=request.hint?.screen_key??'canvases';this.collection=new CollectionSources(store,request.site_id);
+    this.evidence=new MediaEvidence(store,request.site_id);this.brand=new CanvasBrandKit(store,request.site_id);
+  }
   private scope() {return {p_site_id:this.request.site_id,p_request_id:this.request.request_id};}
   async inspect(releasing=false) {
     const s=this.request,h=s.hint,resource=h?.resource;
@@ -63,6 +69,11 @@ export class ScreenSession {
     if(resource?.kind==='asset') refs.push(resource.id);
     if(refs.length && blocked.has('assets')) fail('forbidden');
     const allowed=new Set<string>();
+    await this.brand.recheck(!blocked.has('assets'));
+    const allowReview=()=>{
+      for(const name of ['preview_canvas','preview_canvas_storyboard','inspect_canvas_composition','canvas_component_library'])allowed.add(name);
+      if(!blocked.has('assets'))allowed.add('get_brand_kit');
+    };
     if(!h) {
       const listed=await this.store.rpc('canvas_collection',{p_site_id:s.site_id,p_limit:1});
       const caps=capabilities.safeParse(listed?.permissions);if(!caps.success) fail('unavailable');
@@ -71,8 +82,9 @@ export class ScreenSession {
       // check current row visibility in one bounded, user-scoped metadata query.
       if(this.listed.size && !await this.store.visibleCanvases(s.site_id,[...this.listed])) fail('forbidden');
       allowed.add('list_canvases');allowed.add('read_canvas');
-      if(this.collection.active || state.receipt || (!s.screen_read_only && caps.data.insert && !this.stopWrites))allowed.add('preview_canvas');
+      if(this.collection.active || state.receipt || (!s.screen_read_only && caps.data.insert && !this.stopWrites))allowReview();
       if(!s.screen_read_only && !this.stopWrites && (caps.data.update || caps.data.insert)) allowed.add('write_on_canvas');
+      if(this.brand.canPrepare && !state.receipt && allowed.has('get_brand_kit') && allowed.has('write_on_canvas'))allowed.add('prepare_canvas_asset');
       return {allowed,caps:caps.data,receipt:state.receipt===null?undefined:collectionReceipt(state.receipt)};
     }
     const assets=refs.length? await this.store.assets(s.site_id,[...new Set(refs)]):[];
@@ -94,8 +106,9 @@ export class ScreenSession {
     if(mediaEnabled && await this.evidence.available(current,selected)) allowed.add('read_canvas_media_references');
     let summary;try{summary={...resolveCanvasSelection(h,original.html,original.duration_ms),...(assets.length?{assets}:{})};} catch {fail('stale_selection');}
     allowed.add('read_canvas');
-    allowed.add('preview_canvas');
+    allowReview();
     if(!s.screen_read_only && current.permissions.update && !this.stopWrites && current.version===current.head_version) allowed.add('write_on_canvas');
+    if(this.brand.canPrepare && !this.staged && !receipt && allowed.has('get_brand_kit') && allowed.has('write_on_canvas'))allowed.add('prepare_canvas_asset');
     if(this.host==='contentCreator') {
       const {items,doc}=workspaceVideos(original.html,selected);
       if(doc.managed)Object.assign(summary,{stage:{width:doc.width,height:doc.height,duration_ms:doc.durationMs},
@@ -141,8 +154,8 @@ export class ScreenSession {
       return {saved:false,layer_id:clip.clip.id,items:speech.lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
     } finally {this.processing=false;}
   }
-  private async previewTarget(){
-    const {allowed,current,caps,receipt}=await this.inspect();
+  private async previewTarget(state?:Awaited<ReturnType<ScreenSession['inspect']>>){
+    const {allowed,current,caps,receipt}=state??await this.inspect();
     if(!allowed.has('preview_canvas'))fail('forbidden');
     const active=receipt?{id:receipt.canvas_id,version:receipt.version}:this.collection.active;
     const row=current??(active?await exactSnapshot(this.store,this.request.site_id,active.id,active.version):undefined);
@@ -150,13 +163,34 @@ export class ScreenSession {
     const writable=allowed.has('write_on_canvas') && !this.staged && !receipt;
     return {row,edit:writable && (!caps || caps.update),create:!!caps?.insert && writable};
   }
-  async previewCanvas(raw:unknown){
-    const input=previewInput.safeParse(raw);if(!input.success)fail('invalid_input');
+  async brandKit(raw:unknown){
+    if(!(await this.inspect()).allowed.has('get_brand_kit'))fail('forbidden');
+    return this.brand.read(raw);
+  }
+  async prepareAsset(raw:unknown){
+    if(this.preview.hasFrame())fail('preview_pending');
+    const check=async()=>{
+      this.previewSignal?.throwIfAborted();
+      const state=await this.inspect();
+      if(!state.allowed.has('prepare_canvas_asset'))fail('forbidden');
+      const {row,create,edit}=await this.previewTarget(state);
+      if(row? !edit || !row.permissions.update || row.version!==row.head_version : !create)fail('forbidden');
+    };
+    await check();return this.brand.prepare(raw,check);
+  }
+  async component(raw:unknown){
+    if(!(await this.inspect()).allowed.has('canvas_component_library'))fail('forbidden');
+    return compileComponent(raw,this.brand.tokens);
+  }
+  async previewCanvas(raw:unknown,mode:'single'|'sheet'|'inspect'='single'){
+    const schema=mode==='inspect'?compositionInput:mode==='sheet'?storyboardInput:previewInput;
+    const input=schema.safeParse(raw);if(!input.success)fail('invalid_input');
     return this.preview.request(input.data,await this.previewTarget(),(row,changes)=>{
       if(this.request.hint)this.reads.requireRead(row,changes);
       else this.collection.requirePreviewRead(row,changes);
-    });
+    },mode==='inspect');
   }
+  hasPreview(){return this.preview.hasFrame();}
   discardPreview(){this.preview.clear();}
   hasMediaSample(){return this.preview.hasFrame() || this.evidence.hasFrame();}
   async mediaSample(){
@@ -201,7 +235,7 @@ export class ScreenSession {
     return {command,current};
   }
   async write(raw:unknown) {
-    this.preview.clear();
+    if(this.preview.hasFrame())fail('preview_pending');
     const s=this.request.hint?.resource;
     if(this.processing)fail('forbidden');
     const staged=this.staged;

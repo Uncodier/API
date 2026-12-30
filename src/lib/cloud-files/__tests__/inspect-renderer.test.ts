@@ -6,8 +6,9 @@ import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { Sandbox } from '@vercel/sandbox';
-import { renderCanvasStage, renderCloudHtml } from '../inspect-renderer';
-import { previewStage } from '../../canvas/assistant/preview-stage';
+import { renderCanvasStage, renderCloudHtml, type StageRisk } from '../inspect-renderer';
+import { compileComponent } from '../../canvas/assistant/components';
+import { previewStage, previewSheet } from '../../canvas/assistant/preview-stage';
 
 jest.mock('@vercel/sandbox', () => ({ Sandbox: { create: jest.fn() } }));
 jest.mock('../../harness/sandbox-auth', () => ({ resolveSandboxAuth: () => ({}) }));
@@ -130,5 +131,21 @@ const chrome = execFileSync(process.execPath, ['-p', "require('puppeteer').execu
     };
     const before=await capture(1499),after=await capture(1500);
     expect(before.equals(after)).toBe(false);
+    const sheet=previewSheet(source,[0,400,800,1200,1499,1500,1600,2000,2999]);
+    const calls=box.writeFiles.mock.calls.length;
+    const grid=await renderCanvasStage(sheet.document,sheet.width,sheet.height);
+    expect(box.writeFiles).toHaveBeenCalledTimes(calls+1);
+    const header=grid.indexOf(Buffer.from([0xff,0xc0]));
+    expect(header).toBeGreaterThan(0);
+    expect([grid.readUInt16BE(header+7),grid.readUInt16BE(header+5)]).toEqual([sheet.width,sheet.height]);
+    expect(grid.length).toBeGreaterThan(1000);
+    const reveal=compileComponent({recipe:'reveal',width:3840,height:2160,label:'Find solar installers in Austin. Draft a campaign and book demos for tomorrow at 10 AM.',detail:'Ready for review: confirmed by your team'});
+    const sample=previewSheet(`<main class="cv-stage" data-cv-runtime="1" data-width="3840" data-height="2160" data-duration-ms="6000">
+      ${reveal.html}<div class="cv-layer cv-text" data-layer-id="test" data-in="3000" style="--w:50px;--h:25px;font-size:48px;color:#101010;background:#101010">Long overflow test</div></main>`,[1500,3500]);
+    const risks:StageRisk[]=[];
+    await renderCanvasStage(sample.document,sample.width,sample.height,undefined,risks);
+    expect(risks).toContainEqual({cell:1,layer:1,issue:'overflow'});
+    expect(risks).toContainEqual({cell:1,layer:1,issue:'low_contrast'});
+    expect(risks.some(r=>r.cell===0 && r.issue==='overflow')).toBe(false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 40000);

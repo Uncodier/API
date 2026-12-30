@@ -124,6 +124,7 @@ Each skill documents the artifacts it reads from or writes to. This lets the orc
 | Private connector result link | `connector-crm-operations`, `connector-messaging` | The member opens the authorized CRM or inbox read. Deliver a confirmed receipt or state a blocker; the model cannot summarize the private rows. |
 | Saved Makinari Canvas revision | `makinari-canvas` | Use the request-bound `tools` operations directly. Only a verified `write_on_canvas` receipt confirms a save; staged captions are not a revision. |
 | Canvas art direction and visual review | `canvas-design` | Combine with `makinari-canvas`: editable timed layers, nested HTML, inline SVG, and a private `preview_canvas` still at one explicit second. Use motion design for storyboarding. |
+| Canvas specialists | `product-launch-film`, `brand-asset-direction`, `motion-composition`, `product-ui-motion` | Load selectively before restricted reads. See the [creative contract](../../docs/CANVAS_CREATIVE_CONTRACT.md) for review and evidence boundaries. |
 | Motion composition and verification evidence | `motion-design-html` | Editable HTML/SVG/Canvas/Three.js source, local assets, storyboard/timing notes and visual/seek checks. MP4 requires a separately available renderer and authorized binary delivery; `deliver_file` is text-only. |
 
 **Rules**

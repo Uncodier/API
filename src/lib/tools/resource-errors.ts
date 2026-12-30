@@ -21,7 +21,9 @@ export const errorCodes = {
   operation_mismatch:[409,'The request or operation ID was already used for different input.'],
   version_conflict:[409,'The head changed. Compare revisions before making a new edit.'], patch_conflict:[409,'The requested text did not match exactly once.'],
   quota_exceeded:[422,'The request exceeds its quota.'], archived:[409,'The target is archived.'],
+  preview_pending:[409,'No write was attempted. Wait for the pending Canvas preview or its diagnostic in the next model input. Review it before submitting the edit separately.'],
   asset_unavailable:[422,'A referenced asset is unavailable.'], invalid_binding:[422,'Cannot bind this source. Check marked layers for ambiguous HTML, unsupported markers, duplicate IDs or invalid clip timing.'],
+  asset_prepare_unconfirmed:[503,'Private asset preparation could not be confirmed. Check the Canvas library before retrying. No Canvas revision was requested by this operation.'],
   payload_too_large:[413,'The input is too large.'],
   insufficient_credits:[402,'Insufficient credits for this request.'], unavailable:[503,'Screen assistant is unavailable.'],
   inference_billing_unconfirmed:[503,'Inference billing could not be confirmed. Check usage and revision history before any new request. Do not replay this turn.'],
@@ -36,10 +38,10 @@ export class ScreenError extends Error {
 export function fail(code: Code): never { throw new ScreenError(code); }
 
 export function uncertainResourceEffect(code: Code) {
-  return code === 'unknown_outcome' || code === 'transcription_unconfirmed' || code === 'inference_billing_unconfirmed';
+  return code === 'unknown_outcome' || code === 'asset_prepare_unconfirmed' || code === 'transcription_unconfirmed' || code === 'inference_billing_unconfirmed';
 }
 export function stopAfterResourceFailure(code: Code, write = false) {
-  if (write && code !== 'invalid_input' && code !== 'unsupported_canvas_style' && code !== 'canvas_selection_required') return true;
+  if (write && code !== 'invalid_input' && code !== 'unsupported_canvas_style' && code !== 'canvas_selection_required' && code !== 'preview_pending') return true;
   return uncertainResourceEffect(code) || ['version_conflict','stale_selection','speech_retry_unverified','unavailable',
           'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable',
           'video_download_timeout','video_download_failed'].includes(code);

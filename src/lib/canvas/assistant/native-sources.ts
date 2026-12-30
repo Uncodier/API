@@ -15,7 +15,9 @@ type Pin={id:string;version:number};
  * No source, titles or excerpt may be sent back to inference after access is lost. */
 export class NativeSources {
   readonly listed=new Set<string>();
-  private readonly pages=new SourceRanges();
+  // Match editor/collection: enough for a complete 256 KiB source and a
+  // second pass, still bounded across all documents in this request.
+  private readonly pages=new SourceRanges(524288);
   // Only a fresh, unambiguous selection in this request can precede an effect.
   private selection?:'unresolved' | {item:z.infer<typeof item>;only:boolean};
   active?:Pin;

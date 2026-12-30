@@ -94,11 +94,13 @@ function projectedStyles(doc: CanvasDocument, tree: Tree.Document) {
   return css
 }
 
-export function projection(doc: CanvasDocument, design = false) {
+// Project once in source order. A sheet can then omit inactive managed roots
+// without parsing the document per cell or filtering HTML with a regex.
+export function projectionParts(doc: CanvasDocument, design = false) {
   let index: ReturnType<typeof sourceIndex>
-  try { index = sourceIndex(doc) } catch { return { html:'Preview unavailable.',css:'' } }
+  try { index = sourceIndex(doc) } catch { return }
   const root = index.stage ?? index.body, state: State = { count:0,layers:new Map(),nested:new Map() }
-  if (!root || !doc.managed && doc.diagnostics.some(s => s.startsWith('Too many'))) return { html:'Preview unavailable.',css:'' }
+  if (!root || !doc.managed && doc.diagnostics.some(s => s.startsWith('Too many'))) return
   try { state.pinnedSvg = new Set(indexedCanvasBindings(doc).filter(b => b.kind === 'svg').map(b => b.layer)) } catch { /* No private bindings in an invalid draft. */ }
   if (design) state.textSlots = new Map()
   doc.layers.forEach((l,i) => {
@@ -106,7 +108,15 @@ export function projection(doc: CanvasDocument, design = false) {
     if (!canvasPresetShape(doc,l)) l.elements.forEach((e,j) => state.nested.set(e.range.start,j))
     if (l.editable && !l.locked && l.textRange) state.textSlots?.set(l.textRange.start,i)
   })
-  return { css:projectedStyles(doc,index.tree),html:root.childNodes.map(n => project(n,state)).join('') }
+  return { css:projectedStyles(doc,index.tree),parts:root.childNodes.map(n => ({
+    index:'tagName' in n ? state.layers.get(n)?.index : undefined, html:project(n,state),
+  })) }
+}
+
+export function projection(doc: CanvasDocument, design = false) {
+  const result=projectionParts(doc,design)
+  if(!result)return {html:'Preview unavailable.',css:''}
+  return {css:result.css,html:result.parts.map(p=>p.html).join('')}
 }
 
 /** One layer, with the same allowlist as the stage, but no playback or media bindings. */

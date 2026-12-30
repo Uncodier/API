@@ -22,6 +22,7 @@ function open(context=undefined as ReturnType<typeof hint>,message='Edit Deck'){
   const journal=jest.fn<unknown,[]>().mockReturnValue(saved);
   const rpc=jest.fn(async(name:string,a:any)=>{switch(name){case 'inspect_native_canvas':return state;
     case 'canvas_collection':return listing;case 'native_canvas_title':return titles.filter(t=>t.title.toLowerCase()===a.p_title.toLowerCase());
+    case 'canvas_asset_catalog':return {items:[],next:null,can_upload:true};
     case 'canvas_snapshot':if(a.p_canvas_id!==id || (a.p_version && a.p_version>head))fail('not_found');return snap(a.p_version??head,head);
     case 'canvas_media_references':return rawEvidence;case 'write_native_canvas':return write();case 'canvas_operation':return journal();default:throw Error('Unexpected call.');}});
   const store:ScreenStore={actor,rpc,verify,visibleCanvases:visible,attestBindings:attest,assets:async()=>[]};
@@ -39,6 +40,55 @@ describe('private Canvas composition previews',()=>{
   it('offers previews by default for editable and read-only canvases',async()=>{
     for(const readOnly of [true,false])expect(await open(hint(readOnly)).names()).toContain('preview_canvas');
   });
+  it('does not let a same-batch writer discard a pending sheet or consume the save',async()=>{
+    const h=open(hint());await h.call('read_canvas',{canvas_id:id});
+    const writer=await h.get('write_on_canvas');
+    await h.call('preview_canvas_storyboard',{canvas_id:id,version:1,seconds:[0,2],changes:patch.changes});
+    expect(await writer.execute(patch)).toMatchObject({ok:false,error:{code:'preview_pending'}});
+    expect(h.write).not.toHaveBeenCalled();expect(h.catalog.hasPreview()).toBe(true);
+    await h.catalog.mediaSample();
+    expect(await writer.execute(patch)).toMatchObject({ok:true,output:saved});
+  });
+  it('inspects and samples the same draft; stills and sheets share a budget, structural review does not',async()=>{
+    const h=open(hint()),args={canvas_id:id,version:1,seconds:[0,1.5,4.999],changes:patch.changes};
+    await h.call('read_canvas',{canvas_id:id});
+    for(let i=0;i<4;i++)expect(await h.call('inspect_canvas_composition',args)).toMatchObject({ok:true,output:{draft:true,layers:{video:1}}});
+    expect(renderCanvasStage).not.toHaveBeenCalled();
+    expect(await h.call('preview_canvas_storyboard',args)).toMatchObject({ok:true,output:{status:'requested',seconds:args.seconds}});
+    expect(await h.catalog.mediaSample()).toMatchObject({preview:{seconds:args.seconds}});
+    expect(renderCanvasStage).toHaveBeenCalledTimes(1);
+    for(let n=0;n<2;n++){
+      expect(await h.call('preview_canvas',frame)).toMatchObject({ok:true});h.catalog.discardPreview();
+    }
+    expect(await h.call('preview_canvas_storyboard',args)).toMatchObject({ok:false,error:{code:'quota_exceeded'}});
+    expect(h.write).not.toHaveBeenCalled();
+  });
+  it('never exposes brand resources without Assets and fences a retained handler after revocation',async()=>{
+    const h=open(hint()),tool=await h.get('get_brand_kit');
+    h.state.assets=false;
+    expect(await h.names()).not.toContain('get_brand_kit');
+    expect(await tool.execute({})).toMatchObject({ok:false,error:{code:'forbidden'}});
+    expect(h.rpc.mock.calls.some(([name])=>name==='canvas_asset_catalog')).toBe(false);
+  });
+  it('preparation appears only after discovery on an editable target and is a distinct library effect',async()=>{
+    for(const readOnly of [false,true]){
+      const h=open(hint(readOnly));
+      h.store.designTokens=async()=>({modules:true,primary_font:'Inter'});
+      const prepare=jest.fn();
+      h.store.brandStorage={rows:async()=>[],eligible:()=>false,prepare};
+      expect(await h.names()).not.toContain('prepare_canvas_asset');
+      await h.call('get_brand_kit');
+      expect((await h.names()).includes('prepare_canvas_asset')).toBe(!readOnly);
+      if(readOnly)continue;
+      const tool=await h.get('prepare_canvas_asset');
+      expect(tool.effect).toBe('write');expect(tool.requestOperation?.({})).toBe('asset');
+      const compiled=await h.call('canvas_component_library',{recipe:'message',label:'Sample'});
+      expect(compiled.output.html).toContain('Inter,sans-serif');
+      h.state.assets=false;
+      expect(await tool.execute({resource:'module:leads',operation:'copy_to_private_canvas_library'})).toMatchObject({ok:false});
+      expect(prepare).not.toHaveBeenCalled();expect(h.write).not.toHaveBeenCalled();
+    }
+  });
   it('requires the original before a draft, never saves or returns pixels, and renders only once at inference',async()=>{
     const h=open(hint()),draft={...frame,changes:patch.changes};
     expect(await h.call('preview_canvas',draft)).toMatchObject({ok:false});
@@ -48,7 +98,7 @@ describe('private Canvas composition previews',()=>{
     expect(JSON.stringify(res)).not.toMatch(/Updated|jpeg|base64|<div/);
     expect(renderCanvasStage).not.toHaveBeenCalled();
     expect(await h.catalog.mediaSample()).toMatchObject({timeline_ms:2500,preview:{draft:true,version:1}});
-    expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('Updated'),1440,1080,expect.anything());
+    expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('Updated'),1440,1080,expect.anything(),expect.any(Array));
     expect(h.catalog.hasMediaSample()).toBe(false);expect(h.write).not.toHaveBeenCalled();
     expect(await h.call('write_on_canvas',patch)).toMatchObject({ok:true,output:saved});
     expect(await h.call('preview_canvas',{...frame,version:2})).toMatchObject({ok:true,output:{draft:false}});

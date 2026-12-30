@@ -5,7 +5,9 @@ import { collectionWriterSchema } from '@/lib/canvas/assistant/collection';
 import { speechInput } from '@/lib/canvas/assistant/caption-edit';
 import { titleInput } from '@/lib/canvas/assistant/native-sources';
 import { mediaInput } from '@/lib/canvas/assistant/media-reader';
-import { previewInput } from '@/lib/canvas/assistant/preview';
+import { previewInput, storyboardInput, compositionInput } from '@/lib/canvas/assistant/preview';
+import { componentInput } from '@/lib/canvas/assistant/components';
+import { brandInput,prepareInput } from '@/lib/canvas/assistant/brand-kit';
 import { EmbeddingsService } from '@/lib/services/embeddings-service';
 import { publicInputSchema } from '@/lib/tools/public-input-schema';
 import { relevantScreensForTool } from '@/lib/tools/screen-relevance';
@@ -31,6 +33,11 @@ const schemas = {
   read_screen_context: z.object({}).strict(),
   read_canvas: readInput,
   preview_canvas: previewInput,
+  preview_canvas_storyboard: storyboardInput,
+  inspect_canvas_composition: compositionInput,
+  get_brand_kit: brandInput,
+  prepare_canvas_asset:prepareInput,
+  canvas_component_library: componentInput,
   read_canvas_media_references: mediaInput,
   transcribe_canvas_video: speechInput,
   write_on_canvas: captions,
@@ -148,6 +155,8 @@ it('discovers and calls each concrete operation with its exact arguments and pri
   const { router, authorize, operations, definitions } = setup();
   const inputs = [{ query: 'Launch' }, { title: 'Launch v 13' }, {}, { canvas_id, version, offset: 8000 },
     { canvas_id, version, second: 2.5 },
+    { canvas_id, version, seconds:[0,2.5] }, { canvas_id, version }, {query:'logo'},
+    {resource:'module:leads',operation:'copy_to_private_canvas_library'}, {recipe:'connection'},
     { canvas_id, version, layer_id }, { operation: 'new', mode: 'classic', layer_id }, edit];
   expect(router.name).toBe('tools');
   expect(router.parameters.properties).not.toHaveProperty('screen');

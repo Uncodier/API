@@ -31,7 +31,7 @@ import {
 
 /** In-process declarations, not model flags. These never replace execution-time
  * authorization, argument validation or the actual routed handler. */
-export type RequestOperation = 'independent-read' | 'independent-write' | 'read' | 'audio' | 'write';
+export type RequestOperation = 'independent-read' | 'independent-write' | 'read' | 'audio' | 'asset' | 'write';
 export type NativeTool = RoutedTool | BoundToolSet;
 export type RoutedTool = {
   name: string;

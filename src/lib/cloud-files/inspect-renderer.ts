@@ -1,11 +1,17 @@
 import type { Sandbox } from '@vercel/sandbox';
 import { resolveSandboxAuth } from '../harness/sandbox-auth';
+import { z } from 'zod';
+
+const riskSchema=z.object({cell:z.number().int().min(0).max(8),layer:z.number().int().min(0).max(511),
+  issue:z.enum(['overflow','low_contrast','clipped','overlap'])}).strict();
+export type StageRisk=z.infer<typeof riskSchema>;
 
 export interface CloudHtmlRender {
   screenshot: Buffer;
   console: string[];
   page_errors: string[];
   failed_requests: string[];
+  layout?:StageRisk[];
 }
 
 const MAX_JPEG = 512 * 1024;
@@ -77,6 +83,49 @@ async function main() {
     });
     await page.goto(url, {waitUntil:'load', timeout:8000});
     await new Promise(r => setTimeout(r, 250));
+    // Fixed DevTools probe; never enable page scripts or return authored text.
+    if(stage) logs.layout=await page.evaluate(()=>{
+      const issues=[];
+      const luminance=color=>{
+        if(!color.startsWith('rgb('))return null;
+        const channels=color.slice(4,-1).split(',').map(v=>Number(v)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+        return channels[0]*0.2126+channels[1]*0.7152+channels[2]*0.0722;
+      };
+      for(const [cell,root] of Array.from(document.querySelectorAll('body>section>.stage')).entries()){
+        const stageBox=root.getBoundingClientRect(),seen=[];
+        for(const el of root.querySelectorAll('[data-cv-l]')){
+          if(issues.length>=24)break;
+          const layer=Number(el.dataset.cvL),box=el.getBoundingClientRect();
+          const report=issue=>{if(issues.length<24&&!issues.some(r=>r.cell===cell&&r.layer===layer&&r.issue===issue))issues.push({cell,layer,issue})};
+          if(!box.width||!box.height)continue;
+          if(box.left<stageBox.left-1||box.top<stageBox.top-1||box.right>stageBox.right+1||box.bottom>stageBox.bottom+1)report('clipped');
+          if(!el.textContent.trim())continue;
+          const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+          for(let node=walker.nextNode();node;node=walker.nextNode()){
+            if(!node.textContent.trim())continue;
+            const parent=node.parentElement,style=getComputedStyle(parent);
+            const range=document.createRange();range.selectNodeContents(node);
+            const rect=range.getBoundingClientRect();if(!rect.width||!rect.height)continue;
+            if(rect.left<box.left-1||rect.top<box.top-1||rect.right>box.right+1||rect.bottom>box.bottom+1)report('overflow');
+            for(const prev of seen){
+              if(prev.layer===layer)continue;
+              const b=prev.rect,dx=Math.min(b.right,rect.right)-Math.max(b.left,rect.left),dy=Math.min(b.bottom,rect.bottom)-Math.max(b.top,rect.top);
+              if(dx>0&&dy>0&&dx*dy>0.25*Math.min(b.width*b.height,rect.width*rect.height)){report('overlap');break;}
+            }
+            if(seen.length<256)seen.push({layer,rect});
+            const ink=luminance(style.color);
+            for(let owner=parent;owner&&owner!==root;owner=owner.parentElement){
+              const color=getComputedStyle(owner).backgroundColor;
+              if(color==='rgba(0, 0, 0, 0)')continue;
+              const bg=luminance(color);
+              if(ink!==null&&bg!==null&&(Math.max(ink,bg)+0.05)/(Math.min(ink,bg)+0.05)<3)report('low_contrast');
+              break;
+            }
+          }
+        }
+      }
+      return issues;
+    });
     const jpeg = await page.screenshot({type:'jpeg', quality:70, fullPage:false});
     if (jpeg.length > ${MAX_JPEG}) throw new Error('image too large');
     await fs.writeFile('viewport.jpg', jpeg);
@@ -113,9 +162,10 @@ export async function renderCloudHtml(html: string, viewport: 'desktop' | 'mobil
 }
 
 /** Inert Canvas projection only. No authored scripts, network or local browser fallback. */
-export async function renderCanvasStage(html: string, width: number, height: number, signal?: AbortSignal) {
+export async function renderCanvasStage(html: string, width: number, height: number, signal?: AbortSignal,layout?:StageRisk[]) {
   if (![width,height].every(n=>Number.isInteger(n) && n>0 && n<=1440)) throw new Error('Invalid stage');
   const result=await renderInSandbox(html,`stage:${width}x${height}`,signal);
+  if(result.layout)layout?.push(...result.layout);
   return result.screenshot;
 }
 
@@ -151,7 +201,8 @@ async function renderInSandbox(html: string, viewport: string, parent?:AbortSign
     const screenshot = await readBounded(vm, 'viewport.jpg', MAX_JPEG, signal);
     if (screenshot.length < 4 || screenshot.readUInt16BE(0) !== 0xffd8 || screenshot.readUInt16BE(screenshot.length - 2) !== 0xffd9) throw new Error();
     const logs = JSON.parse((await readBounded(vm, 'diagnostics.json', 256 * 1024, signal)).toString('utf8'));
-    return { screenshot, console: events(logs.console), page_errors: events(logs.page_errors), failed_requests: events(logs.failed_requests) };
+    return { screenshot, console: events(logs.console), page_errors: events(logs.page_errors), failed_requests: events(logs.failed_requests),
+      ...(viewport.startsWith('stage:') && {layout:z.array(riskSchema).max(24).parse(logs.layout??[])}) };
   } catch {
     // SDK/command errors must not leak auth, document contents, or logs.
     throw new Error(`Cloud HTML renderer failed to ${phase}`);

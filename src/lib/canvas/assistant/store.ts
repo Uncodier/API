@@ -6,10 +6,13 @@ import { dbResult, fail, ScreenError, uuid, type Submission } from './contract';
 import type { BindingAttestation } from '../media/binding-challenge';
 import type { PriorAttempt } from './speech-retry';
 import { downloadVideoParts } from './video-download';
+import { createBrandStorage, type BrandStorage } from './brand-storage';
 
 export interface ScreenStore {
   actor: string;
   verify(): Promise<void>;
+  designTokens?(site:string):Promise<unknown>;
+  brandStorage?:BrandStorage;
   previousAttempt?(site:string,instance:string,action:string):Promise<PriorAttempt|undefined>;
   downloadVideo?(key:string,size:number,signal:AbortSignal):Promise<Uint8Array>;
   attestBindings?(args: BindingAttestation): Promise<boolean>;
@@ -40,6 +43,20 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
   }
   const actor=await actorId();
   return {actor,verify:async()=>{if(await actorId()!==actor) fail('unauthorized');},
+    brandStorage:createBrandStorage(db,url,actor,request.signal),
+    designTokens:async site=>{
+      // Settings are admin-only. Other roles can still use the RLS asset catalog.
+      const scope=await db.rpc('read_workspace_screen_scope',{p_site_id:site});
+      if(scope.error || scope.data?.actor_id!==actor || scope.data.site_id!==site || scope.data.location_restricted!==false ||
+        !['owner','admin'].includes(scope.data.role))return;
+      const [settings,identity]=await Promise.all([
+        db.from('settings').select('primary_color:branding->>primary_color,secondary_color:branding->>secondary_color,accent_color:branding->>accent_color,background_color:branding->>background_color,surface_color:branding->>surface_color,primary_font:branding->>primary_font,secondary_font:branding->>secondary_font,variants:branding->logo_variations,visual:branding->visual_references,traits:branding->brand_personality').eq('site_id',site).maybeSingle(),
+        db.from('sites').select('name,url,logo_url').eq('id',site).maybeSingle(),
+      ]);
+      if(settings.error || identity.error)return;
+      return {...Object.fromEntries(Object.entries(settings.data??{}).filter(([,value])=>value!=null)),
+        official:identity.data?.logo_url,modules:identity.data?.name==='Makinari' && /^https?:\/\/(?:www\.|app\.)?makinari\.com\/?$/i.test(identity.data?.url??'')};
+    },
     previousAttempt:async(site,instance,action)=>{
       // Do not filter out intervening turns, other actors or uncertain results.
       const {data,error}=await db.from('instance_logs')
