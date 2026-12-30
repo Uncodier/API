@@ -151,7 +151,7 @@ export class ScreenSession {
       this.recheckSpeech=speech.recheckSource;
       if(speech.mode==='transcript')return {text:speech.text,saved:false};
       this.staged={layer:clip.clip.id,style:speech.mode,lines:speech.lines};
-      return {saved:false,layer_id:clip.clip.id,items:speech.lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
+      return speech.output;
     } finally {this.processing=false;}
   }
   private async previewTarget(state?:Awaited<ReturnType<ScreenSession['inspect']>>){
@@ -176,7 +176,7 @@ export class ScreenSession {
       const {row,create,edit}=await this.previewTarget(state);
       if(row? !edit || !row.permissions.update || row.version!==row.head_version : !create)fail('forbidden');
     };
-    await check();return this.brand.prepare(raw,check);
+    return this.brand.prepare(raw,check);
   }
   async component(raw:unknown){
     if(!(await this.inspect()).allowed.has('canvas_component_library'))fail('forbidden');
@@ -191,6 +191,7 @@ export class ScreenSession {
     },mode==='inspect');
   }
   hasPreview(){return this.preview.hasFrame();}
+  previewTrace(){return this.preview.trace();}
   discardPreview(){this.preview.clear();}
   hasMediaSample(){return this.preview.hasFrame() || this.evidence.hasFrame();}
   async mediaSample(){

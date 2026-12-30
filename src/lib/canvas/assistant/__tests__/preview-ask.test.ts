@@ -15,13 +15,13 @@ import { nativeBatch } from './ordinary-ask-model';
 
 jest.mock('../../../cloud-files/inspect-renderer',()=>({renderCanvasStage:jest.fn()}));
 
-it.each(['single','sheet','no_vision','failed_render','batched_write'])('ordinary Ask reviews a private draft without publishing pixels or source: %s',async mode=>{
+it.each(['single','sheet','failed_render','batched_write'])('ordinary Ask reviews a private draft without publishing pixels or source: %s',async mode=>{
   const env=process.env,site=randomUUID(),instance=randomUUID(),db=askStorage(site,instance);
   const jpeg=randomBytes(30),marker=randomUUID();
   process.env={...env,
-    CANVAS_PLATFORM_APPROVED_VISION_MODEL:resolveAssistantHistoryModel('instance-assistant').model,
     NEXT_PUBLIC_SUPABASE_URL:'https://db.example.invalid',NEXT_PUBLIC_SUPABASE_ANON_KEY:`sb_publishable_${randomBytes(24).toString('base64url')}`};
   try {
+    const info=jest.spyOn(console,'info').mockImplementation(()=>{});
     (start as jest.Mock).mockResolvedValue({runId:randomUUID(),wakeUp:jest.fn()});
     jest.mocked(markAssistantRecoveryInFlight).mockResolvedValue({status:'begun',turnId:randomUUID()});
     jest.mocked(initializeAssistantRecovery).mockResolvedValue(randomUUID());
@@ -31,10 +31,9 @@ it.each(['single','sheet','no_vision','failed_render','batched_write'])('ordinar
     (insertUserActionLog as jest.Mock).mockImplementation(db.insertAction);
     jest.mocked(renderCanvasStage).mockReset().mockResolvedValue(jpeg);
     if(mode==='failed_render')jest.mocked(renderCanvasStage).mockRejectedValue(new Error('private internal details'));
-    if(mode==='no_vision')delete process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL;
     const target={canvas_id:db.canvas,version:1};
     const draft={...target,...(mode==='sheet'?{seconds:[0,2.5,5]}:{second:2.5}),changes:[{old_text:'</main>',new_text:`<div class="cv-layer cv-text" data-layer-id="draft">${marker}</div></main>`}]};
-    const missing=mode==='no_vision'||mode==='failed_render';
+    const missing=mode==='failed_render';
     const answer=missing?'Only structural checks.':'Draft reviewed at 2.5 seconds.';
     const preview:[string,object]=[mode==='sheet'?'preview_canvas_storyboard':'preview_canvas',draft];
     const batch=mode==='batched_write'?nativeBatch(preview,['write_on_canvas',{action:'patch',canvas_id:db.canvas,expected_version:1,changes:draft.changes}]):nativeBatch(preview);
@@ -47,11 +46,18 @@ it.each(['single','sheet','no_vision','failed_render','batched_write'])('ordinar
         message:`Review a draft heading at 2.5 seconds in ${db.title}. Do not save.`})}));
     const wire=await response.text();
     expect(wire).toContain(answer);
-    expect(renderCanvasStage).toHaveBeenCalledTimes(mode==='no_vision'?0:1);
+    expect(renderCanvasStage).toHaveBeenCalledTimes(1);
+    const entries=info.mock.calls.map(([m])=>m).filter(m=>typeof m==='string' && m.startsWith('{"event":"canvas_preview"')).map(s=>JSON.parse(s));
+    expect(entries.map(e=>e.status)).toEqual(missing?['requested','authorized','render_started','render_failed']:
+      ['requested','authorized','render_started','partial_render','attached','selected','included_in_provider_request','provider_response']);
+    expect(new Set(entries.map(e=>e.preview_id)).size).toBe(1);
+    const logs=JSON.stringify(entries);
+    for(const secret of [marker,db.canvas,db.token,jpeg.toString('base64'),'private internal details'])expect(logs).not.toContain(secret);
+    expect(provider.mock.calls[3][0].model).toBe(resolveAssistantHistoryModel('instance-assistant').model);
     const last=provider.mock.calls[3][0].messages.at(-1);
     if(mode==='batched_write')expect(JSON.stringify(provider.mock.calls[3][0].messages)).toContain('preview_pending');
     if(missing){
-      expect(last.content).toContain(mode==='no_vision'?'vision_unavailable':'render_failed');
+      expect(last.content).toContain('render_failed');
       expect(last.content).not.toContain('private internal details');
     }else{
       expect(last.content[0].text).toContain(mode==='sheet'?'0, 2.5, 5 s':'2.5 s');

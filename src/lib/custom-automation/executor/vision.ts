@@ -1,6 +1,6 @@
 import { getVisionImageSourceUrl } from '@/lib/services/robot-instance/vision-message-images';
 import { isDocumentVisionImage } from '@/lib/services/robot-instance/document-vision-references';
-import { isPreview } from '@/lib/services/robot-instance/preview-evidence';
+import { isPreview, previewEvent, previewTrace } from '@/lib/services/robot-instance/preview-evidence';
 
 export const MAX_SCREENSHOT_HISTORY = 5;
 export type ScreenshotState = { lastHash: string | null; identicalCount: number; history: string[] };
@@ -82,6 +82,10 @@ export function filterImages(messages: any[], imagesToKeep: number): void {
       const raw = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
       const source = getVisionImageSourceUrl(part);
       if (typeof raw !== 'string' || !/^(data:image\/|https?:\/\/)/.test(raw) || !source) {
+        if(isPreview(part)){
+          previewEvent(previewTrace(part),'invalid_image');
+          if(isPreview(msg.content[partIndex-1]))msg.content[partIndex-1]={type:'text',text:'Canvas preview: invalid_image. No image attached.'};
+        }
         invalid.set(part, 'Image unavailable: invalid image source. This image is NOT visible. Do not substitute another image or infer its contents.');
         continue;
       }
@@ -102,6 +106,7 @@ export function filterImages(messages: any[], imagesToKeep: number): void {
     const parts=messages[messageIndex].content;
     if(isPreview(parts[partIndex]) && isPreview(parts[partIndex-1])){
       const code=selected.has(source)?'duplicate_preview':'omitted_image_limit';
+      previewEvent(previewTrace(parts[partIndex]),code);
       parts[partIndex-1]={type:'text',text:`Canvas preview: ${code}. No separate preview attached. Structural checks only.`};
     }
     // Never turn large inline bytes into text or a provider-specific metadata field.

@@ -8,6 +8,7 @@ import { observedToolName } from '@/lib/connectors/connector-observation';
 import { sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
 import { sanitizeMessagesForGemini } from '../gemini-message-sanitize';
 import type { ActOptions, AIProvider, Message, Tool } from './types';
+import { previewEvent, requestPreview } from '@/lib/services/robot-instance/preview-evidence';
 import { filterImages, MAX_SCREENSHOT_HISTORY } from './vision';
 
 /**
@@ -180,6 +181,8 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
   ).length;
 
   filterImages(messages, MAX_SCREENSHOT_HISTORY);
+  const preview=executionBoundary && requestPreview(messages);
+  previewEvent(preview,'selected');
 
   const imagesAfter = messages.filter((m: any) =>
     m.role === 'user' && Array.isArray(m.content) &&
@@ -312,5 +315,6 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
       console.warn('[AI EXECUTOR] Context usage checkpoint unavailable:', executionBoundary ? { redacted: true } : error);
     }
   }
+  if(preview && !requestPreview(completionOptions.messages))previewEvent(preview,'omitted_after_selection','budget');
   return completionOptions;
 }

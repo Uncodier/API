@@ -11,7 +11,7 @@ import { createOpenRouterClient } from '@/lib/services/ai/openrouter';
 import { chargeOpenRouterUsage } from '@/lib/services/billing/openrouter-usage-billing';
 import { ScreenError } from '../contract';
 import { parseAskCanvasHint } from '../ask-hint';
-import { mapSpeech, workspaceClip } from '../timed-captions';
+import { audioCaptionCues, mapSpeech, workspaceClip } from '../timed-captions';
 import { parseCanvasDocument } from '../../source-index';
 import { CreditService } from '../../../services/billing/CreditService';
 import { InsufficientCreditsError } from '../../../services/billing/credit-exhaustion-message';
@@ -30,7 +30,7 @@ jest.mock('@/lib/services/embeddings-service',()=>({EmbeddingsService:{}}));
 jest.mock('../../../services/ai/customer-routing',()=>({...jest.requireActual('../../../services/ai/customer-routing'),resolveExecutionRouting:jest.fn()}));
 const env=process.env,hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const [siteId,actorId,instanceId,actionId,id,asset]=Array.from({length:6},()=>randomUUID());
-const routing={siteId,payer:'platform' as const}, model='timed-test';
+const routing={siteId,payer:'platform' as const}, model='gpt-transcribe';
 const segments=[{start:0.5,end:1.2,text:'Hello <script> & friends'},{start:1.5,end:2,text:'Second line.'}];
 let bytes:Buffer;
 beforeAll(()=>{
@@ -214,7 +214,7 @@ it('rechecks source access before delivering private text to another inference o
 it('decodes the actual trimmed clip and verifies the new timed revision without replacing unrelated layers',async()=>{
   const f=fixture();expect(await f.run()).toMatchObject({receipt:{version:14},text:''});
   expect(f.grant).toHaveBeenCalledTimes(1);expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
-  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][0]).toMatchObject({timedSegments:true,contentType:'audio/wav'});
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][0]).toMatchObject({executionRouting:routing,contentType:'audio/wav'});
   expect(f.saved.html.startsWith(f.html.slice(0,-7))).toBe(true);
   expect(f.saved.html).not.toContain('<script>');
   expect(parseCanvasDocument(f.saved.html).layers.slice(2)).toMatchObject([{text:segments[0].text,inMs:1500,outMs:2200},{text:segments[1].text,inMs:2500,outMs:3000}]);
@@ -224,7 +224,7 @@ it('decodes the actual trimmed clip and verifies the new timed revision without 
 it('uses the same plain text response as Gear for private transcripts without editing',async()=>{
   jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'Hello from Gear'});
   const f=fixture('transcript');expect(await f.run()).toEqual({text:'Hello from Gear',receipt:undefined});expect(f.saved.html).toBe('');
-  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][0].timedSegments).toBe(false);
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][0]).not.toHaveProperty('timedSegments');
 });
 it('saves captions with interactive speech alone, without enabling background media',async()=>{
   const f=fixture('classic');f.state.media=false;f.state.transcription=true;
@@ -300,8 +300,8 @@ it('respects explicitly omitted selection, changed bytes, blocked Assets and cha
   await expect(customer.run()).rejects.toThrow();expect(customer.grant).not.toHaveBeenCalled();
   expect(transcribeAudioBuffer).not.toHaveBeenCalled();
 });
-it('does not invent timestamps, retry a provider, or save when timing is missing',async()=>{
-  const f=fixture();jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'No timing'});
+it('never replaces invalid provider segments with estimates, retries or saves',async()=>{
+  const f=fixture();jest.mocked(transcribeAudioBuffer).mockResolvedValue({success:true,model,text:'No timing',segments:[]});
   await expect(f.run()).rejects.toMatchObject({code:'timing_unavailable'});
   expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);expect(f.saved.html).toBe('');
   const {clip}=workspaceClip(f.html,'take',[]);
@@ -309,15 +309,25 @@ it('does not invent timestamps, retry a provider, or save when timing is missing
   expect(workspaceClip(f.html,undefined,['title']).clip.id).toBe('take');
 });
 
-it('maps a short, delayed audio track inside a 54s vertical video to the composition without charging for the gap',async()=>{
+it.each(['provider_segments','estimated_audio'])('maps delayed audio inside a 54s vertical video without charging for the gap (%s)',async timing=>{
   const dir=mkdtempSync(join(tmpdir(),'canvas-vertical-')),path=join(dir,'clip.mp4');
   try {
     execFileSync(env.FFMPEG_PATH||'ffmpeg',['-v','error','-nostdin','-f','lavfi','-i','color=s=1080x1920:r=4:d=54',
       '-itsoffset','0.25','-f','lavfi','-i','sine=frequency=480:duration=53.53','-c:v','mpeg4','-threads','1','-c:a','aac',path]);
     const f=fixture(null,{video:readFileSync(path),selected:'title',edit:html=>html.replace('data-in="1000" data-out="3500" data-media-offset-ms="300"','data-in="0" data-out="54000"')});
+    const text='Esto es una frase de prueba para el video. '.repeat(18).trim();
+    if(timing==='estimated_audio')jest.mocked(transcribeAudioBuffer).mockResolvedValueOnce({success:true,model,text});
     const out=await f.call('transcribe_canvas_video',{operation:'new',mode:'classic'});
-    expect(out.items[0].timeline_from_ms).toBeGreaterThan(700);
-    expect(out.items[0].timeline_from_ms).toBeLessThanOrEqual(750);
+    expect(out.timing).toBe(timing);
+    const offset=timing==='provider_segments'?500:0;
+    expect(out.items[0].timeline_from_ms).toBeGreaterThan(200+offset);
+    expect(out.items[0].timeline_from_ms).toBeLessThanOrEqual(250+offset);
+    if(timing==='estimated_audio'){
+      expect(out.items.map((item:{text:string})=>item.text).join(' ')).toBe(text);
+      expect(out.items.at(-1).timeline_to_ms).toBeLessThanOrEqual(54000);
+      expect(out.items.at(-1).timeline_to_ms).toBeGreaterThan(53000);
+    }
+    expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
     const duration=f.rpc.mock.calls.find(([n])=>n==='claim_native_canvas_audio')![1].p_duration_ms as number;
     expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
     expect(jest.mocked(CreditService.deductCredits).mock.calls[0][1]).toBe(0.1);
@@ -359,6 +369,43 @@ it('uses actual decoded speech duration for WebM padding and rejects substantial
       }
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('anchors display cues to measured audio, respecting trim, pauses, and unusable signal',()=>{
+  const {clip}=workspaceClip(fixture().html,'take',[]);
+  const pcm=Buffer.alloc(2500*32),phrase='Esto es una prueba breve.';
+  pcm.fill(10,200*32,800*32);pcm.fill(10,1600*32,2200*32);
+  expect(audioCaptionCues(`${phrase} ${phrase}`,pcm,clip)).toEqual([
+    {from:1200,to:1800,text:phrase,estimated:true},{from:2600,to:3200,text:phrase,estimated:true},
+  ]);
+  expect(()=>audioCaptionCues('Missing audio',Buffer.alloc(32000),clip)).toThrow();
+  expect(()=>audioCaptionCues('bad\0text',pcm,clip)).toThrow();
+});
+
+it('saves animation and captions with one Gear text-only response and one charge',async()=>{
+  const text='Hoy te cuento cómo funciona. Esta es la segunda parte.';
+  jest.mocked(transcribeAudioBuffer).mockResolvedValueOnce({success:true,model,text});
+  const f=fixture(null,{message:'mete animaciones y captions porfa'});
+  const {result}=assistant(f,'',f.input.message,messages=>{
+    const previous=messages.at(-1);
+    if(previous.role==='user')return callTool('read_canvas',{canvas_id:id});
+    const {name,result}=JSON.parse(previous.content);
+    if(name==='read_canvas' && result.output?.html===f.html)return callTool('transcribe_canvas_video',{operation:'new',mode:'classic'});
+    if(name==='transcribe_canvas_video' && result.output?.timing==='estimated_audio') {
+      return callTool('write_on_canvas',{canvas_id:id,expected_version:13,action:'apply_captions',changes:[{
+        old_text:'data-layer-id="title"',new_text:'data-layer-id="title" data-enter="fade" data-enter-ms="500"'}]});
+    }
+    return response(result.output?.saved?'Animación y subtítulos con tiempos aproximados.':'No guardado.');
+  });
+  await expect(result).resolves.toMatchObject({receipt:{version:14},text:'Animación y subtítulos con tiempos aproximados.'});
+  const layers=parseCanvasDocument(f.saved.html).layers;
+  expect(layers[1].attrs['data-enter']).toBe('fade');
+  expect(layers[2].name).toContain('approx. sync');
+  expect(layers.slice(2).map(l=>l.text).join(' ')).toBe(text);
+  expect(f.grant).toHaveBeenCalledTimes(1);expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
+  expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls[0][0]).not.toHaveProperty('timedSegments');
+  expect(await f.find('transcribe_canvas_video')).toBeUndefined();
 });
 
 it('keeps the agent working on evidence after a decoder failure instead of demanding selection',async()=>{

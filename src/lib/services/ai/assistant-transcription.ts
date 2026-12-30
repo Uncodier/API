@@ -29,7 +29,7 @@ export async function prepareAssistantTranscription(siteId:string, timed:boolean
       : getAzureTranscriptionConfig(env).deployment;
   } catch {throw new TranscriptionPreflightError('transcription_unavailable');}
   let started=false;
-  return {checkRoute, async run(input:Omit<TranscribeAudioInput,'executionRouting'|'timedSegments'>,recheck?:()=>Promise<void>) {
+  return {checkRoute, async run(input:Omit<TranscribeAudioInput,'executionRouting'>,recheck?:()=>Promise<void>) {
     if(started)throw Error('Transcription already attempted');
     started=true;
     if(!input.buffer.length || input.buffer.length>25*1024*1024)throw Error('Invalid audio size');
@@ -42,7 +42,7 @@ export async function prepareAssistantTranscription(siteId:string, timed:boolean
       input.operationId ? {operation_id:input.operationId} : {});
     if(charge?.success!==true)throw Error('Transcription charge unconfirmed');
     await verify();
-    const result=await transcribeAudioBuffer({...input,timedSegments:timed,executionRouting:route},env);
+    const result=await transcribeAudioBuffer({...input,executionRouting:route},env);
     if(!result.success || !result.text || result.model!==model)throw Error('Transcription unconfirmed');
     return result;
   }};

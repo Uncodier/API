@@ -3,6 +3,7 @@ import { isOpenRouterReasoningModel, resolveOpenRouterModel } from '@/lib/servic
 import { markAcceptedInferenceFailure } from '@/lib/services/ai/provider-retry-policy';
 import type { ActOptions, ActResponse, Message, Step } from './executor/types';
 import { runStepHook, runBoundaryHook } from './executor/boundary';
+import { previewEvent, requestPreview } from '@/lib/services/robot-instance/preview-evidence';
 import { ModelTransport } from './executor/model-transport';
 import { prepareConversation, prepareIterationRequest } from './executor/request';
 import { isPlanContextOverflow } from '@/lib/services/robot-instance/plan-context-view';
@@ -64,6 +65,7 @@ export class AIAgentExecutor extends ModelTransport {
         const view = await live?.prepare(messages);
         const completionOptions = await prepareIterationRequest(options, provider, modelName, isReasoningModel, capacityModel,
           options.siteId || this.siteId, view ?? messages, openaiTools, iterations).catch(error => {
+          previewEvent(requestPreview(view),'request_build_failed','budget');
           // Proven ONLY at this invocation's first request build. A similar error
           // after dispatch (or from a nested tool execution) cannot clear a fence.
           if (iterations === 1 && (options.planContextView || options.conversationContextView) && isPlanContextOverflow(error)) return null;

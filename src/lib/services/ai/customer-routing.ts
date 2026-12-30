@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { supportsChatContract, type ChatCapability } from '@/lib/integrations/openrouter/chat-contract';
+import { rolloutEnabled } from '@/lib/integrations/openrouter/types';
 
 export type CustomerCapability = 'text' | 'tools' | 'structured' | 'vision' | 'summary' |
   'embedding' | 'image' | 'speech' | 'transcription' | 'video';
@@ -27,6 +28,12 @@ export class CustomerRoutingError extends Error {
 const scopes = new AsyncLocalStorage<ExecutionRoutingReference>();
 const capabilities = new AsyncLocalStorage<CustomerCapability>();
 const operations = new AsyncLocalStorage<{ id: string; ordinal: number }>();
+
+/** Same payer selection as Assistant admission, independent of task modality.
+ * Always recheck already-pinned customer work even during a rollout rollback. */
+export async function currentAssistantRouting(siteId:string,pinned?:ExecutionRoutingReference):Promise<ExecutionRoutingReference>{
+  return pinned?.payer==='customer' || rolloutEnabled() ? resolveExecutionRouting(siteId) : {payer:'platform',siteId};
+}
 
 /** Semantic intent is host code, never a request parameter or prompt heuristic. */
 export function withCustomerCapability<T>(capability: CustomerCapability, operation: () => Promise<T>): Promise<T> {

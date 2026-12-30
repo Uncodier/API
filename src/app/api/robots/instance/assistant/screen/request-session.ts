@@ -7,6 +7,7 @@ import { CANVAS_DESIGN_BRIEF } from '../motion-design-instruction';
 import { resolveAssistantHistoryModel } from '../history-model';
 import { runRequestAssistant, type RequestStage } from '../request-assistant';
 import { privateVisualMessages } from '@/lib/canvas/assistant/media-vision';
+import { resolveCustomerDispatch } from '@/lib/services/ai/customer-routing';
 
 // Screen admission already owns the node, version, prompt and terminal CAS.
 // Never load ordinary shared instance history into an isolated card or Assets view.
@@ -14,7 +15,8 @@ export async function executeScreenSession(session:ScreenSession,signal:AbortSig
   const {site_id, message} = session.request;
   const routing = await admitAssistantRouting(site_id);
   if (!await validateAssistantInferenceAdmission(site_id,routing)) fail('insufficient_credits');
-  const {provider,model} = resolveAssistantHistoryModel('instance-assistant');
+  const {provider,model:platformModel} = resolveAssistantHistoryModel('instance-assistant');
+  const model=routing.payer==='customer'?(await resolveCustomerDispatch(routing,'tools')).modelId:platformModel;
   session.enableInteractiveSpeech(routing,signal);
   session.enablePreview(signal);
   const {summary} = await session.inspect();

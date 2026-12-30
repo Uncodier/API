@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { previewEvent, type PreviewTrace } from '../../services/robot-instance/preview-evidence';
 import { fail, uuid, version, writeInput, type snapshot } from './contract';
 import { applyChanges, checkCanvasEdit } from './render-check';
 import { previewSheet } from './preview-stage';
@@ -31,7 +33,8 @@ type Target={row?:Row;create:boolean;edit:boolean};
  * inference adapter has checked the private vision route. No JPEG cache. */
 export class CanvasPreview {
   private attempts=0;
-  private pending?:{stage:Stage;times:number[];draft:boolean;digest?:string;input:SourceInput};
+  private pending?:{stage:Stage;times:number[];draft:boolean;digest?:string;input:SourceInput;trace:PreviewTrace};
+  trace(){return this.pending?.trace;}
   hasFrame(){return !!this.pending;}
   clear(){this.pending=undefined;}
   request(input:ReviewInput,target:Target,requireRead:(row:Row,changes?:SourceInput['changes'])=>void,inspect=false){
@@ -52,7 +55,9 @@ export class CanvasPreview {
     if(inspect)return {draft,version,...inspectComposition(source,seconds,draft?row?.html:undefined)};
     const times=(second===undefined?seconds??[]:[second]).map(t=>Math.round(t*1000));
     const stage=previewSheet(source,times);
-    this.pending={stage,times,draft,digest:row?.sha256,input:{canvas_id,version}};
+    const trace={id:randomUUID(),frames:times.length};
+    this.pending={stage,times,draft,digest:row?.sha256,input:{canvas_id,version},trace};
+    previewEvent(trace,'requested');
     this.attempts++;
     return {status:'requested',draft,...(seconds?{seconds,columns:stage.columns,rows:stage.rows}:{second,timeline_ms:times[0]}),
       duration_ms:stage.duration_ms,media_placeholders:stage.media_placeholders,frames:stage.frames,
@@ -60,7 +65,7 @@ export class CanvasPreview {
   }
   async frame(current:(input:SourceInput,draft:boolean)=>Promise<Target>,signal?:AbortSignal){
     const pending=this.pending;this.clear();if(!pending)return;
-    const {stage,times,draft,digest,input}=pending;
+    const {stage,times,draft,digest,input,trace}=pending;
     const check=async()=>{
       signal?.throwIfAborted();
       const {row,edit,create}=await current(input,draft);
@@ -72,10 +77,17 @@ export class CanvasPreview {
     await check();
     let bytes:Buffer;
     const layout:import('../../cloud-files/inspect-renderer').StageRisk[]=[];
+    previewEvent(trace,'render_started');
     try {
       const {renderCanvasStage}=await import('../../cloud-files/inspect-renderer');
       bytes=await renderCanvasStage(stage.document,stage.width,stage.height,signal,layout);
-    }catch{signal?.throwIfAborted();return;}
+    }catch(error){
+      signal?.throwIfAborted();
+      const phase=(['provision','isolate','render','read output'] as const).find(p=>
+        error instanceof Error && error.message===`Cloud HTML renderer failed to ${p}`);
+      previewEvent(trace,'render_failed',phase??'load');return;
+    }
+    previewEvent(trace,stage.media_placeholders?'partial_render':'rendered');
     await check();
     return {id:'canvas-preview',timeline_ms:times[0],jpeg:bytes.toString('base64'),
       preview:{draft,version:input.version,placeholders:stage.media_placeholders,frames:stage.frames,layout,

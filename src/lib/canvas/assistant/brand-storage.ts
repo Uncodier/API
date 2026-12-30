@@ -85,6 +85,7 @@ export function createBrandStorage(db:SupabaseClient,origin:string,actor:string,
         return row;
       };
       let row=await current();
+      const reused=!!row;
       if(!row){
         beforeEffect();
         const {data,error}=await db.rpc('canvas_admit_source',{p_site_id:site,p_asset_id:id,p_name:name,p_digest:hash,p_ext:ext,p_mime:mime,p_size:bytes.length});
@@ -97,6 +98,6 @@ export function createBrandStorage(db:SupabaseClient,origin:string,actor:string,
       await check();signal.throwIfAborted();
       const after=await current();
       if(!after || after.object_id!==row.object_id || after.object_version!==row.object_version)fail('asset_unavailable');
-      return {row,size};
+      return {row,size,reused};
     }};
 }

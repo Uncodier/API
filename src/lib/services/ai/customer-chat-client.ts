@@ -5,9 +5,13 @@ import { beginCustomerInference, rejectCustomerInference, recordCustomerInferenc
 import type { ChatCapability } from '@/lib/integrations/openrouter/chat-contract';
 import { getProviderRetryDecision } from './provider-retry-policy';
 import { resolveChatOutputTokens } from './openrouter-chat-request';
+import { hasCanvasInput } from '../robot-instance/preview-evidence';
 
 function capabilityFor(request: any): CustomerCapability {
   if (getCustomerCapability() === 'summary') return 'summary';
+  // Host-marked previews stay on Assistant's selected model. Vision remains a
+  // required capability; never switch to a different model for Canvas.
+  if (hasCanvasInput(request.messages)) return 'tools';
   if (Array.isArray(request.messages) && request.messages.some((m: any) =>
     Array.isArray(m.content) && m.content.some((p: any) => p.type === 'image_url'))) return 'vision';
   if (request.tools?.length) return 'tools';
@@ -16,6 +20,7 @@ function capabilityFor(request: any): CustomerCapability {
 }
 
 function requiredCapabilities(request: any, capability: CustomerCapability) {
+  if (hasCanvasInput(request.messages)) return ['text','vision','tools',...(request.response_format?['structured']:[])] as ChatCapability[];
   return [capability, request.tools?.length ? 'tools' : null,
     request.response_format ? 'structured' : null,
     request.messages?.some((m: any) => Array.isArray(m.content) &&
@@ -73,6 +78,7 @@ export function customerChatClient(routing: ExecutionRoutingReference,
     // Validate one current credential/catalog snapshot. Independent single-purpose
     // pins may differ; the primary selected model must satisfy the full request.
     const selected = await resolveCustomerDispatch(routing, capability, required);
+    if(hasCanvasInput(request.messages) && selected.modelId!==request.model)throw new CustomerRoutingError('CUSTOMER_ROUTE_MISMATCH');
     if (request.modalities?.some((m: string) => m !== 'text') || request.audio || request.plugins) blocked();
     if (request.messages?.some((message: any) => Array.isArray(message.content) &&
         message.content.some((part: any) => !['text', 'image_url'].includes(part?.type)))) blocked();

@@ -15,6 +15,7 @@ import * as toolResults from '@/lib/services/tool-operation-result';
 import * as documentImages from '@/lib/agentbase/services/command/document-image-content';
 import * as documentReferences from '@/lib/services/robot-instance/document-vision-references';
 import * as visionImages from '@/lib/services/robot-instance/vision-message-images';
+import * as previewEvidence from '@/lib/services/robot-instance/preview-evidence';
 import { loadRuntimeModule } from './load-runtime-module';
 
 /** Exercise the real executor and each extracted module with the original deny-by-default VM loader. */
@@ -38,6 +39,7 @@ export function loadExecutorRuntime(budget?: typeof import('@/lib/services/robot
     '@/lib/agentbase/services/command/document-image-content': documentImages,
     '@/lib/services/robot-instance/document-vision-references': documentReferences,
     '@/lib/services/robot-instance/vision-message-images': visionImages,
+    '@/lib/services/robot-instance/preview-evidence': previewEvidence,
     '@/lib/services/robot-instance/instance-context-budget': budget ?? {
       fitInstanceRequest: () => { throw new Error('Unexpected context I/O'); },
       resolveModelContextCapacity: () => { throw new Error('Unexpected context I/O'); },

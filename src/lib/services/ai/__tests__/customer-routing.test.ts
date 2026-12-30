@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import OpenAI from 'openai';
 import { createOpenRouterClient } from '../openrouter';
 import { askEffort } from '../customer-chat-client';
+import { markPreview, markSample } from '../../robot-instance/preview-evidence';
 import { getExecutionRouting, resolveExecutionRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, assertPlatformInference, type ExecutionRoutingReference } from '../customer-routing';
 import { chargeOpenRouterUsage } from '../../billing/openrouter-usage-billing';
@@ -162,6 +163,24 @@ it('fits a scoped plan to the pinned customer model and final byte fence without
     expect(stop.planContextOverflow).toBe(true);
     expect(create).toHaveBeenCalledTimes(1);
     expect(rpc).toHaveBeenCalledTimes(2);
+  });
+});
+
+it.each(['preview','sample'])('pins Canvas %s to Assistant rather than a separate vision model, enforcing vision policy',async kind=>{
+  const trace={id:randomUUID(),frames:1};
+  const image={type:'image_url' as const,image_url:{url:'data:image/jpeg;base64,/9j/2Q=='}};
+  const messages=[{role:'user' as const,content:[kind==='preview'?markPreview(image,trace):markSample(image)]}];
+  const mixed={...credentials,capabilities:{...credentials.capabilities,vision:{...capability,modelId:'vendor/separate-vision'}},
+    catalog:[...credentials.catalog,{...credentials.catalog[0],id:'vendor/separate-vision'}]};
+  jest.mocked(resolveCustomerCredential).mockResolvedValue(mixed as never);
+  await restore(async()=>{
+    const client=createOpenRouterClient();
+    await client.chat.completions.create({model:capability.modelId,messages});
+    expect(create.mock.calls[0][0].model).toBe(capability.modelId);
+    expect(JSON.stringify(create.mock.calls[0][0])).not.toContain(trace.id);
+    jest.mocked(resolveCustomerCredential).mockResolvedValue({...mixed,capabilities:{...mixed.capabilities,vision:{...capability,mode:'disabled'}}} as never);
+    await expect(client.chat.completions.create({model:capability.modelId,messages})).rejects.toMatchObject({code:'CUSTOMER_CAPABILITY_UNAVAILABLE'});
+    expect(create).toHaveBeenCalledTimes(1);
   });
 });
 

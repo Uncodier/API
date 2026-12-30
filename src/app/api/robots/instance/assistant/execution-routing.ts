@@ -1,6 +1,5 @@
 import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
-import { rolloutEnabled } from '@/lib/integrations/openrouter/types';
-import { getExecutionRouting, resolveExecutionRouting, withExecutionRouting,
+import { getExecutionRouting, currentAssistantRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, type ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 
 /** Shared by discovery and admission. Never expose model IDs or probe a provider. */
@@ -17,8 +16,7 @@ export async function supportsAskEffort(routing: ExecutionRoutingReference) {
 
 /** Host-only admission, after site authorization. Disabled rollout must not read new tables. */
 export async function admitAssistantRouting(siteId: string): Promise<ExecutionRoutingReference> {
-  return getExecutionRouting(siteId) ?? (rolloutEnabled()
-    ? await resolveExecutionRouting(siteId) : { payer: 'platform', siteId });
+  return getExecutionRouting(siteId) ?? currentAssistantRouting(siteId);
 }
 
 /** Legacy jobs remain platform-funded; resumes never resolve today's selection. */

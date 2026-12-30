@@ -76,14 +76,30 @@ describe('Azure direct transcription adapter', () => {
   });
   afterEach(() => { jest.restoreAllMocks(); });
 
-  it('requests segment timing only on explicit timed calls and preserves the returned source intervals',async()=>{
-    const segments=[{start:0.2,end:1.5,text:'Hello'}];
+  it.each([true,false])('uses the Gear JSON contract for Canvas WAV with optional returned intervals (%s)',async withSegments=>{
+    env.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT='gpt-transcribe';
+    const segments=withSegments?[{start:0.2,end:1.5,text:'Hello'}]:undefined;
     fetchMock.mockResolvedValue(Response.json({text:'Hello',segments}));
-    const result=await transcribeAudioBuffer({buffer:Buffer.from('sample'),contentType:'audio/wav',timedSegments:true},env);
-    expect(result).toMatchObject({success:true,segments});
+    const result=await transcribeAudioBuffer({buffer:Buffer.from('sample'),contentType:'audio/wav'},env);
+    expect(result).toMatchObject({success:true,text:'Hello',model:'gpt-transcribe'});
+    expect(result.segments).toEqual(segments);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0].pathname).toBe('/openai/deployments/gpt-transcribe/audio/transcriptions');
     const form=fetchMock.mock.calls[0][1].body as FormData;
-    expect(form.get('response_format')).toBe('verbose_json');
-    expect(form.get('timestamp_granularities[]')).toBe('segment');
+    expect(form.get('model')).toBe('gpt-transcribe');
+    expect(form.get('response_format')).toBe('json');
+    expect(form.has('timestamp_granularities[]')).toBe(false);
+  });
+
+  it('reports the HTTP status of a provider rejection without the body or a second dispatch',async()=>{
+    const marker=syntheticKey();
+    fetchMock.mockResolvedValue(Response.json({error:{message:marker}},{status:400}));
+    const result=await transcribeAudioBuffer({buffer:Buffer.from('sample')},env);
+    expect(result).toMatchObject({success:false,model:'test-transcribe'});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const warnings=jest.mocked(console.warn).mock.calls;
+    expect(JSON.stringify(warnings)).toContain('HTTP 400');
+    expect(JSON.stringify([result,warnings])).not.toContain(marker);
   });
 
   it('uploads original OGG bytes as multipart to Azure with no gateway headers or invented cost', async () => {

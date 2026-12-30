@@ -166,7 +166,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     recheckSpeech=speech.recheckSource;
     if(speech.mode==='transcript')return {text:speech.text,saved:false};
     captions={lines:speech.lines,style:speech.mode,layer:parsed.clip.id};
-    return {saved:false,layer_id:parsed.clip.id,items:speech.lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
+    return speech.output;
   }
   async function saveCaptions(input:z.infer<typeof captionWrite>,s:State) {
     const row=s.row;
@@ -225,7 +225,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
           if(!canPrepare(current) || current.row?.canvas_id!==s.row?.canvas_id || current.row?.version!==s.row?.version)fail('forbidden');
           if(current.row && !pinned && !(await sources.selectedTitle(current.row.canvas_id)))fail('canvas_selection_required');
         };
-        await check();return brand.prepare(a,check);
+        return brand.prepare(a,check);
       }},
       {name:'canvas_component_library',description:componentDescription,schema:componentInput,allowed:canReview,run:a=>compileComponent(a,brand.tokens)},
       {name:'read_canvas_media_references',description:'Read existing transcript windows, coverage, and approximate frame metadata for the active Canvas clip. Use timeline times for captions; never starts analysis.',schema:mediaInput,allowed:s=>s.media,run:(a,s)=>{
@@ -260,7 +260,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
       if(JSON.stringify(journal)!==JSON.stringify(committed))fail('unknown_outcome');
       await sources.row(journal.canvas_id,journal.version);return journal;
     } catch {fail('unknown_outcome');}
-  },hasPreview:()=>preview.hasFrame(),hasMediaSample:()=>preview.hasFrame() || evidence.hasFrame(),discardPreview:()=>preview.clear(),mediaSample:async()=>{
+  },previewTrace:()=>preview.trace(),hasPreview:()=>preview.hasFrame(),hasMediaSample:()=>preview.hasFrame() || evidence.hasFrame(),discardPreview:()=>preview.clear(),mediaSample:async()=>{
     if(preview.hasFrame())return preview.frame(async(input,draft)=>previewTarget(await authorize(),!!input.canvas_id && draft),signal);
     const {media,row}=await authorize();if(media && row)return evidence.frame(row);
   }};

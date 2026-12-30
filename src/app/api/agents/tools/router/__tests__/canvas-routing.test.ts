@@ -156,7 +156,7 @@ it('discovers and calls each concrete operation with its exact arguments and pri
   const inputs = [{ query: 'Launch' }, { title: 'Launch v 13' }, {}, { canvas_id, version, offset: 8000 },
     { canvas_id, version, second: 2.5 },
     { canvas_id, version, seconds:[0,2.5] }, { canvas_id, version }, {query:'logo'},
-    {resource:'module:leads',operation:'copy_to_private_canvas_library'}, {recipe:'connection'},
+    {operation:'prepare_batch',groups:['brand_identity','product_modules'],resources:['module:leads']}, {recipe:'connection'},
     { canvas_id, version, layer_id }, { operation: 'new', mode: 'classic', layer_id }, edit];
   expect(router.name).toBe('tools');
   expect(router.parameters.properties).not.toHaveProperty('screen');

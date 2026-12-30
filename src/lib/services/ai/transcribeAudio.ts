@@ -7,10 +7,13 @@ import { transcribeCustomerAudio } from './customer-audio';
 
 const LOG_PREFIX = '[TranscribeAudio]';
 
+class AzureTranscriptionHttpError extends Error {
+  constructor(readonly status: number) { super('Azure transcription request failed'); }
+}
+
 export type TranscriptionAttempt = { provider: 'azure-direct'; model: string };
 
 export interface TranscribeAudioInput {
-  timedSegments?: boolean;
   signal?: AbortSignal;
   executionRouting?: ExecutionRoutingReference;
   operationId?: string;
@@ -64,7 +67,7 @@ async function runAttempt(
   attempt: TranscriptionAttempt,
   buffer: Buffer,
   mimeType: string,
-  env: NodeJS.Dict<string>, timed = false, signal?: AbortSignal
+  env: NodeJS.Dict<string>, signal?: AbortSignal
 ): Promise<{ text: string; segments?: unknown; usage?: Record<string, unknown>; generationId?: string }> {
   const config = getAzureTranscriptionConfig(env);
   const path = config.apiVersion === 'v1' || config.apiVersion === 'preview'
@@ -75,8 +78,8 @@ async function runAttempt(
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), `audio.${audioFileExtension(mimeType)}`);
   form.append('model', attempt.model);
-  form.append('response_format', timed ? 'verbose_json' : 'json');
-  if (timed) form.append('timestamp_granularities[]', 'segment');
+  // Gear and Canvas share one request format. gpt-transcribe only accepts JSON.
+  form.append('response_format', 'json');
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'api-key': config.apiKey },
@@ -84,11 +87,11 @@ async function runAttempt(
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
   });
-  if (!response.ok) throw new Error('Azure transcription request failed');
+  if (!response.ok) throw new AzureTranscriptionHttpError(response.status);
   const data = await response.json() as { text?: string; segments?: unknown; usage?: Record<string, unknown> };
   const text = typeof data?.text === 'string' ? data.text.trim() : '';
   if (!text) throw new Error('Azure returned empty transcription');
-  return { text, ...(timed && {segments:data.segments}), usage: data.usage, generationId: response.headers.get('apim-request-id') || undefined };
+  return { text, ...(data.segments !== undefined && {segments:data.segments}), usage: data.usage, generationId: response.headers.get('apim-request-id') || undefined };
 }
 
 export async function transcribeAudioBuffer(
@@ -99,7 +102,6 @@ export async function transcribeAudioBuffer(
     () => transcribeAudioBuffer({ ...input, executionRouting: undefined }, env));
   const mimeType = normalizeAudioMimeType(input.contentType);
   if (getExecutionRouting()?.payer === 'customer') {
-    if (input.timedSegments) return {success:false,error:'Timed transcription is unsupported on this route.'};
     return transcribeCustomerAudio(input.buffer, mimeType, input.operationId, input.signal);
   }
   const plan = buildTranscriptionPlan(env);
@@ -134,7 +136,7 @@ export async function transcribeAudioBuffer(
   for (const attempt of plan) {
     try {
       console.log(`${LOG_PREFIX} Attempting transcription via ${attempt.provider} (${attempt.model})...`);
-      const result = await runAttempt(attempt, input.buffer, mimeType, env, input.timedSegments, input.signal);
+      const result = await runAttempt(attempt, input.buffer, mimeType, env, input.signal);
       console.log(`${LOG_PREFIX} ${attempt.provider} transcription successful.`);
       await observe(attempt.model, 'up');
       return {
@@ -143,9 +145,10 @@ export async function transcribeAudioBuffer(
         provider: attempt.provider,
         model: attempt.model,
       };
-    } catch {
-      // Do not log provider errors: upstream bodies can echo credentials or user audio.
-      console.warn(`${LOG_PREFIX} ${attempt.provider} transcription failed.`);
+    } catch (error) {
+      // Only log the response status. Bodies can echo credentials or audio.
+      const status = error instanceof AzureTranscriptionHttpError ? ` HTTP ${error.status}` : '';
+      console.warn(`${LOG_PREFIX} ${attempt.provider} transcription failed.${status}`);
     }
   }
 

@@ -28,14 +28,18 @@ it('uses the same tariff for audio_to_text and timed speech; one dispatch per op
   const audio_url='https://media.example.invalid/clip.wav';
   await expect(audioToTextTool(site).execute({audio_url})).resolves.toEqual({success:true,text:'Speech'});
   const speech=await prepareAssistantTranscription(site,true,route);
+  process.env.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT='changed-after-preflight';
   const operationId=randomUUID();
   await speech.run({...audio,operationId});
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls[1][1]?.AZURE_OPENAI_TRANSCRIPTION_DEPLOYMENT).toBe('speech-test');
   await expect(speech.run({...audio,operationId})).rejects.toThrow('already attempted');
   const charges=jest.mocked(CreditService.deductCredits).mock.calls;
   expect(charges.map(([id,cost,type])=>[id,cost,type])).toEqual(Array(2).fill([site,0.1,'audio_transcription']));
   expect(charges[1][4]).toEqual({operation_id:operationId});
   expect(JSON.stringify(charges)).not.toContain(audio_url);
-  expect(jest.mocked(transcribeAudioBuffer).mock.calls.map(([input])=>input.timedSegments)).toEqual([false,true]);
+  expect(jest.mocked(transcribeAudioBuffer).mock.calls.map(([input])=>input)).toEqual([
+    {...audio,executionRouting:route},{...audio,operationId,executionRouting:route},
+  ]);
 });
 it('supports customer text without Azure and rejects unsupported timing before spending',async()=>{
   process.env={NODE_ENV:'test'};

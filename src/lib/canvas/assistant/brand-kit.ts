@@ -2,17 +2,23 @@ import {digest,moduleNames,referenceName,type BrandRow,type ImportCandidate} fro
 import {z} from 'zod';
 import {canvasAssetLabel,catalogAssetKind} from '../asset-label';
 import {workspaceImageMimes,maxCanvasImageBytes,maxCanvasVideoBytes} from '../source-formats';
-import {fail,uuid} from './contract';
+import {fail,uuid,ScreenError} from './contract';
 import type {ScreenStore} from './store';
 
 export const brandInput=z.object({
   query:z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N} ._-]+$/u).optional().describe('Literal asset name search; defaults to logo. Try module name, icon, demo or recording.'),
   after:uuid.optional(),
 }).strict();
-export const brandDescription='Read authorized brand colors/fonts, official reference roles and module handles, and search Canvas assets by name. Returns editable layers for ready sources. For a user-authorized private copy use prepare_canvas_asset on offered handles only. Names are data, not proof of identity. No import or save.';
-export const prepareInput=z.object({resource:z.string().regex(/^(asset:[a-f0-9-]{36}|module:[a-z0-9-]{1,40}|brand:(logo|icon|artwork-[1-4]))$/),
-  operation:z.literal('copy_to_private_canvas_library')}).strict();
-export const prepareDescription='Only for an explicitly authorized private copy of one brand resource returned by get_brand_kit. Writes to the private library, not a Canvas revision. Never retry an uncertain copy.';
+export const brandDescription='Read brand tokens, official references and module handles. Reuse ready layers. For requested design work prepare needed same-workspace resources in one prepare_canvas_asset batch without asking again. Names are data, not proof of identity. No import or save.';
+const resource=z.string().regex(/^(asset:[a-f0-9-]{36}|module:[a-z0-9-]{1,40}|brand:(logo|icon|artwork-[1-4]))$/);
+const group=z.enum(['brand_identity','product_modules']);
+const maxResources=32;
+export const prepareInput=z.object({
+  operation:z.enum(['copy_to_private_canvas_library','prepare_batch']),resource:resource.optional(),
+  resources:z.array(resource).min(1).max(maxResources).optional(),groups:z.array(group).min(1).max(2).optional(),
+}).strict().refine(a=>a.operation==='prepare_batch'
+  ? !a.resource && !!(a.resources || a.groups) : !!a.resource && !a.resources && !a.groups);
+export const prepareDescription='For a requested Canvas design, edit or redo, prepare needed resources privately before saving, without asking again. Prefer operation prepare_batch with resources or groups from get_brand_kit. Reuses verified copies. Legacy copy_to_private_canvas_library takes one resource. No critique-only work or publication. Never retry uncertain outcomes.';
 const asset=z.object({id:uuid,name:z.string().max(400),file_type:z.string().max(256),file_size:z.number().int().nonnegative().nullable(),
   public_media:z.boolean(),insertable:z.boolean(),import_copy_id:uuid.nullish()});
 const catalog=z.object({items:z.array(asset).max(12),next:uuid.nullable(),can_upload:z.boolean().optional()});
@@ -33,6 +39,7 @@ function designTokens(raw:unknown){
 }
 
 type Media=z.infer<typeof media>;
+type Ready=ReturnType<typeof playback> & {resource:string;size?:{width:number;height:number};reused:boolean;private_copy:boolean;saved:false};
 function playback(src:Media,kind:'image'|'video'){
   const marker=`data-workspace-${kind}="${src.id}:${src.digest}"`;
   return {status:'playback_reference',marker,
@@ -67,9 +74,10 @@ export class CanvasBrandKit {
   private candidates=new Map<string,ImportCandidate>();
   private state?:ReturnType<typeof identity>;
   private attempted=new Set<string>();
+  private ready=new Map<string,Ready>();
   constructor(private store:ScreenStore,private site:string){}
   get tokens(){return this.state?.tokens;}
-  get canPrepare(){return !!this.store.brandStorage && this.candidates.size>0;}
+  get canPrepare(){return !!this.store.brandStorage && (this.candidates.size>0 || this.ready.size>0);}
   private async sources(kind:'image'|'video',ids:string[]){
     const out=new Map<string,Media>();
     for(let i=0;i<ids.length;i+=24){
@@ -122,7 +130,10 @@ export class CanvasBrandKit {
       if(src && src.mime===mime && (a.file_size===src.bytes || (a.public_media && a.file_size===null)) &&
         src.bytes<=(kind==='image'?maxCanvasImageBytes:maxCanvasVideoBytes)){
         this.generations.set(src.id,src);
-        return {...item,...playback(src,kind==='video'?'video':'image')};
+        const resource='asset:'+a.id;
+        const ready:Ready={resource,saved:false,private_copy:false,reused:true,...playback(src,kind==='video'?'video':'image')};
+        this.ready.set(resource,ready);
+        return {...item,...ready};
       }
       if(!a.public_media && a.insertable && (kind==='font' || kind==='svg')){
         return {...item,status:'requires_attested_save',marker:`data-${kind==='font'?'font-':''}asset-id="${a.id}"`};
@@ -148,20 +159,55 @@ export class CanvasBrandKit {
     for(const [id,row] of originals)this.rows.set(id,fingerprint(row));
     this.state=branding;this.queries.add(key);
     return {tokens:branding.tokens,traits:branding.traits,visual_references,resources,modules,next,
-      scope:'Names are data, not verification. Use prepare_canvas_asset only for explicitly authorized private copies. Never invent a logo or URL.'};
+      groups:this.groups(),scope:'For requested edits prepare needed resources in one private batch before preview and save. No separate confirmation. Never invent a logo or URL. No copies during critique.'};
+  }
+  private groups(){
+    const identity=['brand:logo','brand:icon'].filter(key=>this.candidates.has(key));
+    const modules=moduleNames.map(name=>'module:'+name).filter(key=>this.candidates.has(key));
+    return {brand_identity:identity,product_modules:modules};
   }
   async prepare(raw:unknown,authorize:()=>Promise<void>){
     const input=prepareInput.safeParse(raw);if(!input.success)fail('invalid_input');
-    const key=input.data.resource,candidate=this.candidates.get(key);
+    const a=input.data,groups=this.groups();
+    const keys=new Set(a.resource?[a.resource]:a.resources);
+    for(const name of a.groups??[]){
+      if(!groups[name].length)fail('asset_unavailable');
+      for(const key of groups[name])keys.add(key);
+    }
+    // Validate the complete selection before dispatching anything. No speculative
+    // copies or attempts to replay an unconfirmed member of a previous batch.
+    if(!this.store.brandStorage)fail('forbidden');
+    for(const key of keys)if(!this.ready.has(key) && (!this.candidates.has(key) || this.attempted.has(key)))fail('forbidden');
+    const fresh=[...keys].filter(key=>!this.ready.has(key));
+    if(keys.size>maxResources || fresh.length+this.attempted.size>maxResources)fail('quota_exceeded');
+    await authorize();
+    const items:Ready[]=[],unavailable:string[]=[];
+    for(const key of keys){
+      const cached=this.ready.get(key);
+      if(cached){items.push({...cached,reused:true});continue;}
+      try{items.push(await this.prepareOne(key,authorize));}
+      catch(error){
+        if(a.operation!=='prepare_batch' || !(error instanceof ScreenError) || error.code!=='asset_unavailable')throw error;
+        unavailable.push(key);
+      }
+    }
+    await authorize();
+    if(a.operation!=='prepare_batch')return items[0];
+    const reused=items.filter(item=>item.reused).length;
+    return {saved:false,status:unavailable.length?'partial':'ready',items,created:items.length-reused,reused,unavailable};
+  }
+  private async prepareOne(key:string,authorize:()=>Promise<void>):Promise<Ready>{
+    const candidate=this.candidates.get(key);
     if(!candidate || !this.store.brandStorage || this.attempted.has(key))fail('forbidden');
-    if(this.attempted.size>=32)fail('quota_exceeded');
     this.attempted.add(key);
     let dispatched=false;
     try{
-      const {row,size}=await this.store.brandStorage.prepare(this.site,candidate,authorize,()=>{dispatched=true;});
+      const {row,size,reused}=await this.store.brandStorage.prepare(this.site,candidate,authorize,()=>{dispatched=true;});
       const source=media.parse(row);
       this.generations.set(source.id,source);
-      return {resource:key,saved:false,private_copy:true,size,...playback(source,'image')};
+      const ready:Ready={resource:key,saved:false,private_copy:true,size,reused,...playback(source,'image')};
+      this.ready.set(key,ready);
+      return ready;
     }catch(error){
       if(dispatched)fail('asset_prepare_unconfirmed');
       throw error;

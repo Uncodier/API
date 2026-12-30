@@ -6,6 +6,7 @@ import { observeCompletedTextRequest } from '@/lib/status/text-execution-observa
 import { acceptedUsage } from './accepted-usage';
 import { isAzureInvalidImageError, sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
+import { previewEvent, requestPreview } from '@/lib/services/robot-instance/preview-evidence';
 import type { ActOptions, AIProvider, AIAgentExecutorConfig, Message } from './types';
 import { runBoundaryHook, runBoundaryBillingHook, settleCompletion, settleUncertainRequest } from './boundary';
 
@@ -90,8 +91,17 @@ export abstract class ModelTransport {
       }, boundary.signal);
     }
     if (beforeDispatch) await beforeDispatch(request);
-    return this.client.chat.completions.create(request as any,
-      boundary?.signal ? { signal: boundary.signal } : undefined);
+    const trace=boundary && requestPreview(request.messages);
+    previewEvent(trace,'included_in_provider_request','dispatch');
+    try {
+      const reply=await this.client.chat.completions.create(request as any,
+        boundary?.signal ? { signal: boundary.signal } : undefined);
+      previewEvent(trace,'provider_response','dispatch');
+      return reply;
+    }catch(error){
+      previewEvent(trace,boundary?.signal?.aborted?'cancelled':'provider_error','dispatch');
+      throw error;
+    }
   }
 
   /**

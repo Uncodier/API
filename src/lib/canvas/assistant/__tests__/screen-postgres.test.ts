@@ -6,7 +6,6 @@ import {claimTurn,type ScreenStore} from '../store';
 import {executionOwner,finishTurn,observeTurn} from '../outcome';
 import {getScreenAssistantTools} from '../registry';
 import {executeScreenSession} from '@/app/api/robots/instance/assistant/screen/request-session';
-import {resolveAssistantHistoryModel} from '@/app/api/robots/instance/assistant/history-model';
 import {renderCanvasStage} from '../../../cloud-files/inspect-renderer';
 jest.mock('../../../cloud-files/inspect-renderer',()=>({renderCanvasStage:jest.fn()}));
 jest.mock('../../../services/ai/customer-routing',()=>({
@@ -115,7 +114,6 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
   });
   it('sends a draft image only to the next authorized model step and saves one corrected revision',async()=>{
     const id=await create(db.store()),{session}=await open(ask({screen_context:hint(id)}));
-    process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL=resolveAssistantHistoryModel('instance-assistant').model;
     const jpeg=Buffer.from([255,216,255,217]);
     jest.mocked(renderCanvasStage).mockResolvedValue(jpeg);
     const changes=(color:string)=>[{old_text:'font-size:',new_text:`color:${color};font-size:`}];
@@ -129,17 +127,13 @@ const open=async(s:ReturnType<typeof ask>,store=db.store())=>{
       return {choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[{id:randomUUID(),type:'function',function:{name:'tools',arguments:JSON.stringify(args)}}]}}]};
     });
     jest.mocked(createOpenRouterClient).mockReturnValue({chat:{completions:{create:provider}}} as any);
-    try {
-      await executeScreenSession(session,AbortSignal.timeout(15000));
-      expect(views.map(view=>view.includes('data:image/jpeg;base64,'+jpeg.toString('base64')))).toEqual([false,false,true,false]);
-      expect(views[2]).toContain('at 1.25 s');
-      expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('color:red'),expect.any(Number),expect.any(Number),expect.anything(),expect.any(Array));
-      const {receipt,current}=await session.inspect();
-      expect(receipt).toMatchObject({saved:true,canvas_id:id,version:2});
-      expect(current?.html).toContain('color:blue');
-    }finally{
-      delete process.env.CANVAS_PLATFORM_APPROVED_VISION_MODEL;
-    }
+    await executeScreenSession(session,AbortSignal.timeout(15000));
+    expect(views.map(view=>view.includes('data:image/jpeg;base64,'+jpeg.toString('base64')))).toEqual([false,false,true,false]);
+    expect(views[2]).toContain('at 1.25 s');
+    expect(renderCanvasStage).toHaveBeenCalledWith(expect.stringContaining('color:red'),expect.any(Number),expect.any(Number),expect.anything(),expect.any(Array));
+    const {receipt,current}=await session.inspect();
+    expect(receipt).toMatchObject({saved:true,canvas_id:id,version:2});
+    expect(current?.html).toContain('color:blue');
   },20000);
   it.each(['canvases','contentCreator'])('runs a %s edit through one Assistant and verifies the persisted revision',async host=>{
     const id=await create(db.store()),instance=randomUUID(),node=randomUUID();

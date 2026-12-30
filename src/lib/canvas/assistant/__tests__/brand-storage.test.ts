@@ -2,7 +2,9 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {assetKey,createBrandStorage,digest,moduleNames} from '../brand-storage';
-import {CanvasBrandKit} from '../brand-kit';
+import {CanvasBrandKit,prepareInput} from '../brand-kit';
+import {toolParameters} from '../caption-edit';
+import {fail} from '../contract';
 import {staticRasterSize} from '../../media/static-raster';
 import {compileComponent} from '../components';
 import type {ScreenStore} from '../store';
@@ -55,6 +57,52 @@ it('validates all 24 bundled module images with the same full decoder as the edi
     expect(await staticRasterSize(data,'image/webp',new AbortController().signal)).toBeTruthy();
   }
 });
+it('describes batch selection and rejects malformed or unoffered resources before any copy',async()=>{
+  expect(toolParameters(prepareInput).properties.operation.enum).toContain('prepare_batch');
+  const {kit,upload,check}=await fixture();await kit.read({});
+  for(const fields of [{},{resources:[]},{resource:'brand:logo'},{groups:['all']},{groups:['brand_identity'],site_id:site},
+    {resources:['brand:logo','https://example.invalid/image.png']},{resources:Array(33).fill('brand:logo')}]){
+    await expect(kit.prepare({operation:'prepare_batch',...fields},check)).rejects.toMatchObject({code:'invalid_input'});
+  }
+  await expect(kit.prepare({operation:'prepare_batch',resources:['brand:logo','brand:icon']},check)).rejects.toMatchObject({code:'forbidden'});
+  expect(upload).not.toHaveBeenCalled();
+});
+it('expands identity and all 24 modules once, deduplicates overlap and reuses confirmed results',async()=>{
+  const {store}=await fixture();
+  const sources=new Map<string,Record<string,unknown>>();
+  const visual={logo:randomUUID()+'.webp',icon:randomUUID()+'.webp'};
+  store.designTokens=async()=>({modules:true,visual});
+  const rpc=store.rpc;
+  store.rpc=async(name,args)=>name==='canvas_workspace_images'?(args.p_asset_ids as string[]).flatMap(key=>sources.get(key)??[]):rpc(name,args);
+  const copy=jest.fn(async()=>{
+    const id=randomUUID();
+    const row={id,mime:'image/webp',bytes:100,digest:digest(id),object_id:randomUUID(),object_version:'one'};
+    sources.set(id,row);
+    return {row,size:{width:512,height:512},reused:false};
+  });
+  store.brandStorage!.prepare=copy;
+  const kit=new CanvasBrandKit(store,site);await kit.read({});
+  const batch={operation:'prepare_batch',groups:['brand_identity','product_modules'],resources:['brand:logo','module:campaigns']};
+  const check=()=>kit.recheck(true);
+  const result=await kit.prepare(batch,check);
+  expect(result).toMatchObject({status:'ready',created:26,reused:0,saved:false});
+  if(!('items' in result))throw Error('Missing items');
+  expect(result.items).toHaveLength(26);expect(new Set(result.items.map(r=>r.resource)).size).toBe(26);
+  expect(await kit.prepare(batch,check)).toMatchObject({status:'ready',created:0,reused:26});
+  expect(copy).toHaveBeenCalledTimes(26);
+  sources.clear();await expect(kit.prepare(batch,check)).rejects.toMatchObject({code:'stale_selection'});
+});
+it('reports unavailable inputs separately but stops immediately after an uncertain effect',async()=>{
+  const {kit,store,check}=await fixture();await kit.read({});
+  const copy=jest.fn().mockImplementationOnce(()=>fail('asset_unavailable'))
+    .mockImplementationOnce((_site,_candidate,_check,effect)=>{effect();throw Error('ambiguous');});
+  store.brandStorage!.prepare=copy;
+  await expect(kit.prepare({operation:'prepare_batch',resources:['brand:logo']},check)).resolves.toMatchObject({status:'partial',unavailable:['brand:logo']});
+  const batch={operation:'prepare_batch',resources:['module:campaigns','module:leads']};
+  await expect(kit.prepare(batch,check)).rejects.toMatchObject({code:'asset_prepare_unconfirmed'});
+  await expect(kit.prepare(batch,check)).rejects.toMatchObject({code:'forbidden'});
+  expect(copy).toHaveBeenCalledTimes(2);
+});
 it('offers only scoped sources, copies once, verifies bytes and reconciles the same content in a later request',async()=>{
   const {kit,store,check,source,upload}=await fixture();
   await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'forbidden'});
@@ -65,10 +113,11 @@ it('offers only scoped sources, copies once, verifies bytes and reconciles the s
   const ui=compileComponent({recipe:'message',label:'Hello'},kit.tokens);
   expect(ui.html).toContain('Inter,sans-serif');expect(ui.html).toContain('#eeffee');
   const ready=await kit.prepare(prepare,check);
+  if(!('layer' in ready))throw Error('Single result expected');
   expect(ready.saved).toBe(false);expect(ready.layer).toContain(`data-workspace-image="${source.id}:${source.digest}"`);
-  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'forbidden'});
+  await expect(kit.prepare(prepare,check)).resolves.toMatchObject({marker:ready.marker,reused:true});
   const other=new CanvasBrandKit(store,site);await other.read({});
-  await expect(other.prepare(prepare,()=>other.recheck(true))).resolves.toMatchObject({marker:ready.marker});
+  await expect(other.prepare(prepare,()=>other.recheck(true))).resolves.toMatchObject({marker:ready.marker,reused:true});
   expect(upload).toHaveBeenCalledTimes(1);
 });
 it('resolves the official upload by role, never exposing the underlying filename',async()=>{

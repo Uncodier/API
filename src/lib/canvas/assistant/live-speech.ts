@@ -7,7 +7,7 @@ import { matchesLibraryVideo } from '../media/library-video-signature';
 import { DecoderUnavailable, withCanvasLocalMedia } from '../media/local-decoder';
 import { decodedPcm } from '../media/worker';
 import { fail, ScreenError, uuid } from './contract';
-import { mapSpeech, type workspaceClip } from './timed-captions';
+import { audioCaptionCues, mapSpeech, type workspaceClip } from './timed-captions';
 import type { ScreenStore } from './store';
 
 const video=z.object({id:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),mime:z.enum(['video/mp4','video/webm']),
@@ -56,7 +56,7 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
     const pcm=decodedPcm(wav),duration=Math.ceil(pcm.length/32);
     if(duration>to-from || to-from-duration>50)fail('audio_decode_failed');
     if(pcm.every(b=>b===0))fail('no_audio');
-    return {wav,duration,inMs:clip.inMs+from-clip.mediaOffsetMs};
+    return {wav,pcm,duration,inMs:clip.inMs+from-clip.mediaOffsetMs};
   }).catch(e=>{
     if(e instanceof ScreenError)throw e;
     fail(e instanceof DecoderUnavailable?'decoder_unavailable':'audio_decode_failed');
@@ -81,9 +81,14 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
       if(!text || text.includes('\0') || Buffer.byteLength(text)>12000)fail('transcription_unconfirmed');
       return {mode,text,recheckSource} as const;
     }
-    const lines=mapSpeech(result.segments,{...clip,inMs:audio.inMs},audio.duration);
+    const timeline={...clip,inMs:audio.inMs};
+    // A malformed segment response is not a plain Gear transcript. Reject it.
+    const timing=result.segments===undefined?'estimated_audio':'provider_segments';
+    const lines=timing==='estimated_audio'?audioCaptionCues(result.text,audio.pcm,timeline)
+      :mapSpeech(result.segments,timeline,audio.duration);
     options.step?.('speech');
-    return {mode,lines,recheckSource} as const;
+    const output={saved:false,layer_id:clip.id,timing,items:lines.map(({from,to,text})=>({timeline_from_ms:from,timeline_to_ms:to,text}))};
+    return {mode,lines,output,recheckSource} as const;
   } catch(e) {
     if(isInsufficientCreditsError(e))fail('insufficient_credits');
     if(e instanceof ScreenError && e.code==='timing_unavailable')throw e;
