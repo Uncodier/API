@@ -22,8 +22,14 @@ it('keeps user prose out of the speech execution and retry boundaries', () => {
   const native = read(join(operations,'native.ts'));
   const card = read(join(operations,'session.ts'));
   // Literal title and URL selection is separate from interpreting speech intent.
-  const handlers = [native.slice(native.indexOf('function canTranscribe(')),
-    card.slice(card.indexOf('async transcribe('),card.indexOf('hasMediaSample()')),
+  const readiness = native.indexOf('function speechState(');
+  const transcribe = card.indexOf('async transcribe(');
+  const end = card.indexOf('hasMediaSample()', transcribe);
+  expect(readiness).toBeGreaterThanOrEqual(0);
+  expect(native.indexOf('async function transcribe(')).toBeGreaterThan(readiness);
+  expect(transcribe).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(transcribe);
+  const handlers = [native.slice(readiness), card.slice(transcribe, end),
     read(join(operations,'speech-retry.ts'))];
   for (const handler of handlers) {
     expect(handler.length).toBeGreaterThan(100);
