@@ -18,9 +18,15 @@ const getPlan = jest.fn<AsyncMock>();
 const spawn = jest.fn<AsyncMock>();
 const originalEnv = process.env;
 let continuationArgs: Parameters<typeof continuation>;
-jest.unstable_mockModule('workflow', () => ({ getStepMetadata: () => ({ attempt:1, stepId:'gear-test-step' }), RetryableError, sleep: async (until: Date) => {
-  jest.spyOn(Date, 'now').mockReturnValue(until.getTime() + 1);
-} }));
+jest.unstable_mockModule('workflow', () => ({
+  getStepMetadata: () => ({ attempt: 1, stepId: 'gear-test-step' }),
+  createHook: () => { throw new Error('Gear cannot start a Desktop hook'); },
+  getWorkflowMetadata: () => { throw new Error('Unexpected Desktop step'); },
+  RetryableError,
+  sleep: async (until: Date) => {
+    jest.spyOn(Date, 'now').mockReturnValue(until.getTime() + 1);
+  },
+}));
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({ supabaseAdmin: { from: (table: string) => db.from(table) } }));
 jest.unstable_mockModule('@/lib/services/robot-instance/assistant-executor', () => ({ executeAssistantStep: model }));
 jest.unstable_mockModule('scrapybara/tools', () => ({ tool: jest.fn() }));
