@@ -21,7 +21,7 @@ export const surfaces = {
   legacy: ['create_secret','save_on_memory','get_memories','social_media_publish'],
   summary: ['hr_jobs','hr_applications','hr_candidates','hr_interviews','hr_offers',
     'sales_contracts','sales_contract_review','sales_contract_draft','sales_contract_billing'],
-  live: ['hr_employees','hr_contracts','hr_attendance','hr_corrections','configure_email','configure_whatsapp',
+  live: ['apply_for_job','hr_employees','hr_contracts','hr_attendance','hr_corrections','configure_email','configure_whatsapp',
     'create_account','verify_account','instance_project','use_composio_tools','connector_gateway','request_technical_support'],
   resource: ['list_canvases','resolve_canvas_by_title','read_screen_context','read_canvas','verify_canvas_revision',
     'read_canvas_media_references','preview_canvas','preview_canvas_storyboard','inspect_canvas_composition',

@@ -123,6 +123,21 @@ it('uses ordinary permissions before discovery and execution, including revocati
   expect(write.execute).toHaveBeenCalledTimes(1);
 });
 
+it('distinguishes absent live operations from revoked permissions without exposing schemas',async()=>{
+  const action={...scope,instanceId:randomUUID(),actionId:randomUUID()};
+  const inspect=jest.fn(async()=>[definition('read_canvas')]);
+  const request={...action,adapter:canvasResource,inspect,restricted:()=>false};
+  const [router]=routeTools(bindRequestTools(action,request),scope);
+  for(const action of ['describe','call']){
+    const output=await router.execute({action,name:'read_canvas_media_references',args:'{}'});
+    expect(output).toMatchObject({success:false,executed:false,effectStarted:false,code:'TOOL_NOT_IN_CURRENT_CONTEXT'});
+    expect(output).not.toHaveProperty('parameters');
+  }
+  jest.mocked(loadToolScreenAccess).mockResolvedValue({isAdmin:false,blockedScreens:['assets']});
+  expect(await router.execute({action:'describe',name:'read_canvas_media_references'})).toMatchObject(denied);
+  expect(inspect).toHaveBeenCalledTimes(2);
+});
+
 it('never converts JSON, custom definitions or another action into host authority', async () => {
   const action = { ...scope, instanceId: randomUUID(), actionId: randomUUID() };
   const tool = definition('read_canvas');

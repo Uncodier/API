@@ -11,7 +11,7 @@ jest.mock('../inbound-command-idempotency', () => ({ claimInboundCommand: (...a:
 jest.mock('../command-runtime', () => ({ commandService: { submitCommand: (...a: any[]) => submitCommand(...a) },
   getCommandDbUuid: (...a: any[]) => getCommandDbUuid(...a), waitForCommandCompletion: (...a: any[]) => waitForCommandCompletion(...a) }));
 jest.mock('@/lib/agentbase', () => ({ CommandFactory: { createCommand: (c: any) => c } }));
-jest.mock('@/lib/services/customer-support-tool-catalog', () => ({ buildCustomerSupportTools: () => [], supportNativeDefinitions: () => [] }));
+jest.mock('@/lib/services/customer-support-tool-catalog', () => ({ buildCustomerSupportTools: () => [], messageNativeDefinitions: () => [] }));
 jest.mock('../agent-data', () => ({ isValidUUID: (v: unknown) => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v) }));
 jest.mock('../cors', () => ({ corsHeaders: () => ({}) }));
 import { generateSupportReply } from '../generate';

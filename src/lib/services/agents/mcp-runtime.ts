@@ -2,7 +2,7 @@ import { boundMemberActor, pendingMemberActor, hasMemberSession } from '@/lib/co
 import { activeAssignments, type AgentHost } from './mcp-assignments';
 import { memberDefinitions, memberOnly, requiresWorkspaceAdmin } from './mcp-catalog';
 import { hasMcpNativeTool, resolveMcpNativeToolName } from '@/lib/agentbase/agents/toolEvaluator/executor/mcpNativeTools';
-import { supportNativeDefinitions } from '../customer-support-tool-catalog';
+import { messageNativeDefinitions } from '../customer-support-tool-catalog';
 import { getCommerceReservationsPolicy, getCustomerSupportPolicies } from '@/app/api/agents/customerSupport/support-policies';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { isChannelConnectorDefinition } from '@/lib/connectors/channel-tool-names';
@@ -45,7 +45,7 @@ export async function configureMessageTools(command: Message, host: Host) {
       const member = actor;
       if (member || host === 'support' || host === 'chat') {
         const active = await allowedNames(siteId, agentId, host, command, member);
-        const definitions = supportNativeDefinitions(siteId);
+        const definitions = messageNativeDefinitions(siteId);
         const extras = member && [...active].some(memberOnly)
           ? (await memberDefinitions(siteId, member)).filter(tool => active.has(tool.name)) : [];
         // Keep the original channel tools direct. Bound the extra schema cost;
@@ -103,13 +103,13 @@ export async function executeAssignedTool(commandId: string | undefined, siteId:
   }
   // Expanded capabilities always use the native router's validation and scope guards.
   if (!active.has(name) || requiresWorkspaceAdmin(name)) throw denied();
-  const definitions = member && memberOnly(name) ? await memberDefinitions(siteId, member) : supportNativeDefinitions(siteId);
+  const definitions = member && memberOnly(name) ? await memberDefinitions(siteId, member) : messageNativeDefinitions(siteId);
   const tool = definitions.find(t => t.name === name);
   if (!tool?.execute || !args || Array.isArray(args) || typeof args !== 'object') throw denied();
   if (['site_id','siteId'].some(key => args[key] != null && args[key] !== siteId)) throw denied();
   if (memberOnly(name) && ['user_id','userId'].some(key => args[key] != null && args[key] !== member)) throw denied();
   const input = { ...args };
-  if (name !== 'read_document') {
+  if (name !== 'read_document' && name !== 'apply_for_job') {
     input.site_id = siteId;
     if (!memberOnly(name)) input.command_id = commandId;
   }

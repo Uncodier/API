@@ -149,8 +149,97 @@ it.each(['new task','private followup','revoked'])('ordinary Ask with prior priv
   expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
 });
 
+it.each(['read','new draft','repeat','mismatch'])('handles inspection before loading a listed Canvas: %s',async mode=>{
+  db.state.canCreate=true;
+  db.listing.push({canvas_id:db.canvas,title:db.title,head_version:1});
+  const audit=observeDispatches(provider);
+  const target={canvas_id:db.canvas,version:1};
+  const inspect='inspect_canvas_composition';
+  const replies:any[]=[];
+  provider.mockImplementation(({messages})=>{
+    const last=messages.at(-1);
+    if(last.role==='user')return nativeBatch(['list_canvases',{}]);
+    const reply=JSON.parse(last.content);replies.push(reply);
+    if(reply.name==='list_canvases')return nativeBatch([inspect,target]);
+    if(replies.length===2 && reply.result?.error?.code==='canvas_review_read_required'){
+      if(mode==='new draft')return nativeBatch([inspect,{html:'<main class="cv-stage" data-cv-runtime="1" data-width="640" data-height="480" data-duration-ms="5000"><b>New storyboard</b></main>'}]);
+      return nativeBatch([mode==='repeat'?inspect:'read_canvas',target]);
+    }
+    if(reply.name==='read_canvas')return nativeBatch([inspect,{...target,version:mode==='mismatch'?2:1}]);
+    return {choices:[{finish_reason:'stop',message:{role:'assistant',content:'Composition checked.'}}]};
+  });
+  const wire=await (await ask(mode==='new draft'?'Review a new draft instead of editing the previous Canvas.':`Inspect the composition of ${db.title}.`)).text();
+  expect(replies[1]).toMatchObject({name:inspect,success:false,result:{error:{code:'canvas_review_read_required',message:expect.stringContaining('read_canvas')}}});
+  if(mode==='read'||mode==='new draft'){
+    if(mode==='read')expect(replies.slice(2)).toMatchObject([{name:'read_canvas',success:true},{name:inspect,success:true,result:{output:{draft:false,version:1}}}]);
+    else {
+      expect(replies.slice(2)).toMatchObject([{name:inspect,success:true,result:{output:{draft:true}}}]);
+      expect(db.rpc.mock.calls.some(([n])=>n==='canvas_snapshot')).toBe(false);
+    }
+    expect(wire).toContain('event: completed');
+    expect(wire).toContain('Composition checked.');
+  }else{
+    expect(wire).toContain('event: error');
+    expect(wire).toContain(mode==='repeat'?'canvas_review_read_required':'stale_selection');
+    expect(provider).toHaveBeenCalledTimes(mode==='repeat'?3:4);
+  }
+  audit.verify();
+  expect(db.insertAction).toHaveBeenCalledTimes(1);
+  expect(db.rpc.mock.calls.some(([n])=>n==='write_native_canvas'||n==='claim_native_canvas_audio')).toBe(false);
+});
+
 it('runs the original caption and animation request through ordinary Ask and one paid tool call',async()=>{
   await exerciseEditorSpeech(db,siteId,instanceId,provider);
+});
+
+it('describes speech from Robots and recovers a premature retry without a screen denial or debit',async()=>{
+  db.history.push(`Add captions to ${db.title}.`);
+  const name='transcribe_canvas_video', replies:any[]=[];
+  observeDispatches(provider);
+  provider.mockImplementation(({messages})=>{
+    const last=messages.at(-1);
+    if(last.role==='user'){
+      const batch=nativeBatch([name,{}]);
+      batch.choices[0].message.tool_calls[0].function.arguments=JSON.stringify({action:'describe',name});
+      return batch;
+    }
+    const reply=JSON.parse(last.content);replies.push(reply);
+    if(replies.length===1)return nativeBatch([name,{operation:'retry',mode:'classic'}]);
+    if(reply.result?.error?.code==='canvas_read_required')return nativeBatch(['resolve_canvas_by_title',{title:db.title}]);
+    if(reply.name==='resolve_canvas_by_title')return nativeBatch(['read_canvas',{canvas_id:reply.result.output.canvas_id,version:reply.result.output.head_version}]);
+    return {choices:[{finish_reason:'stop',message:{role:'assistant',content:'Read complete.'}}]};
+  });
+  const wire=await (await ask('No se logró en la anterior, rehazla')).text();
+  expect(wire).toContain('Read complete.');
+  expect(replies).toMatchObject([{success:true,name,description:expect.stringContaining('resolve_canvas_by_title')},
+    {success:false,result:{error:{code:'canvas_read_required'}}},{name:'resolve_canvas_by_title'},
+    {name:'read_canvas',result:{output:{html:db.versions[0]}}}]);
+  const logs=(db.published.mock.calls.flat(2) as any[]).filter(t=>t.log_type==='tool_call');
+  expect(logs[0]).toMatchObject({tool_name:'tools',tool_args:{action:'describe'},details:{described_tool:name}});
+  expect(logs[1].details.error_code).toBe('canvas_read_required');
+  for(const value of [db.token,db.title,db.canvas,db.sourceMarker,db.asset])expect(JSON.stringify(logs)).not.toContain(value);
+  expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  expect(db.rpc.mock.calls.some(([n])=>n==='claim_native_canvas_audio'||n==='inspect_native_canvas_retry')).toBe(false);
+});
+
+it('reports the earlier debit through ordinary Robots without another provider call or save',async()=>{
+  db.history.push(`Add captions to ${db.title}.`);
+  // A valid binding is enough for reconciliation. No download should start.
+  db.installVideo(randomBytes(2048));
+  const dispatch=db.rpc.getMockImplementation()!;
+  db.rpc.mockImplementation(async(name,args)=>name==='inspect_native_canvas_retry'
+    ? {data:'charged',error:null} : dispatch(name,args));
+  provider.mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas,version:1}]))
+    .mockResolvedValueOnce(nativeBatch(['transcribe_canvas_video',{operation:'retry',mode:'bold'}]));
+  const wire=await (await ask('Rehazla')).text();
+  expect(wire).toContain('speech_retry_charged');expect(wire).toContain('recorded debit');
+  expect(wire).not.toContain('TOOL_SCREEN_ACCESS_DENIED');
+  expect(db.rpc.mock.calls.filter(([n])=>n==='inspect_native_canvas_retry')).toHaveLength(1);
+  expect(db.rpc.mock.calls.some(([n])=>n==='claim_native_canvas_audio'||n==='write_native_canvas')).toBe(false);
+  expect(provider).toHaveBeenCalledTimes(3);expect(globalThis.fetch).not.toHaveBeenCalled();
+  expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  expect(setUserMessageStatus).toHaveBeenCalledWith(db.state.actionId,'failed',0,undefined,undefined,permits[0]);
 });
 
 it.each(['timed edit','read only','uncertain journal','revoked after commit'] as const)('ordinary signed-in Ask: %s',async mode=>{

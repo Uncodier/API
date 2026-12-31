@@ -1,4 +1,5 @@
 import { readDocumentTool } from '@/app/api/agents/tools/read_document/assistantProtocol';
+import { applyForJobTool } from '@/lib/hr/apply-for-job';
 import { TASK_DEDUPLICATION_KEY_DESCRIPTION } from '@/app/api/agents/customerSupport/support-policies';
 import { calendarBlocksTool } from "@/app/api/agents/tools/calendar_blocks/assistantProtocol";
 import { calendarsTool } from "@/app/api/agents/tools/calendars/assistantProtocol";
@@ -455,6 +456,11 @@ export function supportNativeDefinitions(siteId?: string | null): CustomerSuppor
     schedulingTool(scopedSiteId || ""),
     checkoutTool(scopedSiteId),
   ];
+}
+
+// Link handoffs belong to assigned text conversations, never generic MCP or Voice.
+export function messageNativeDefinitions(siteId?: string): CustomerSupportToolDefinition[] {
+  return [...supportNativeDefinitions(siteId), applyForJobTool(siteId)];
 }
 
 export function buildCustomerSupportTools(siteId?: string | null): CustomerSupportToolRegistration[] {

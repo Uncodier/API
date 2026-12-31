@@ -17,6 +17,7 @@ export type ToolCategory =
 export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   hr_employees: 'hr',
   hr_jobs: 'hr',
+  apply_for_job: 'hr',
   hr_applications: 'hr',
   hr_candidates: 'hr',
   hr_interviews: 'hr',

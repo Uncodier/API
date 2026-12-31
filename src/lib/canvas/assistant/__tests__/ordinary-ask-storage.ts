@@ -15,7 +15,7 @@ export function askStorage(siteId: string, instanceId: string) {
   const listing:{canvas_id:string;title:string;head_version:number}[]=[];
   const versions = [source], instance = {id:instanceId,site_id:siteId,user_id:actor,status:'running'};
   const auth = {getUser: jest.fn(async (bearer: string) => ({data:{user:bearer === token ? {id:actor,role:'authenticated',is_anonymous:false} : null},error:null}))};
-  const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, owner:false, blockedScreens:[] as string[]};
+  const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, owner:false, canCreate:false, blockedScreens:[] as string[]};
   const saved = {saved:true,changed:true,canvas_id:canvas,version:2,editor_path:`/canvas/${canvas}?version=2`};
   const published = jest.fn(async (_record: unknown) => ({error:null}));
   const insertAction = jest.fn(async (row: any) => {
@@ -82,7 +82,7 @@ export function askStorage(siteId: string, instanceId: string) {
       case 'canvas_workspace_videos':return clip && args.p_asset_ids?.[0]===asset ? ok([clip.info]):denied;
       case 'claim_native_canvas_audio':return clip && args.p_action_id===state.actionId && digest(args.p_owner)===state.ownerHash
         && args.p_canvas_id===canvas && args.p_version===1 ? ok({claimed:true,operation_id:randomUUID()}):denied;
-      case 'canvas_collection': return ok({permissions:{insert:false,update:true},items:listing,next_cursor:null});
+      case 'canvas_collection': return ok({permissions:{insert:state.canCreate,update:true},items:listing,next_cursor:null});
       case 'native_canvas_title': return ok(args.p_title === title ? [{canvas_id:canvas,title,head_version:versions.length}] : []);
       case 'canvas_snapshot': {
         const version = args.p_version ?? versions.length, html = versions[version-1];

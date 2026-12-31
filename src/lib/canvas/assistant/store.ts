@@ -4,7 +4,6 @@ import { createClient } from '@supabase/supabase-js';
 import { assertAppsPublicKey } from '@/lib/database/apps-public-key';
 import { dbResult, fail, ScreenError, uuid, type Submission } from './contract';
 import type { BindingAttestation } from '../media/binding-challenge';
-import type { PriorAttempt } from './speech-retry';
 import { downloadVideoParts } from './video-download';
 import { createBrandStorage, type BrandStorage } from './brand-storage';
 
@@ -13,7 +12,6 @@ export interface ScreenStore {
   verify(): Promise<void>;
   designTokens?(site:string):Promise<unknown>;
   brandStorage?:BrandStorage;
-  previousAttempt?(site:string,instance:string,action:string):Promise<PriorAttempt|undefined>;
   downloadVideo?(key:string,size:number,signal:AbortSignal):Promise<Uint8Array>;
   attestBindings?(args: BindingAttestation): Promise<boolean>;
   rpc(name:string, args:Record<string,unknown>): Promise<any>;
@@ -56,18 +54,6 @@ export async function delegatedStore(request:Request):Promise<ScreenStore> {
       if(settings.error || identity.error)return;
       return {...Object.fromEntries(Object.entries(settings.data??{}).filter(([,value])=>value!=null)),
         official:identity.data?.logo_url,modules:identity.data?.name==='Makinari' && /^https?:\/\/(?:www\.|app\.)?makinari\.com\/?$/i.test(identity.data?.url??'')};
-    },
-    previousAttempt:async(site,instance,action)=>{
-      // Do not filter out intervening turns, other actors or uncertain results.
-      const {data,error}=await db.from('instance_logs')
-        .select('id,user_id,protected:details->>lead_bulk_user_session,status:details->>status,fingerprint:details->>tool_retry_fingerprint,legacy:details->>canvas_retry_fingerprint')
-        .eq('site_id',site).eq('instance_id',instance).eq('log_type','user_action').eq('trusted_user_action',true)
-        .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(2);
-      if(error || data?.length!==2 || data[0].id!==action || data[0].user_id!==actor)return;
-      const prior=data[1];
-      const fingerprint=prior.fingerprint??prior.legacy;
-      if(prior.user_id!==actor || prior.protected!=='true' || prior.status!=='failed' || typeof fingerprint!=='string')return;
-      return {id:prior.id,fingerprint};
     },
     downloadVideo:async(path,size,signal)=>{
       if(!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/[a-f0-9]{64}\.(mp4|webm)$/.test(path))fail('asset_unavailable');

@@ -9,9 +9,9 @@ import { listMcpCatalog, pickerDefinitions } from '../../workflow-robot/mcp-cata
 import { getAssistantToolDefinitions } from '@/app/api/robots/instance/assistant/assistant-tools';
 
 const mockRead = jest.fn(), mockMember = jest.fn(), mockExecute = jest.fn(), mockAccess = jest.fn();
-const mockSession = jest.fn(), mockAdmin = jest.fn();
+const mockSession = jest.fn(), mockAdmin = jest.fn(), mockRpc = jest.fn();
 const mockNames = ['leads','deals','campaigns','segments','assets'];
-jest.mock('@/lib/database/supabase-client', () => ({supabaseAdmin: {from: (table: string) => ({
+jest.mock('@/lib/database/supabase-client', () => ({supabaseAdmin: {rpc: (...args: unknown[]) => mockRpc(...args), from: (table: string) => ({
   select() { return this; }, eq() { return this; }, abortSignal() {return this;},
   then(resolve: any) { return resolve({data: mockRead(table)}); }, maybeSingle: () => ({data: mockRead(table)}),
 })}}));
@@ -69,6 +69,24 @@ it('includes every Workflow name, never exposing executable definitions or dupli
   expect(catalog.find(t => t.name === 'create_site_secret')).toMatchObject({memberOnly:true,adminOnly:true});
   expect(catalog.find(t => t.name === 'record')).toMatchObject({ownerOnly:true});
   expect(catalog.find(t => t.name === 'leads')).toMatchObject({memberOnly:true,actions:['list']});
+  expect(catalog.find(t => t.name === 'apply_for_job')).toMatchObject({category:'hr',memberOnly:false,actions:['list','apply']});
+});
+
+it.each(['support','chat'] as const)('allows public job handoffs in assigned %s only and honors revocation',async host=>{
+  const message = command();
+  let grants = [row('apply_for_job'),row('hr_jobs')];
+  mockRead.mockImplementation(table => table === 'commands' ? JSON.parse(JSON.stringify(message)) : grants);
+  mockRpc.mockReturnValue({abortSignal: async () => ({data:{slug:'acme',jobs:[]}})});
+  await configureMessageTools(message,host);
+  expect(message.tools.map(t=>t.function.name)).toContain('apply_for_job');
+  expect(message.tools.map(t=>t.function.name)).not.toContain('hr_jobs');
+  const list = (extra={}) => executeAssignedTool(commandId,siteId,'apply_for_job',{action:'list',...extra});
+  await expect(list({site_id:randomUUID()})).rejects.toThrow();
+  await expect(list()).resolves.toMatchObject({success:true,jobs:[]});
+  expect(mockRpc).toHaveBeenCalledWith('agent_job_openings',{p_site:siteId});
+  grants = [];
+  await expect(list()).rejects.toThrow();
+  expect(mockRpc).toHaveBeenCalledTimes(1);
 });
 
 it('only offers compatible definitions, never grants a member operation to a public caller', async () => {

@@ -110,7 +110,8 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       const code = result?.result?.error?.code ?? result?.error?.code ?? result?.code;
       // A scoped denial before dispatch exposes no result. It neither grants
       // access nor cancels the independent calls already in this batch.
-      const rejected = (code === 'TOOL_SCREEN_ACCESS_DENIED' || code === 'TOOL_SCREEN_ACCESS_UNAVAILABLE') && result?.executed === false &&
+      const rejected = (code === 'TOOL_SCREEN_ACCESS_DENIED' || code === 'TOOL_SCREEN_ACCESS_UNAVAILABLE' ||
+        code === 'TOOL_NOT_IN_CURRENT_CONTEXT') && result?.executed === false &&
         (result.effectStarted === false || result.error?.effectStarted === false);
       const deniedRead = operation === 'read' && result?.result?.ok === false && code === 'forbidden';
       if (ordinary && (rejected || deniedRead)) return result;

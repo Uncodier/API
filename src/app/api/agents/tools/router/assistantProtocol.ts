@@ -196,7 +196,13 @@ export function toolsRouterTool(definitions: NativeTool[], scope?: ToolScreenSco
             if (target) return denied();
           }
         }
-        if (binding && !byName.has(target!)) return denied();
+        if (binding && !byName.has(target!)) {
+          // Only distinguish a missing dynamic operation after both screen
+          // admission and successful inspection of this live request's catalog.
+          if (local !== 'target' || !permitted(target!) || isBoundRead(target!)) return denied();
+          return {success:false,executed:false,effectStarted:false,code:'TOOL_NOT_IN_CURRENT_CONTEXT',
+            error:{code:'TOOL_NOT_IN_CURRENT_CONTEXT',message:'This operation is not available in the current resource state. Use action="list" for available operations and check prerequisites. Do not infer a screen restriction or ask the user to switch screens.'}};
+        }
         unfilteredToolIndex = [...resolved.map(summary), ...(local ? [] : nativeIndex)];
       }
       const discoveryIndex = () => {

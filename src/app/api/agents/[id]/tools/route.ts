@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { loadToolScreenAccess } from '@/app/api/agents/tools/router/screen-access';
 import { readAssignments, writeAssignments } from '@/lib/services/agents/mcp-assignments';
 import { agentCatalog } from '@/lib/services/agents/mcp-catalog';
+import { managedTools } from '@/lib/services/agents/managed-tools';
 import { readCatalogJson, CatalogBodyTooLargeError } from '@/lib/services/catalog-search/request-body';
 
 const uuid = z.string().uuid();
@@ -41,7 +42,8 @@ async function handle(request: Request, context: Context, save: boolean) {
       await writeAssignments(scope, user.id, changes);
     }
     const enabled = new Set((await readAssignments(scope)).filter(row => row.active === true).map(row => row.tool_name));
-    return Response.json({ success: true, tools: catalog.map(t => ({ ...t, active: enabled.has(t.name) })) }, { headers });
+    return Response.json({ success: true, tools: catalog.map(t => ({ ...t, active: enabled.has(t.name) })),
+      ...(!save && { managedTools: managedTools(catalog) }) }, { headers });
   } catch (error) {
     if (error instanceof CatalogBodyTooLargeError) return failure(413, 'Request too large.');
     if (error instanceof SyntaxError || error instanceof z.ZodError) return failure(400, 'Invalid tool settings.');

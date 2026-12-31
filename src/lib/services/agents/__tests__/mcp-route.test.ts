@@ -34,7 +34,18 @@ it('requires a verified administrator and scopes the lookup', async () => {
   const result = await GET(req(),context);
   expect(mockAgent).toHaveBeenCalledWith('site_id',site);
   expect(mockAgent).toHaveBeenCalledWith('id',id);
-  expect((await result.json()).tools).toEqual([{name:'checkout',active:true},{name:'leads',active:false}]);
+  const {tools, managedTools} = await result.json();
+  expect(tools).toEqual([{name:'checkout',active:true},{name:'leads',active:false}]);
+  const names = managedTools.map((tool: {name:string}) => tool.name);
+  expect(names).toEqual(expect.arrayContaining(['hr_jobs','hr_applications','read_canvas','CREATE_TASK','CREATE_SALE','analyze_campaign']));
+  expect(names).not.toContain('checkout');
+  expect(names).not.toContain('leads');
+  expect(names).toHaveLength(new Set(names).size);
+  expect(managedTools.find((tool: {name:string}) => tool.name === 'hr_jobs')).toEqual({
+    name:'hr_jobs',label:'HR Jobs',managedBy:'Workspace assistant',
+  });
+  expect((await PATCH(req([{name:'hr_jobs',active:true}]),context)).status).toBe(400);
+  expect(mockSave).not.toHaveBeenCalled();
 });
 it('validates the whole batch and writes exact states in a single upsert', async () => {
   const off = {name:'checkout',active:false};

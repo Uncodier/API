@@ -5,7 +5,7 @@ import { buildCustomerSupportTools } from '@/lib/services/customer-support-tool-
 
 const id = '00000000-0000-4000-8000-000000000001';
 jest.mock('@/lib/agentbase', () => ({ CommandFactory: { createCommand: jest.fn(input => input) } }));
-jest.mock('@/lib/services/customer-support-tool-catalog', () => ({ buildCustomerSupportTools: jest.fn(() => []), supportNativeDefinitions: () => [] }));
+jest.mock('@/lib/services/customer-support-tool-catalog', () => ({ buildCustomerSupportTools: jest.fn(() => []), messageNativeDefinitions: () => [] }));
 jest.mock('../agent-data', () => ({ isValidUUID: () => true }));
 jest.mock('../command-runtime', () => ({
   commandService: { submitCommand: async () => 'command' },

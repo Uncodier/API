@@ -40,6 +40,23 @@ describe('private Canvas composition previews',()=>{
   it('offers previews by default for editable and read-only canvases',async()=>{
     for(const readOnly of [true,false])expect(await open(hint(readOnly)).names()).toContain('preview_canvas');
   });
+  it('distinguishes an unloaded source from a mismatched revision without selecting or rendering it',async()=>{
+    const h=open(), target={canvas_id:id,version:1};
+    await h.call('list_canvases');
+    for(const [name,args] of [['inspect_canvas_composition',target],['preview_canvas',frame],
+      ['preview_canvas_storyboard',{...target,seconds:[0,2]}]] as const){
+      expect(await h.call(name,args)).toMatchObject({ok:false,error:{code:'canvas_review_read_required'}});
+    }
+    expect(h.rpc.mock.calls.some(([name])=>name==='canvas_snapshot')).toBe(false);
+    expect(h.catalog.hasPreview()).toBe(false);
+    expect(await h.call('inspect_canvas_composition',{html})).toMatchObject({ok:true,output:{draft:true}});
+    await h.call('read_canvas',target);
+    for(const mismatch of [{...target,version:2},{...target,canvas_id:other}]){
+      expect(await h.call('inspect_canvas_composition',mismatch)).toMatchObject({ok:false,error:{code:'stale_selection'}});
+    }
+    expect(h.write).not.toHaveBeenCalled();
+    expect(renderCanvasStage).not.toHaveBeenCalled();
+  });
   it('does not let a same-batch writer discard a pending sheet or consume the save',async()=>{
     const h=open(hint());await h.call('read_canvas',{canvas_id:id});
     const writer=await h.get('write_on_canvas');

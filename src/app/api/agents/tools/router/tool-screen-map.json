@@ -22,6 +22,7 @@
     "sales_contract_billing": { "screens": ["salesContracts"], "adminOnly": true, "requiresUser": true, "bindActor": true },
     "hr_employees": { "screens": ["organizationChart"], "adminOnly": true, "requiresUser": true, "bindActor": true },
     "hr_jobs": { "screens": ["recruitment", "hrJobs"], "adminOnly": true, "requiresUser": true, "bindActor": true },
+    "apply_for_job": { "screens": null },
     "hr_applications": { "screens": ["recruitment", "hrApplications"], "adminOnly": true, "requiresUser": true, "bindActor": true },
     "hr_candidates": { "screens": ["recruitment", "hrCandidates"], "adminOnly": true, "requiresUser": true, "bindActor": true },
     "hr_interviews": { "screens": ["recruitment", "hrInterviews"], "adminOnly": true, "requiresUser": true, "bindActor": true },

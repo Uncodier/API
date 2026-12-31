@@ -218,16 +218,16 @@ describe('withRetries', () => {
 describe('setUserMessageStatus', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('settles a live enrolled Ask and its in-flight marker in the same fenced completion without losing effect restrictions',async()=>{
+  it.each(['completed','failed'] as const)('settles a live Ask and its in-flight marker without losing effect restrictions: %s',async status=>{
     const revision=randomUUID();
     const snapshot={respawnCount:0,revision,inFlight:true,inFlightKind:'turn',turnId:randomUUID(),inFlightSince:new Date().toISOString(),
       execution:{executionMode:'direct',callerSource:'interactive'},uncertainToolEffect:true,toolObservations:[{outcome:'unknown'}]};
     const details={status:'running',plan_control_session:true,assistant_recovery:snapshot};
     const update=createChain({data:{id:'log'}});
     (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(update);
-    expect(await setUserMessageStatus('log','completed',0,undefined,undefined,snapshot.turnId)).toBe(true);
+    expect(await setUserMessageStatus('log',status,0,undefined,undefined,snapshot.turnId)).toBe(true);
     const saved=update.update.mock.calls[0][0].details;
-    expect(saved).toMatchObject({status:'completed',assistant_recovery:{inFlight:false,uncertainToolEffect:true,toolObservations:snapshot.toolObservations}});
+    expect(saved).toMatchObject({status,assistant_recovery:{inFlight:false,uncertainToolEffect:true,toolObservations:snapshot.toolObservations}});
     expect(saved.assistant_recovery).not.toHaveProperty('inFlightKind');
     expect(saved.assistant_recovery).not.toHaveProperty('inFlightSince');
     expect(saved.assistant_recovery).not.toHaveProperty('turnId');
@@ -235,16 +235,16 @@ describe('setUserMessageStatus', () => {
     expect(update.eq).toHaveBeenCalledWith('details->assistant_recovery->>revision',revision);
   });
 
-  it.each(['ack lost','not committed','cancelled'])('reconciles only the live completion write: %s', async mode => {
+  it.each(['ack lost','failure ack lost','not committed','cancelled'])('reconciles only the live status write: %s', async mode => {
     const turnId=randomUUID(), revision=randomUUID();
     const details={status:'running',assistant_recovery:{revision,turnId,respawnCount:0,inFlight:true,inFlightKind:'turn',
       execution:{executionMode:'direct',callerSource:'interactive'}}};
     const first=createChain({error:{message:'transport'}}), read=createChain(), second=createChain({data:{id:'log'}});
-    read.maybeSingle.mockImplementation(async () => ({data:{details:mode==='ack lost'?first.update.mock.calls[0][0].details:
+    read.maybeSingle.mockImplementation(async () => ({data:{details:mode.endsWith('ack lost')?first.update.mock.calls[0][0].details:
       {...details,status:mode==='cancelled'?'cancelled':'running'}}}));
     (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(first)
       .mockReturnValueOnce(read).mockReturnValue(second);
-    expect(await setUserMessageStatus('log','completed',0,undefined,undefined,turnId)).toBe(mode!=='cancelled');
+    expect(await setUserMessageStatus('log',mode==='failure ack lost'?'failed':'completed',0,undefined,undefined,turnId)).toBe(mode!=='cancelled');
     expect(second.update).toHaveBeenCalledTimes(mode==='not committed'?1:0);
     if (mode==='not committed') {
       expect(second.update.mock.calls).toEqual(first.update.mock.calls);
@@ -252,14 +252,24 @@ describe('setUserMessageStatus', () => {
     }
   });
 
-  it('refuses an older live completion after a different turn acquired the same generation', async () => {
+  it.each(['completed','failed'] as const)('refuses an older live %s after a different turn acquired the same generation', async status => {
     const snapshot = {respawnCount:0,revision:randomUUID(),inFlight:true,inFlightKind:'turn',turnId:randomUUID(),
       execution:{executionMode:'direct',callerSource:'interactive'}};
     const lookup = createChain({data:{details:{status:'running',assistant_recovery:snapshot}}});
     (supabaseAdmin.from as jest.Mock).mockReturnValue(lookup);
-    expect(await setUserMessageStatus('log','completed',0,undefined,undefined,randomUUID())).toBe(false);
-    expect(await setUserMessageStatus('log','completed',0)).toBe(false);
+    expect(await setUserMessageStatus('log',status,0,undefined,undefined,randomUUID())).toBe(false);
+    expect(await setUserMessageStatus('log',status,0)).toBe(false);
     expect(lookup.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live checkpoint intact when pausing an unconfirmed operation',async()=>{
+    const snapshot={respawnCount:0,revision:randomUUID(),inFlight:true,inFlightKind:'turn',turnId:randomUUID(),
+      execution:{executionMode:'direct',callerSource:'interactive'},uncertainToolEffect:true};
+    const details={status:'running',assistant_recovery:snapshot};
+    const update=createChain({data:{id:'log'}});
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:{details}})).mockReturnValueOnce(update);
+    expect(await setUserMessageStatus('log','paused',0,undefined,undefined,snapshot.turnId)).toBe(true);
+    expect(update.update.mock.calls[0][0].details).toEqual({status:'paused',assistant_recovery:snapshot});
   });
 
   it.each([undefined, 0])('rejects late completion after a recovery pause (generation %s)', async generation => {

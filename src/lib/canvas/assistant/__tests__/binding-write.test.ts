@@ -34,27 +34,21 @@ beforeEach(()=>{
 afterEach(()=>{process.env=savedEnv;jest.restoreAllMocks();});
 
 type Call = {name:string; body?:string; headers:Headers; method:string; url:string; options:RequestInit};
-it('checks only the immediately preceding protected failure with the live user delegation',async()=>{
-  const current={id:randomUUID(),user_id:actor,status:'running'};
-  const prior={id:randomUUID(),user_id:actor,status:'failed',protected:'true',fingerprint:hash('fixture')};
-  let rows:unknown[]=[current,prior];
+it('checks retry evidence only through the scoped RPC with the live user delegation',async()=>{
+  const current=randomUUID(),proof=randomBytes(32).toString('hex');
+  const prior={id:randomUUID(),fingerprint:hash('fixture')};
   const requests:URL[]=[];
-  jest.spyOn(global,'fetch').mockImplementation(async input=>{
+  jest.spyOn(global,'fetch').mockImplementation(async (input,init)=>{
     const url=new URL(String(input));
     if(url.origin!==origin)throw Error('Unexpected destination');
     if(url.pathname==='/auth/v1/user')return json({id:actor,role:'authenticated',is_anonymous:false});
-    requests.push(url);return json(rows);
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${user}`);
+    expect(JSON.parse(String(init?.body))).toEqual({p_site_id:site,p_instance_id:instance,p_action_id:current,p_owner:proof});
+    requests.push(url);return json(prior);
   });
   const store=await delegatedStore(new Request('https://api.example.invalid/screen',{headers:{authorization:`Bearer ${user}`}}));
-  const read=()=>store.previousAttempt!(site,instance,current.id);
-  expect(await read()).toEqual({id:prior.id,fingerprint:prior.fingerprint});
-  expect(requests[0].pathname).toEqual('/rest/v1/instance_logs');
-  expect(Object.fromEntries(requests[0].searchParams)).toMatchObject({site_id:`eq.${site}`,instance_id:`eq.${instance}`,
-    log_type:'eq.user_action',trusted_user_action:'eq.true',order:'created_at.desc,id.desc',limit:'2'});
-  for(const change of [{user_id:randomUUID()},{status:'completed'},{status:'paused'},{protected:'false'},{fingerprint:null}]){
-    rows=[current,{...prior,...change}];expect(await read()).toBeUndefined();
-  }
-  rows=[{...current,id:randomUUID()},prior];expect(await read()).toBeUndefined();
+  expect(await store.rpc('inspect_native_canvas_retry',{p_site_id:site,p_instance_id:instance,p_action_id:current,p_owner:proof})).toEqual(prior);
+  expect(requests.map(u=>u.pathname)).toEqual(['/rest/v1/rpc/inspect_native_canvas_retry']);
 });
 
 async function open(collection=false){

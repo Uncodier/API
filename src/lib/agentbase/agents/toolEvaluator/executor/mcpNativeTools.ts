@@ -4,7 +4,7 @@
  * (which 410s on internal names like "calendars" and "reservations").
  */
 
-import { supportNativeDefinitions } from '@/lib/services/customer-support-tool-catalog';
+import { messageNativeDefinitions, supportNativeDefinitions } from '@/lib/services/customer-support-tool-catalog';
 
 let supportNames: Set<string> | undefined;
 
@@ -21,7 +21,7 @@ const MCP_NATIVE_ALIASES: Record<string, string> = {
 export function resolveMcpNativeToolName(toolName: string): string | null {
   const key = String(toolName || '').trim();
   if (!key) return null;
-  supportNames ??= new Set(supportNativeDefinitions().map(tool => tool.name));
+  supportNames ??= new Set(messageNativeDefinitions().map(tool => tool.name));
   const name = Object.hasOwn(MCP_NATIVE_ALIASES, key) ? MCP_NATIVE_ALIASES[key] : key;
   return supportNames.has(name) ? name : null;
 }

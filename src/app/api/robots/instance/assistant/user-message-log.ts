@@ -157,10 +157,11 @@ export async function setUserMessageStatus(
   if (data.details?.assistant_recovery) {
     const revision = data.details.assistant_recovery.revision;
     if (typeof revision !== 'string') throw new Error('Failed to save the user message status');
-    // Completion of a live creator, not delivery of an enrollment RPC reply,
-    // makes a durable queue row eligible. Never settle a newer in-flight turn.
+    // Settle the owned live turn on a definite result, never on a pause.
+    // Only successful completion makes a creator's queue row eligible.
     let settled;
-    if (status === 'completed' && (expectedTurnId || data.details.assistant_recovery.turnId)) {
+    if ((status === 'completed' && (expectedTurnId || data.details.assistant_recovery.turnId)) ||
+        (status === 'failed' && expectedTurnId)) {
       const {inFlightKind,inFlightSince:_since,turnId,...snapshot}=data.details.assistant_recovery;
       if(!expectedTurnId || turnId !== expectedTurnId || expectedGeneration!==0 || waitingPlanId || snapshot.turnDispatched ||
           !snapshot.inFlight || inFlightKind!=='turn' || snapshot.execution?.executionMode!=='direct' ||
@@ -183,19 +184,19 @@ export async function setUserMessageStatus(
     if (settled) {
       // A live HTTP turn has no SDK retry of this step. Retry only the same
       // fenced status write, never the inference, tool operation or result log.
-      // The new revision is unique to this exact completion attempt.
+      // The new revision is unique to this exact settlement attempt.
       for (let attempt = 0; attempt < 2; attempt++) {
         const write = await Promise.resolve(commit()).catch(() => null);
         if (write && !write.error && write.data?.id === logId) return true;
         const observed = await supabaseAdmin.from('instance_logs').select('details')
           .eq('id',logId).eq('log_type','user_action').eq('trusted_user_action',true).maybeSingle();
-        if (observed.error || !observed.data) throw Error('Failed to verify live completion');
+        if (observed.error || !observed.data) throw Error('Failed to verify live turn status');
         const current = observed.data.details;
-        if (current?.status === 'completed' && current.assistant_recovery?.revision === settled.revision) return true;
+        if (current?.status === status && current.assistant_recovery?.revision === settled.revision) return true;
         if (current?.status !== 'running' || current.assistant_recovery?.revision !== revision ||
             current.assistant_recovery.turnId !== expectedTurnId) return false;
       }
-      throw Error('Failed to confirm live completion');
+      throw Error('Failed to confirm live turn status');
     }
     const { data: saved, error: saveError } = await commit();
     if (saveError || (!saved && expectedGeneration === undefined)) throw new Error('Failed to save the user message status');

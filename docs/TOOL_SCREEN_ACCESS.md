@@ -95,6 +95,10 @@ availability can change during a batch, register a server-created `BoundToolSet`
 in the same array passed to `routeTools`. The `binding` in the screen map reserves
 its names. Only matching descriptors from a fresh `inspect()` are eligible. Keep
 resource checks (RLS, revision, asset permissions and billing) in the handler.
+After successful live catalog inspection and screen admission, a missing
+dynamic operation returns `TOOL_NOT_IN_CURRENT_CONTEXT` without a schema or
+dispatch. Check the current list and prerequisites; this is not evidence of
+a screen denial. Blocked screens and missing grants remain denied.
 Do not add tool-specific dispatch, recovery or continuation branches. Restricted
 discovery is lexical and never forwards a private query to embeddings or connectors.
 

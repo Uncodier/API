@@ -36,6 +36,22 @@ The editor and Workflows share `pickerDefinitions` and `listMcpCatalog`. Use unb
 
 Other Workflow tools require a live authenticated administrator session in an owned private conversation. API-key access alone is insufficient. The UI reports `adminOnly` and `ownerOnly` as applicable. These tools always use the scoped native router, even for a single assignment. The router rechecks the assignment subset, session, screen restrictions, arguments and underlying handler requirements. Assignment is not proof of an instance, credentials, approvals, funds or access to a resource. A host-specific operation can still be unavailable. Do not infer public, voice or connector privileges from this inventory.
 
+### Full editor inventory and public Jobs handoff
+
+GET also returns `managedTools`: name, label and managing context for non-legacy
+tools outside the assignment catalog. These include request-bound native tools
+and internal channel functions. The editor searches both sets. Managed entries
+are informational, not available to PATCH, and never enter runtime discovery by
+virtue of being listed. The catalog does not enumerate connected accounts.
+
+`messageNativeDefinitions` adds the opt-in `apply_for_job` tool to assigned text
+messages only. It is not a Voice or generic MCP registration. Install the web
+repository's `20261231011000_agent_job_openings` migration before activation.
+The server resolves the site after command and assignment checks. The existing
+`NEXT_PUBLIC_APP_URL` must point to the Jobs web origin. `list` finds open jobs;
+`apply` rechecks the public opening and hands off to the candidate-facing form.
+No submission, candidate identity, consent or resume is handled by the tool.
+
 ## Offline evidence (2026-12-29)
 
 AM-05 card redesign: the editor uses the same `SectionCard`, `SkillsSearch` toolbar portal, `QuickNav`, loading and empty states as Makinari Skills. The switch and details button live in the footer. 43 tests passed across four editor and Skills suites, covering 82 cards, search and navigation, individual autosave, reversed response order, all-off, rollback and a site switch. Authenticated visual comparison remains a staging check.

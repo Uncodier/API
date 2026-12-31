@@ -50,7 +50,7 @@ export async function memberDefinitions(siteId: string, userId: string): Promise
 
 export async function agentCatalog() {
   const { getAssistantToolDefinitions } = await import('@/app/api/robots/instance/assistant/assistant-tools');
-  const { supportNativeDefinitions } = await import('../customer-support-tool-catalog');
+  const { messageNativeDefinitions } = await import('../customer-support-tool-catalog');
   const { listMcpCatalog, pickerDefinitions, actionValues, toolLabel } = await import('../workflow-robot/mcp-catalog');
   const definitions = pickerDefinitions(getAssistantToolDefinitions);
   const sources = new Map(definitions.map(t => [t.name, t]));
@@ -58,7 +58,7 @@ export async function agentCatalog() {
     name, label, actions, description: sources.get(name)?.description ?? '', ownerOnly: !!screenPolicy?.siteOwnerOnly,
   }]));
   // Preserve native channel contracts, including any not yet in the workflow picker.
-  for (const {name, description, parameters} of supportNativeDefinitions()) {
+  for (const {name, description, parameters} of messageNativeDefinitions()) {
     catalog.set(name, {name, label: toolLabel(name), description, actions: actionValues(parameters), ownerOnly: false});
   }
   return Array.from(catalog.values(), tool => {
