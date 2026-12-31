@@ -1,4 +1,10 @@
 import type { Capabilities, CatalogModel } from './types';
+import { brainModels } from '@/lib/services/ai/ask-brain';
+
+export function supportsBrain(catalog: CatalogModel[]) {
+  return brainModels.every(id => catalog.some(model => model.id === id &&
+    model.supportedParameters.includes('reasoning') && supportsChatContract(model, ['tools'])));
+}
 
 export type ChatCapability = 'text' | 'summary' | 'vision' | 'tools' | 'structured';
 

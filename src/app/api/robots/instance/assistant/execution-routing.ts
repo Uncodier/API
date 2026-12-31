@@ -3,15 +3,20 @@ import { getExecutionRouting, currentAssistantRouting, withExecutionRouting,
   requiresPlatformInferenceCredits, type ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 
 /** Shared by discovery and admission. Never expose model IDs or probe a provider. */
-export async function supportsAskEffort(routing: ExecutionRoutingReference) {
+export async function askEffortCapability(routing: ExecutionRoutingReference) {
   if (routing.payer === 'customer') {
     const { resolveCustomerDispatch } = await import('@/lib/services/ai/customer-routing');
-    const selected = await resolveCustomerDispatch(routing, 'tools', ['tools']);
-    return selected.supportsReasoning === true;
+    const { defaultAskLevel } = await import('@/lib/services/ai/ask-brain');
+    const selected = await resolveCustomerDispatch(routing, 'tools', ['tools'], defaultAskLevel);
+    return { supported: selected.supportsReasoning === true, brain: !!selected.brain };
   }
   const { isOpenRouterReasoningModel } = await import('@/lib/services/ai/openrouter');
-  const { resolveAssistantHistoryModel } = await import('./history-model');
-  return isOpenRouterReasoningModel(resolveAssistantHistoryModel('instance-assistant').model);
+  const { brainModels } = await import('@/lib/services/ai/ask-brain');
+  return { supported: brainModels.every(isOpenRouterReasoningModel), brain: true };
+}
+
+export async function supportsAskEffort(routing: ExecutionRoutingReference) {
+  return (await askEffortCapability(routing)).supported;
 }
 
 /** Host-only admission, after site authorization. Disabled rollout must not read new tables. */

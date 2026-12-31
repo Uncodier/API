@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as openrouter from '@/lib/services/ai/openrouter';
+import { askPreset } from '@/lib/services/ai/ask-brain';
 import * as chatRequest from '@/lib/services/ai/openrouter-chat-request';
 import { getExecutionRouting } from '@/lib/services/ai/customer-routing';
 import { platformOpenRouterProviderCost } from '@/lib/services/billing/agent-pricing';
@@ -26,6 +27,7 @@ export function loadExecutorRuntime(budget?: typeof import('@/lib/services/robot
       chat: { completions: { create: () => { throw new Error('Unexpected provider I/O'); } } },
     }) },
     '@/lib/services/ai/openrouter-chat-request': chatRequest,
+    '@/lib/services/ai/ask-brain': { askPreset },
     '@/lib/services/ai/customer-routing': { getExecutionRouting },
     '@/lib/services/billing/agent-pricing': { platformOpenRouterProviderCost },
     '@/lib/services/ai/provider-retry-policy': providerRetry,

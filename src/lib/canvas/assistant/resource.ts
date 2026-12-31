@@ -17,11 +17,12 @@ export const canvasResource:ResourceRegistration={
   },
   async open(request,scope,target) {
     const {createNativeCanvasTools}=await import('./native');
-    const catalog=await createNativeCanvasTools(request,{...scope,context:target as AskCanvasContext|undefined});
+    const {reasoningEffort,...toolScope}=scope;
+    const catalog=await createNativeCanvasTools(request,{...toolScope,context:target as AskCanvasContext|undefined});
     return {...catalog,vision:async(route,model,rows)=>{
       if(!catalog.hasMediaSample())return;
       const {privateVisualMessages}=await import('./media-vision');
-      return privateVisualMessages(catalog,route,model,rows);
+      return privateVisualMessages(catalog,route,model,rows,reasoningEffort);
     }};
   },
   notice(receipt) {

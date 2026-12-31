@@ -11,6 +11,7 @@ export interface ResourceSession {
   vision?: ResourceVision;
 }
 export type ResourceScope = {siteId:string; instanceId:string; actorId:string; actionId:string; ownerProof:string;
+  reasoningEffort?: import('../services/ai/ask-brain').AskLevel;
   message:string; signal:AbortSignal; live:{routing:ExecutionRoutingReference; assertActive():Promise<void>}};
 export interface ResourceRegistration {
   binding: string;

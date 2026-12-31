@@ -28,6 +28,8 @@ export interface Step {
   usage?: {
     promptTokens: number;
     completionTokens: number;
+    /** Live Ask only: distinguish a reported zero from the compatibility default. */
+    completionTokensReported?: true;
     totalTokens: number;
     cost?: number;
     cost_details?: Record<string, unknown>;
@@ -76,7 +78,7 @@ export interface ActOptions {
   /** Explicit output reservation, including reasoning; bounded by the host. */
   maxOutputTokens?: number;
   temperature?: number;
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  reasoningEffort?: import('@/lib/services/ai/ask-brain').AskLevel;
   /** Only a host-admitted Ask can opt into forwarding its setting to BYOK. */
   askReasoning?: true;
   verbosity?: 'low' | 'medium' | 'high';

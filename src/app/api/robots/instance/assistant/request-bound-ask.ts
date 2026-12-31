@@ -80,7 +80,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     await assertActive();
     const context = await prepareAssistantContext(instanceId,message,siteId,actorId,[],false,systemPrompt,
       undefined,undefined,undefined,1,contextString,undefined,selectedSkills,undefined,undefined,
-      'direct',routing,undefined,'instance-assistant',{scope});
+      'direct',routing,undefined,'instance-assistant',{scope,reasoningEffort:input.reasoningEffort});
     context.recoveryScope = scope;
     if (input.reasoningEffort) context.executionOptions.reasoningEffort = input.reasoningEffort;
     if (input.askReview) context.askReview = input.askReview;
@@ -96,7 +96,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
     await begin(revision);
     await assertActive();
     const resource = bindResource(request, {siteId, instanceId, actorId, actionId, ownerProof:input.ownerProof,
-      message, signal, live:{routing,assertActive}}, input.context);
+      message, signal, reasoningEffort:input.reasoningEffort, live:{routing,assertActive}}, input.context);
     const tools = resource.inspect;
     if(resource.adapter?.notice)receiptNotice=resource.adapter.notice;
     retryFingerprint = resource.retryFingerprint;

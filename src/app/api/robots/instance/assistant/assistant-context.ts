@@ -1,3 +1,4 @@
+import { loadContextInstance } from './context-instance';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { TOOL_SCHEMA_GUIDANCE } from '@/lib/tools/schema-guidance';
 import { withAssistantRouting } from './execution-routing';
@@ -50,29 +51,14 @@ async function prepareContext(
     executionRouting?: ExecutionRoutingReference,
     orphanPlanId?: string,
     modelProfile?: 'instance-assistant',
-    preparation?: { scope: AssistantRecoveryScope; retry?: true },
+    preparation?: { scope: AssistantRecoveryScope; retry?: true; reasoningEffort?: AssistantContext['executionOptions']['reasoningEffort'] },
   ): Promise<AssistantContext> {
   if (requirementExecution) await requirementExecution.assertActive();
   // Direct workflow starts and recovery snapshots also cross this boundary.
   // Reject before reading conversation history/assets or constructing tools.
   assertNodeContextHasNode(contextString, instanceNodeId);
 
-  let instanceResult = await supabaseAdmin
-    .from('remote_instances')
-    .select('*')
-    .eq('id', instanceId)
-    .single();
-  const isRemoteInstance = !instanceResult.error && Boolean(instanceResult.data);
-  if (instanceResult.error || !instanceResult.data) {
-    if (orphanPlanId) throw new Error('Orphan instance unavailable');
-    console.log(`[Workflow] Instance not found in remote_instances, checking robot_instances: ${instanceId}`);
-    instanceResult = await supabaseAdmin
-      .from('robot_instances')
-      .select('*')
-      .eq('id', instanceId)
-      .single();
-  }
-
+  const { instanceResult, isRemoteInstance } = await loadContextInstance(instanceId, orphanPlanId);
   const { data: instance, error: instanceError } = instanceResult;
 
   if (instanceError || !instance) {
@@ -113,8 +99,8 @@ async function prepareContext(
   let toolsContext = '';
   const routing = getExecutionRouting(siteId);
   const { provider: finalProvider, model: finalModel } = routing?.payer === 'customer'
-    ? { provider: 'openrouter' as const, model: (await resolveCustomerDispatch(routing, 'tools')).modelId }
-    : resolveAssistantHistoryModel(modelProfile);
+    ? { provider: 'openrouter' as const, model: (await resolveCustomerDispatch(routing, 'tools', [], preparation?.reasoningEffort)).modelId }
+    : resolveAssistantHistoryModel(modelProfile, preparation?.reasoningEffort);
 
   if (useAssistantOnly) {
      baseSystemPrompt =

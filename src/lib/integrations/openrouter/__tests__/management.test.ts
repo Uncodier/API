@@ -18,6 +18,26 @@ beforeEach(() => {
   jest.mocked(store.releaseRefresh).mockResolvedValue();
 });
 afterEach(() => { delete process.env.OPENROUTER_CREDENTIAL_ENCRYPTION_KEY; });
+test('requires a compatible account pair for Brain without changing the tools pin', async () => {
+  const current = row();
+  current.catalog[0] = { ...model, supportedParameters: ['tools'] };
+  jest.mocked(store.readConnection).mockResolvedValue(current);
+  const tools = { mode: 'manual' as const, modelId: model.id, brain: true };
+  const input = { operation: 'configure' as const, siteId, expectedRevision: 1, capabilities: { tools } };
+  await expect(mutateConnection(actor, input)).rejects.toMatchObject({ code: 'invalid_model' });
+  for (const id of ['openai/gpt-6.2-sol','openai/gpt-6.3-astra']) {
+    current.catalog.push({ ...model, id, supportedParameters: ['tools','reasoning'] });
+  }
+  current.catalog[0] = model;
+  await expect(mutateConnection(actor, input)).rejects.toMatchObject({ code: 'invalid_model' });
+  expect(store.publishConnection).not.toHaveBeenCalled();
+  current.catalog[0] = { ...model, supportedParameters: ['tools'] };
+  await mutateConnection(actor, input);
+  expect(store.publishConnection).toHaveBeenCalledWith(siteId, actor, 1, expect.objectContaining({
+    capabilities: expect.objectContaining({ tools: expect.objectContaining(tools) }),
+  }));
+});
+
 test('DTO allowlists safe fields, excludes cipher/catalog and key', () => {
   const value = JSON.stringify(connectionDto({...row(),encrypted_credential:apiKey}));
   expect(value).not.toContain(apiKey); expect(value).not.toContain('encrypted_credential'); expect(value).not.toContain('catalog":');

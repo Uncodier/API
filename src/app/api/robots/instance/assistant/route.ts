@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { askLevels, defaultAskLevel } from '@/lib/services/ai/ask-brain';
 import { randomBytes } from 'node:crypto';
 import { parseResourceContext, resourceFields, resourceOwnership, type ResourceContext } from '@/lib/tools/resource-context';
 import { linkedAskRecordIds } from '@/lib/services/robot-instance/ask-record-links';
@@ -47,7 +48,7 @@ const AssistantSchema = z.object({
   tool_overrides: z.record(z.any()).optional(),
   request_id: z.string().min(1).max(200).refine(value => value.trim().length > 0, 'request_id cannot be blank').optional(),
   execution_mode: z.enum(['direct', 'harness']).optional(),
-  reasoning_effort: z.enum(['low','medium','high']).optional(),
+  reasoning_effort: z.enum(askLevels).optional(),
   ...assistantSkillSelectionSchema.shape,
 });
 
@@ -123,7 +124,9 @@ export async function POST(request: NextRequest) {
     if (!selectionSiteId) return NextResponse.json({ error: 'site_id is required' }, { status: 400 });
     const verifiedUserId = principal.userId;
     const catalogUserSession = principal.userSession === true && !principal.internal && executionMode === 'direct' && !providedNodeId && expectedResults === 1;
-    const ordinaryAsk = catalogUserSession && (!system_prompt || system_prompt === 'answer');
+    // A pinned resource has no Brain control. Do not apply a conversation's
+    // preference or the ordinary Ask model pair to that separate destination.
+    const ordinaryAsk = catalogUserSession && parsedBody.resource_context === undefined && (!system_prompt || system_prompt === 'answer');
     let desktop: import('./desktop/protocol').DesktopSession | undefined;
     if (nativeRoute) {
       if (!ordinaryAsk || !verifiedUserId || !providedInstanceId || !request.headers.has('authorization')) {
@@ -328,9 +331,11 @@ export async function POST(request: NextRequest) {
     const eligible = !desktop && liveEligible && verifiedUserId && !recordIds.length && !approvedImport && executionRouting;
     const effortSupported = ordinaryAsk && executionRouting
       ? await supportsAskEffort(executionRouting) : undefined;
+    // Resolve after authorization, without changing the caller's replay digest.
+    if (ordinaryAsk) reasoningEffort ??= defaultAskLevel;
     const askOptions = {
       ...(reasoningEffort && { reasoningEffort }),
-      ...(!desktop && ordinaryAsk && !resourceContext && !recordIds.length && !approvedImport && !connectorIdHint &&
+      ...(!desktop && ordinaryAsk && !recordIds.length && !approvedImport && !connectorIdHint &&
         !customTools.length && !use_sdk_tools && !normalizedToolOverrides &&
         process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),
     };

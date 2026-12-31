@@ -119,6 +119,8 @@ export class AIAgentExecutor extends ModelTransport {
           usage: {
             promptTokens: response.usage?.prompt_tokens || 0,
             completionTokens: response.usage?.completion_tokens || 0,
+            ...(live && Number.isSafeInteger(response.usage?.completion_tokens) && response.usage.completion_tokens >= 0 &&
+              { completionTokensReported: true as const }),
             totalTokens: response.usage?.total_tokens || 0,
             ...(response.usage?.cost !== undefined ? { cost: response.usage.cost } : {}),
             ...(response.usage?.cost_details !== undefined ? { cost_details: response.usage.cost_details } : {}),

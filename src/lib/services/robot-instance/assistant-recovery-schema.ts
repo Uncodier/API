@@ -1,4 +1,5 @@
 import type { RecoveryToolObservation } from './assistant-recovery-context';
+import { isAskLevel } from '../ai/ask-brain';
 import { objectiveCheckpoint, type ObjectiveCheckpoint } from './working-objective';
 import { checkpointHasUnknownToolEffect, interruptedContextHasUnknownToolEffect, observationHasUnknownToolEffect } from './assistant-recovery-tool-effect';
 import { containsRecoveryDataUrl } from './recovery-data-url';
@@ -219,7 +220,7 @@ export function parseRecoveryExecution(value: unknown): AssistantRecoveryExecuti
   if ('modelProfile' in result && result.modelProfile !== 'instance-assistant') throw new RecoveryError('invalid_state');
   if (('reasoningEffort' in result || 'askReview' in result) && (result.executionMode !== 'direct' ||
       result.instanceNodeId || result.agentType || (result.expectedResultsAmount ?? 1) !== 1 ||
-      ('reasoningEffort' in result && !['low','medium','high'].some(level => result.reasoningEffort === level)) ||
+      ('reasoningEffort' in result && !isAskLevel(result.reasoningEffort)) ||
       ('askReview' in result && result.askReview !== 'v1' && result.askReview !== 'v2'))) throw new RecoveryError('invalid_state');
   if ('connectorIdHint' in result && (result.callerSource !== 'interactive' || typeof result.connectorIdHint !== 'string' ||
       !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(result.connectorIdHint))) throw new RecoveryError('invalid_state');

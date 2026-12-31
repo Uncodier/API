@@ -39,7 +39,8 @@ describe('lossless recovery serialization', () => {
     expect(parseRecoveryExecution(ask)).toEqual(ask);
     const pinned = {...ask,reasoningEffort:'high',askReview:'v1'};
     expect(parseRecoveryExecution(pinned)).toEqual(pinned);
-    for (const patch of [{reasoningEffort:'max'}, {askReview:true}, {instanceNodeId:'node'}, {executionMode:'harness'}]) {
+    expect(parseRecoveryExecution({...pinned,reasoningEffort:'astra-max'}).reasoningEffort).toBe('astra-max');
+    for (const patch of [{reasoningEffort:'astra-ultra'}, {askReview:true}, {instanceNodeId:'node'}, {executionMode:'harness'}]) {
       expect(() => parseRecoveryExecution({...pinned,...patch})).toThrow(RecoveryError);
     }
   });

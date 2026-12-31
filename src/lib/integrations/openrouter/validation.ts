@@ -5,6 +5,7 @@ const capabilitySchema = z.object({ mode: z.enum(['automatic', 'manual', 'disabl
   recommendation: z.object({ modelId: modelIdSchema, reason: z.string().max(800), fingerprint: z.string().length(64), createdAt: z.string().datetime(), vendorModels: z.record(z.string().max(80), modelIdSchema) }).strict().optional(),
   verification: z.object({ modelId: modelIdSchema, credentialVersion: z.number().int().positive(), adapterVersion: z.string().max(100), expiresAt: z.string().datetime(), operationId: z.string().uuid(), artifactId: z.string().max(300), providerTag: z.string().regex(/^[a-zA-Z0-9._/-]+$/).max(100) }).strict().optional(),
   embeddingDimensions: z.number().int().min(1).max(65536).optional(),
+  brain: z.boolean().optional(),
 }).strict();
 export const capabilitiesSchema = z.object(Object.fromEntries(CAPABILITIES.map(key => [key, capabilitySchema])) as Record<typeof CAPABILITIES[number], typeof capabilitySchema>).strict();
 const catalogModel = z.object({ id: modelIdSchema, name: z.string().max(300), inputModalities: z.array(z.string()).max(20), outputModalities: z.array(z.string()).max(20), supportedParameters: z.array(z.string()).max(100), contextLength: z.number().positive().nullable(),
@@ -26,7 +27,8 @@ export function parseCapabilities(value: unknown): Capabilities {
   if (!parsed.success) throw new OpenRouterError('invalid_policy', 'Connection policy is invalid');
   return parsed.data as Capabilities;
 }
-const policyInput = z.object({ mode: z.enum(['automatic', 'manual', 'disabled']), modelId: modelIdSchema.nullable().optional(), embeddingDimensions: z.number().int().min(1).max(65536).optional() }).strict();
+const policyInput = z.object({ mode: z.enum(['automatic', 'manual', 'disabled']), modelId: modelIdSchema.nullable().optional(),
+  brain: z.boolean().optional(), embeddingDimensions: z.number().int().min(1).max(65536).optional() }).strict();
 const common = { siteId: z.string().uuid(), expectedRevision: z.number().int().min(0).max(2147483646) };
 export const mutationSchema = z.discriminatedUnion('operation', [
   z.object({ ...common, operation: z.literal('connect'), apiKey: z.string().min(12).max(4096).regex(/^[\x21-\x7e]+$/), consent: z.literal(true), selected: z.boolean().optional() }).strict(),

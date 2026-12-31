@@ -1,3 +1,4 @@
+import { workflowDependencies } from './workflow-dependencies';
 import * as manualReport from '../../manual-step-report';
 import * as cancelTrace from '../../cancellation-trace';
 import * as orphanRecovery from '../../orphan-step-recovery';
@@ -18,7 +19,6 @@ import { assignedPlanSkill, buildStepExecutionPrompt, stepMessages } from '../..
 import * as stepResult from '../../step-result';
 import { attachAssistantStepResult } from '../../requirement-host';
 import { interruptedPauseMessage } from '../../interrupted-pause-policy';
-import { privateAskInstruction } from '../../private-ask-instruction';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 type CancellationModule = typeof import('../../standalone-cancellation');
@@ -122,7 +122,7 @@ export function harness(cancellation?: CancellationModule) {
   const prepareRecoveryStep = jest.fn<AsyncMock>().mockResolvedValue({ ok: true });
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
-      './private-ask-instruction': { privateAskInstruction },
+      ...workflowDependencies({ prepareAssistantContext, bindDirectPromptAgentStep: async () => true }),
       './desktop/steps': {},
       './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
@@ -130,7 +130,6 @@ export function harness(cancellation?: CancellationModule) {
       '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },
       '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
       './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn },
-      './steps': { prepareAssistantContext, bindDirectPromptAgentStep: async () => true },
       './plan-steps': planSteps,
       './persist-and-fail-steps': {
         persistUserMessageStep, completeUserMessageStep, markAssistantFailedStep, pauseUserMessageStep, pauseAssistantForCreditsStep,

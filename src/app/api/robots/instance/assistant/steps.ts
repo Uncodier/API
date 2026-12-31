@@ -15,7 +15,7 @@ export async function prepareAssistantContext(...args: Parameters<typeof prepare
       throw new Error('Assistant preparation scope mismatch');
     }
     await assertAssistantRecoveryActive(scope);
-    args[20] = { scope, retry: true };
+    args[20] = { ...preparation, retry: true };
   }
   return prepareContext(...args);
 }

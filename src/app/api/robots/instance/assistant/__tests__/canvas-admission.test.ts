@@ -35,9 +35,12 @@ it('admits native Canvas on an ordinary direct Ask, without passing credentials 
   expect(details.assistant_owner_hash).toMatch(/^[0-9a-f]{64}$/);
   expect(JSON.stringify(details)).not.toContain(jest.mocked(requestBoundAsk).mock.calls[0][1].ownerProof);
   expect(details).not.toHaveProperty('resource_context');
+  expect(details).not.toHaveProperty('reasoningEffort');
+  expect(jest.mocked(requestBoundAsk).mock.calls[0][1]).not.toHaveProperty('reasoningEffort');
   await (await POST(request({...payload,message:'Move it up',request_id:'new-key'}))).text();
   expect(requestBoundAsk).toHaveBeenCalledTimes(2);
   expect(jest.mocked(requestBoundAsk).mock.calls[1][1].context).toBeUndefined();
+  expect(jest.mocked(requestBoundAsk).mock.calls[1][1].reasoningEffort).toBe('medium');
   expect(start).toHaveBeenCalledTimes(2);
   for (const [index,[,args]] of jest.mocked(start).mock.calls.entries()) {
     const input = jest.mocked(requestBoundAsk).mock.calls[index][1];
@@ -46,6 +49,12 @@ it('admits native Canvas on an ordinary direct Ask, without passing credentials 
     expect(JSON.stringify(args)).not.toContain(input.ownerProof);
     expect(JSON.stringify(args)).not.toContain(LOG);
   }
+});
+it('keeps Brain off a pinned resource even when a caller sends a level directly',async()=>{
+  jest.mocked(resolveToolRequestPrincipal).mockResolvedValue({internal:false,userId:USER,siteId:SITE,userSession:true});
+  const resource_context={type:'canvas',id:LOG,version:1,read_only:false,selection:[]};
+  expect((await POST(request({...payload,resource_context,reasoning_effort:'astra-max'}))).status).toBe(403);
+  expect(insertUserActionLog).not.toHaveBeenCalled();
 });
 it('rejects a malformed Canvas selector or internal hint before recording an action',async()=>{
   const body={...payload,resource_context:{type:'canvas',id:LOG,version:1,read_only:false,selection:[]}};

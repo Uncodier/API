@@ -93,6 +93,30 @@ it.each([true,false])('only forwards supported normalized effort to the pinned c
     await executor.act({tools:[],prompt:'Hello',askReasoning:true,reasoningEffort:'medium',maxIterations:1});
     expect(create.mock.calls[2][0].reasoning).toEqual(supported?{effort:'medium'}:undefined);
     expect(create.mock.calls[2][0][askEffort]).toBeUndefined();
+    await createOpenRouterClient().chat.completions.create({ model, messages: [], [askEffort]:'astra-max' } as never);
+    expect(create.mock.calls[3][0].reasoning).toEqual(supported ? { effort: 'high' } : undefined);
+  });
+});
+
+it('uses the authorized Brain pair only on tagged Ask requests and records the actual model', async () => {
+  const catalog = [credentials.catalog[0], ...['openai/gpt-6.2-sol','openai/gpt-6.3-astra'].map(id => ({
+    ...credentials.catalog[0], id, supportedParameters: ['tools','structured_outputs','reasoning'],
+  }))];
+  const policies = { ...credentials.capabilities, tools: { ...capability, brain: true } };
+  jest.mocked(resolveCustomerCredential).mockResolvedValue({ ...credentials, catalog, capabilities: policies } as never);
+  await restore(async () => {
+    const client = createOpenRouterClient();
+    const request = { model: 'ignored', messages: [], tools: [{ type: 'function' }] };
+    await client.chat.completions.create({ ...request, [askEffort]: 'astra-max' } as never);
+    expect(create.mock.calls[0][0]).toMatchObject({ model: catalog[2].id, reasoning: { effort: 'max' } });
+    expect(rpc.mock.calls[0][1]?.p_intent).toMatchObject({ requested_model: catalog[2].id });
+    await client.chat.completions.create({ ...request, [askEffort]: 'medium' } as never);
+    expect(create.mock.calls[1][0]).toMatchObject({ model: catalog[1].id, reasoning: { effort: 'medium' } });
+    await client.chat.completions.create(request as never);
+    expect(create.mock.calls[2][0].model).toBe(capability.modelId);
+    catalog.pop();
+    await expect(client.chat.completions.create({ ...request, [askEffort]: 'astra-max' } as never)).rejects.toThrow();
+    expect(create).toHaveBeenCalledTimes(3);
   });
 });
 

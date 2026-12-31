@@ -45,6 +45,8 @@ export function askPostgres() {
     GRANT USAGE ON SCHEMA auth TO authenticated;
     GRANT SELECT,UPDATE,INSERT ON remote_instances,instance_pending_work TO authenticated;`);
   db.query(readFileSync('supabase/migrations/20261230050000_ask_reasoning_effort.sql','utf8'));
+  db.query(readFileSync('supabase/migrations/20261230060000_snapshot_pending_ask_effort.sql','utf8'));
+  db.query(readFileSync('supabase/migrations/20261231012000_robots_brain_levels.sql','utf8'));
   const migration=readFileSync('supabase/migrations/20261210013000_screen_assistant_admission.sql','utf8');
   const guardStart = migration.indexOf('CREATE FUNCTION screen_turn_private.guard_generic_node()');
   const guardEnd = migration.indexOf('NOTIFY pgrst', guardStart);

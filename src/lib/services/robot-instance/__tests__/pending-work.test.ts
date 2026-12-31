@@ -247,7 +247,7 @@ describe('queued conversational output preferences', () => {
     expect(resetRequirementOnUserAction).not.toHaveBeenCalled();
   });
 
-  it.each([['medium', 'medium'], [null, 'low']])('pins the queued Ask snapshot %s and instance model after a preference change', async (queued, expected) => {
+  it.each([['medium', 'medium'], ['astra-max', 'astra-max'], [null, 'astra-low']])('pins the queued Ask snapshot %s and instance model after a preference change', async (queued, expected) => {
     const instance = createChain({ data: { site_id: claimedRow.site_id, user_id: claimedRow.user_id, reasoning_effort: 'high' } });
     (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({ data: { ...admission, reasoning_effort: queued } }))
       .mockReturnValueOnce(instance);
@@ -261,7 +261,7 @@ describe('queued conversational output preferences', () => {
     (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({ data: { ...admission, reasoning_effort: 'high' } }))
       .mockReturnValueOnce(createChain({ data: { site_id: claimedRow.site_id, user_id: 'other' } }));
     await startPendingAssistant(claimedRow);
-    expect((start as jest.Mock).mock.calls[0][1][13]).not.toHaveProperty('reasoningEffort');
+    expect((start as jest.Mock).mock.calls[0][1][13].reasoningEffort).toBe('medium');
   });
 
   it('pins the same objective version on an authorized queued Ask', async()=>{
@@ -271,7 +271,7 @@ describe('queued conversational output preferences', () => {
       (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:admission}))
         .mockReturnValueOnce(createChain({data:{site_id:claimedRow.site_id,user_id:claimedRow.user_id}}));
       await startPendingAssistant(claimedRow);
-      expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({askReview:'v2',reasoningEffort:'low'});
+      expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({askReview:'v2',reasoningEffort:'astra-low'});
     } finally {
       if (prior===undefined) delete process.env.ASSISTANT_OBJECTIVE_SITES;
       else process.env.ASSISTANT_OBJECTIVE_SITES=prior;

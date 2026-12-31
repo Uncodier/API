@@ -1,71 +1,20 @@
 'use workflow';
 import { createHook, sleep } from 'workflow';
 import { publishDesktop, collectDesktop } from './desktop/steps';
-import { privateAskInstruction } from './private-ask-instruction';
 
 import { processInteractiveAssistantTurn } from './interactive-assistant-turn';
 import { pauseInterruptedAssistantStep } from './interrupted-pause-step';
 import { interruptedPauseMessage, type InterruptedPauseReason } from './interrupted-pause-policy';
-import { prepareAssistantContext, bindDirectPromptAgentStep } from './steps';
 import { getActiveInstancePlan, getContinuedPlanStep, getAssistantPlanOwnershipStep, executePlanStep, acquirePlanExecutionLockStep, releasePlanExecutionLockStep } from './plan-steps';
 import { persistUserMessageStep, completeUserMessageStep, pauseUserMessageStep, pauseAssistantForCreditsStep } from './persist-and-fail-steps';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { isIncompleteTurn, SILENT_CONTINUE_PROMPT } from '@/lib/services/robot-instance/assistant-respawn-policy';
-import type { AssistantSkillSelection } from './skill-selection';
 import { prepareRecoveryStep, guardRecoveryStep, beginRecoveryStep, checkpointRecoveryStep, recoverSettledTurnStep } from './assistant-recovery-steps';
 import type { AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
 import { buildAssistantUserContent } from '@/lib/services/robot-instance/assistant-image-content';
 import { userMessageWithHostScreen } from './host-screen';
-import type { AssistantExecutionMode } from './execution-mode';
-import type { AssistantContext } from './types';
-
-// Durable step replies can predate the distinct credit status. Only the old
-// explicit credit flag is evidence of a billing stop, not exhaustion alone.
-function isPlanCreditStop(receipt: { executionStatus: string; creditExhausted?: boolean }) {
-  return receipt.executionStatus === 'insufficient_credits' ||
-    (receipt.executionStatus === 'exhausted' && receipt.creditExhausted === true);
-}
-
-// A system prompt refresh or media hydration alone is not work. A step may
-// produce several complete model/tool batches; all must be acknowledged.
-function advancedConversation(before: any[], after: any[]) {
-  if (!Array.isArray(after)) return false;
-  const protocol = (rows: any[]) => rows.filter(row => row?.role === 'assistant' || row?.role === 'tool');
-  const previous = protocol(before), current = protocol(after);
-  if (current.length <= previous.length || previous.some((row,i)=>{
-    const next=current[i];
-    return row.role!==next.role || row.tool_call_id!==next.tool_call_id ||
-      JSON.stringify(row.content)!==JSON.stringify(next.content) ||
-      JSON.stringify(row.tool_calls)!==JSON.stringify(next.tool_calls);
-  })) return false;
-  const ids = new Set(previous.filter(row => row.role === 'tool').map(row => row.tool_call_id));
-  const pending = new Set<string>();
-  for (const row of current.slice(previous.length)) {
-    if (row.role === 'tool') {
-      if (!pending.delete(row.tool_call_id) || typeof row.content !== 'string') return false;
-      continue;
-    }
-    if (pending.size) return false;
-    const calls = row.tool_calls ?? [];
-    if (!Array.isArray(calls)) return false;
-    if (!calls.length && !(typeof row.content === 'string' && row.content.trim())) return false;
-    for (const call of calls) {
-      if (!call?.function?.name || typeof call.id !== 'string' || !call.id || ids.has(call.id)) return false;
-      ids.add(call.id); pending.add(call.id);
-    }
-  }
-  return !pending.size;
-}
-
-// A verified reviewer can replace its pending marker with a gap without
-// appending a synthetic assistant response or changing earlier receipts.
-function advancedReview(before:any[],after:any[]) {
-  const pending=before.at(-1), feedback=after?.at(-1);
-  return pending?.role==='user' && pending.name==='ask_review_pending_v1' &&
-    feedback?.role==='user' && feedback.name==='ask_feedback_v1' && typeof feedback.content==='string' &&
-    feedback.content.includes(`review=${pending.content}`) && before.length===after.length &&
-    before.slice(0,-1).every((row,index)=>JSON.stringify(row)===JSON.stringify(after[index]));
-}
+import { advancedConversation, advancedReview, isPlanCreditStop } from './workflow-progress';
+import { prepareWorkflowContext, restoreWorkflowInputs, type WorkflowOptions } from './workflow-context';
 
 export async function runAssistantWorkflow(
   instanceId: string,
@@ -81,7 +30,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { desktop?: AssistantContext['desktop']; reasoningEffort?: AssistantContext['executionOptions']['reasoningEffort']; askReview?: AssistantContext['askReview']; requestDeadline?: number; confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string } | undefined; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+  options?: WorkflowOptions,
 ) {
   'use workflow';
 
@@ -180,91 +129,16 @@ export async function runAssistantWorkflow(
     confirmedRevision = recovery.snapshot?.revision ?? ('revision' in recovery && typeof recovery.revision === 'string' ? recovery.revision : undefined);
     if (recovery.snapshot) {
       const execution = recovery.snapshot.execution;
-      customTools = execution.customTools;
-      useSdkTools = execution.useSdkTools;
-      systemPrompt = execution.systemPrompt;
-      agentType = execution.agentType;
-      userPhone = execution.userPhone;
-      instanceNodeId = execution.instanceNodeId;
-      expectedResultsAmount = execution.expectedResultsAmount;
-      contextString = execution.contextString;
-      toolOverrides = execution.toolOverrides;
-      options = { ...options, selectedSkills: execution.selectedSkills as AssistantSkillSelection | undefined,
-        approvedImport: execution.approvedImport as { url: string; sha256: string; userId: string } | undefined,
-        // The claimed snapshot, not the new request, owns continuation intent.
-        modelProfile: execution.modelProfile,
-        reasoningEffort: execution.reasoningEffort, askReview: execution.askReview,
-        resumePlanId: execution.resumePlanId, executionMode: execution.executionMode, executionRouting: execution.executionRouting, callerSource: execution.callerSource,
-        connectorIdHint: execution.connectorIdHint, catalogUserSession: undefined, leadBulkUserSession: undefined };
+      ({ customTools, useSdkTools, systemPrompt, agentType, userPhone, instanceNodeId, expectedResultsAmount,
+        contextString, toolOverrides, options } = restoreWorkflowInputs(execution, options));
       recoveryScope.generation = recovery.snapshot.respawnCount;
     }
 
-  // A redelivered preparation can re-read the same scoped history, never a
-  // second user action. Deferred summary work belongs to completion, not setup.
-  const context = await prepareAssistantContext(
-    instanceId,
-    message,
-    siteId,
-    userId,
-    customTools,
-    useSdkTools,
-    systemPrompt,
-    agentType,
-    userPhone,
-    instanceNodeId,
-    expectedResultsAmount,
-    contextString,
-    toolOverrides,
-    options?.selectedSkills,
-    options?.approvedImport,
-    undefined,
-    options?.executionMode,
-    options?.executionRouting,
-    undefined, // orphanPlanId
-    options?.modelProfile,
-    { scope: recoveryScope },
-  );
-  context.callerSource = options?.callerSource;
-  // A resumed workflow builds a new prompt and can select a different agent. Require
-  // a new human turn for private connector reads; a snapshot is not fresh admission.
-  context.catalogUserSession = !recovery.snapshot && !instanceNodeId && options?.executionMode === 'direct' &&
-    options.callerSource === 'interactive' && options.catalogUserSession === true &&
-    await bindDirectPromptAgentStep(recoveryScope, context.connectorAgentId) ? true : undefined;
-  context.leadBulkUserSession = options?.leadBulkUserSession;
-  if (handoff) context.connectorAgentId = undefined;
-  context.connectorIdHint = options?.connectorIdHint;
-  context.systemPrompt += privateAskInstruction(context.catalogUserSession === true, context.connectorIdHint);
-  const partialHistory = '\nEarlier completed batches are archived. Use confirmed receipts and recheck missing evidence with authorized reads. Never replay an earlier effect.';
-  if (recovery.snapshot?.history) context.systemPrompt += partialHistory;
-  // This capability is neither serialized into a recovery snapshot nor inherited by a child executor.
-  context.planControlSession = !isSilentContinue && !recovery.snapshot && !options?.resumeToken && options?.planControlSession === true &&
-    options.catalogUserSession === true && options.callerSource === 'interactive' && options.executionMode === 'direct' &&
-    options.userMessageLogId === userMessageLogId && !instanceNodeId && !agentType && !userPhone && !options.connectorIdHint &&
-    !options.approvedImport && !toolOverrides && !useSdkTools && !customTools.length && (!systemPrompt || systemPrompt === 'answer') &&
-    (expectedResultsAmount ?? 1) === 1 && options.selectedSkills?.skill_mode !== 'required' && !options.selectedSkills?.skills.length &&
-    context.hasLinkedRequirement === false && !context.executionOptions.requirement_id && context.instance?.user_id === userId ? true : undefined;
-  if (context.planControlSession) recoveryScope.generation = 0;
-  context.recoveryScope = recoveryScope;
-  context.interactiveRecovery = true;
-  if (options?.desktop) {
-    const { scope } = options.desktop;
-    if (scope.userId !== userId || scope.instanceId !== instanceId || scope.siteId !== siteId ||
-        recovery.snapshot || isSilentContinue || handoff || options.resumePlanId || options.planControlSession ||
-        options.executionMode !== 'direct' || options.callerSource !== 'interactive' || instanceNodeId ||
-        context.hasLinkedRequirement || context.executionOptions.requirement_id) return interruptedPause('execution_interrupted');
-    context.desktop = options.desktop;
-  }
-  context.settledRecovery = recovery.snapshot?.settledRecovery;
-  context.executionMode = options?.executionMode;
-  if (options?.reasoningEffort) context.executionOptions.reasoningEffort = options.reasoningEffort;
-  if (options?.askReview) context.askReview = options.askReview;
-  context.nodeContinuation = recovery.snapshot?.continuation;
-  context.conversationRecoveryOnly = recovery.snapshot?.conversationOnly === true;
-  const maintenance = context.pendingCompaction && context.executionRouting && context.executionOptions.ai_model &&
-    !recovery.snapshot && !instanceNodeId && !isSilentContinue && options?.callerSource === 'interactive'
-    ? { cursorLogId: context.pendingCompaction.cursorLogId, routing: context.executionRouting,
-        instanceId, userId, provider: context.executionOptions.provider, model: context.executionOptions.ai_model }
-    : undefined;
+  const prepared = await prepareWorkflowContext({ recoveryScope, snapshot: recovery.snapshot, message, options,
+    isSilentContinue, handoff, customTools, useSdkTools, systemPrompt, agentType, userPhone, instanceNodeId,
+    expectedResultsAmount, contextString, toolOverrides });
+  if (!prepared) return interruptedPause('execution_interrupted');
+  const { context, maintenance, partialHistory } = prepared;
   const enrolled = new Set<string>();
   const finishConversation = () => enrolled.size && !context.settledRecovery
     ? completeUserMessageStep(userMessageLogId!, recoveryScope!.generation ?? 0, undefined, maintenance, [...enrolled])

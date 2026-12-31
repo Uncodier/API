@@ -1,4 +1,5 @@
 import { assistantFeature } from '@/lib/harness/assistant-features';
+import { defaultAskLevel, isAskLevel } from '../ai/ask-brain';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { start } from 'workflow/api';
 import { bindQueueRun } from './queue-reconciliation';
@@ -169,8 +170,9 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
   const ask = activity === 'ask' && expectedResultsFromContext(row.context) === 1;
   // Enqueue is the snapshot boundary. Pre-migration NULLs mean the historical
   // default, never the owner's preference at claim or retry time.
-  const reasoningEffort = ask && userId === instance.user_id ? admission.data.reasoning_effort ?? 'low' : undefined;
-  if (reasoningEffort != null && !['low','medium','high'].includes(reasoningEffort)) throw Error('Invalid queued effort');
+  const reasoningEffort = !ask ? undefined : userId === instance.user_id
+    ? admission.data.reasoning_effort ?? 'astra-low' : defaultAskLevel;
+  if (reasoningEffort != null && !isAskLevel(reasoningEffort)) throw Error('Invalid queued effort');
   const askOptions = {
     ...(reasoningEffort && { reasoningEffort }),
     ...(ask && process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),

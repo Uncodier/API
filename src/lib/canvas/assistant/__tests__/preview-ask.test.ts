@@ -4,7 +4,6 @@ import { NextRequest } from 'next/server';
 import { start } from 'workflow/api';
 import { createClient } from '@supabase/supabase-js';
 import { POST } from '@/app/api/robots/instance/assistant/route';
-import { resolveAssistantHistoryModel } from '@/app/api/robots/instance/assistant/history-model';
 import { initializeAssistantRecovery, markAssistantRecoveryInFlight, checkpointAssistantRecovery } from '@/lib/services/robot-instance/assistant-recovery';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { insertUserActionLog } from '@/app/api/robots/instance/assistant/user-message-log';
@@ -53,7 +52,9 @@ it.each(['single','sheet','failed_render','batched_write'])('ordinary Ask review
     expect(new Set(entries.map(e=>e.preview_id)).size).toBe(1);
     const logs=JSON.stringify(entries);
     for(const secret of [marker,db.canvas,db.token,jpeg.toString('base64'),'private internal details'])expect(logs).not.toContain(secret);
-    expect(provider.mock.calls[3][0].model).toBe(resolveAssistantHistoryModel('instance-assistant').model);
+    for (const [body] of provider.mock.calls) {
+      expect(body).toMatchObject({model:'openai/gpt-6.2-sol',reasoning:{effort:'medium'}});
+    }
     const last=provider.mock.calls[3][0].messages.at(-1);
     if(mode==='batched_write')expect(JSON.stringify(provider.mock.calls[3][0].messages)).toContain('preview_pending');
     if(missing){

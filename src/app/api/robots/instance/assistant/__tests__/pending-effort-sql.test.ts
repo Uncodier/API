@@ -24,6 +24,7 @@ it('freezes legacy Ask inserts without weakening actor, owner, scope or update g
     INSERT INTO remote_instances(id,site_id,user_id) VALUES(gen_random_uuid(),gen_random_uuid(),gen_random_uuid());
     INSERT INTO instance_pending_work(message,instance_id,site_id,user_id) SELECT 'old',id,site_id,user_id FROM remote_instances;
     ${migration('20261230060000_snapshot_pending_ask_effort.sql')}
+    ${migration('20261231012000_robots_brain_levels.sql')}
     SET ROLE authenticated;
     SET ask.allow='yes';
     DO $$
@@ -37,7 +38,13 @@ it('freezes legacy Ask inserts without weakening actor, owner, scope or update g
       INSERT INTO instance_pending_work(message,instance_id,site_id,reasoning_effort) VALUES
         ('null',i.id,i.site_id,NULL), ('explicit',i.id,i.site_id,'low');
       INSERT INTO instance_pending_work(message,instance_id,site_id,activity) VALUES ('plan',i.id,i.site_id,'plan');
+      UPDATE remote_instances SET reasoning_effort='astra-max';
+      INSERT INTO instance_pending_work(message,instance_id,site_id) VALUES ('top',i.id,i.site_id);
       UPDATE remote_instances SET reasoning_effort='high';
+      BEGIN
+        UPDATE remote_instances SET reasoning_effort='astra-ultra';
+        RAISE EXCEPTION 'invalid level accepted';
+      EXCEPTION WHEN check_violation THEN NULL; END;
       UPDATE instance_pending_work SET status='claimed';
       BEGIN
         UPDATE instance_pending_work SET reasoning_effort='high' WHERE message='omitted';
@@ -77,6 +84,6 @@ it('freezes legacy Ask inserts without weakening actor, owner, scope or update g
     finally { await db.close(); }
   `], { encoding: 'utf8', input: sql, timeout: 30_000 });
   expect({ status: result.status, error: result.error?.message, stderr: result.stderr }).toEqual({ status: 0, error: undefined, stderr: '' });
-  expect(JSON.parse(result.stdout)).toEqual({ old: null, default: 'low', omitted: 'medium', null: 'medium',
-    explicit: 'low', plan: null, shared: 'low' });
+  expect(JSON.parse(result.stdout)).toEqual({ old: null, default: 'medium', omitted: 'medium', null: 'medium',
+    explicit: 'low', top: 'astra-max', plan: null, shared: 'medium' });
 }, 35_000);

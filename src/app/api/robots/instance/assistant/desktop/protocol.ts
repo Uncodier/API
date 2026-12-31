@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
+import { askLevels } from '@/lib/services/ai/ask-brain';
 
 const id = z.string().uuid();
 const text = z.string().min(1).max(200);
@@ -8,7 +9,7 @@ const scope = z.object({
   device: z.string().regex(/^[\w-]{59}$/), expires: z.number().int(),
 }).strict();
 const start = z.object({ type: z.literal('ask'), scope, challenge: id,
-  message: z.string().min(1).max(32000), effort: z.enum(['low','medium','high']).optional() }).strict();
+  message: z.string().min(1).max(32000), effort: z.enum(askLevels).optional() }).strict();
 const address = z.object({ runId: text, action: id, turn: id, revision: z.number().int().positive(),
   operation: id, call: text, challenge: id }).strict();
 const receipt = z.discriminatedUnion('status', [

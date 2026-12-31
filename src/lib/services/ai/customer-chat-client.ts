@@ -1,4 +1,5 @@
 import type OpenAI from 'openai';
+import { askPreset, isAskLevel } from './ask-brain';
 import { CustomerRoutingError, getExecutionRouting, getCustomerCapability, resolveCustomerDispatch,
   type CustomerCapability, type ExecutionRoutingReference } from './customer-routing';
 import { beginCustomerInference, rejectCustomerInference, recordCustomerInference, CustomerReceiptError } from '../billing/customer-inference-receipts';
@@ -33,10 +34,12 @@ export const askEffort = Symbol('askEffort');
 
 // Only pass the normalized effort, never arbitrary reasoning options. The
 // effective (possibly substituted vision/structured) model owns capability.
-function customerPayload(request: any, model: string, siteId: string, outputTokens: number, supportsReasoning = false) {
-  const effort = request[askEffort];
-  const reasoning = supportsReasoning && ['low','medium','high'].includes(effort)
-    ? { effort } : undefined;
+function customerPayload(request: any, model: string, siteId: string, outputTokens: number, supportsReasoning = false, brain = false) {
+  const level = request[askEffort];
+  const effort = supportsReasoning && isAskLevel(level) ? askPreset(level).effort : undefined;
+  // An old queue entry or preference can outlive opt-in. Never send an extended
+  // effort to a fixed pin whose catalog only advertised generic reasoning.
+  const reasoning = effort ? { effort: !brain && (effort === 'xhigh' || effort === 'max') ? 'high' : effort } : undefined;
   const {[askEffort]:_hostOnly,...body} = request;
   return { ...body, model, user: siteId, max_tokens: outputTokens, max_completion_tokens: undefined,
     provider: { allow_fallbacks: false, require_parameters: true }, route: undefined, models: undefined,
@@ -50,8 +53,8 @@ export async function customerPlanInputLimit(request: any, siteId?: string) {
   const routing = getExecutionRouting(siteId);
   if (routing?.payer !== 'customer') return;
   const capability = capabilityFor(request);
-  const { modelId, contextLength, maxCompletionTokens, supportsReasoning } = await resolveCustomerDispatch(routing, capability,
-    requiredCapabilities(request, capability));
+  const { modelId, contextLength, maxCompletionTokens, supportsReasoning, brain } = await resolveCustomerDispatch(routing, capability,
+    requiredCapabilities(request, capability), request[askEffort]);
   if (!Number.isSafeInteger(contextLength) || !contextLength || contextLength <= 0) {
     throw new CustomerRoutingError('CUSTOMER_CONTEXT_BUDGET_EXCEEDED');
   }
@@ -61,7 +64,7 @@ export async function customerPlanInputLimit(request: any, siteId?: string) {
   // envelopes. Measuring the fixed portion once avoids serializing tool schemas per row.
   const empty = { ...request, max_tokens: outputTokens, messages: [] };
   const overhead = Math.max(Buffer.byteLength(JSON.stringify(empty)), Buffer.byteLength(JSON.stringify(
-    customerPayload(empty, modelId, routing.siteId, outputTokens, supportsReasoning)))) - 2;
+    customerPayload(empty, modelId, routing.siteId, outputTokens, supportsReasoning, brain)))) - 2;
   return { modelId, outputTokens, budget: contextLength - outputTokens,
     measure: (messages: unknown[]) => overhead + Buffer.byteLength(JSON.stringify(messages)) };
 }
@@ -77,7 +80,7 @@ export function customerChatClient(routing: ExecutionRoutingReference,
     const required = requiredCapabilities(request, capability);
     // Validate one current credential/catalog snapshot. Independent single-purpose
     // pins may differ; the primary selected model must satisfy the full request.
-    const selected = await resolveCustomerDispatch(routing, capability, required);
+    const selected = await resolveCustomerDispatch(routing, capability, required, request[askEffort]);
     if(hasCanvasInput(request.messages) && selected.modelId!==request.model)throw new CustomerRoutingError('CUSTOMER_ROUTE_MISMATCH');
     if (request.modalities?.some((m: string) => m !== 'text') || request.audio || request.plugins) blocked();
     if (request.messages?.some((message: any) => Array.isArray(message.content) &&
@@ -92,7 +95,7 @@ export function customerChatClient(routing: ExecutionRoutingReference,
     }
     const client = factory(selected.apiKey);
     // Customer policy owns model and provider fallback, not model/client arguments.
-    const payload = customerPayload(request, selected.modelId, routing.siteId, outputTokens, selected.supportsReasoning);
+    const payload = customerPayload(request, selected.modelId, routing.siteId, outputTokens, selected.supportsReasoning, selected.brain);
     let response: any;
     const eventId = await beginCustomerInference({ routing, capability, requestedModel: selected.modelId });
     try {

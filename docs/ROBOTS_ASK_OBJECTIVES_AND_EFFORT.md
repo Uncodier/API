@@ -36,7 +36,27 @@ Node 22, ejecución en serie con proveedores simulados: 1.953 pruebas de runtime
 
 **Límites pendientes del piloto:** la extracción puede interpretar mal la intención; la revisión no sustituye permisos ni garantiza calidad. Solo contar identidades y operaciones para las que exista evidencia compatible. No extrapolar el contenido de un archivo ni el encaje de un perfil por su ID. El historial se recorre por segmentos autenticados al revisar: medir latencia y lecturas con conversaciones largas. Los cobros inciertos y las publicaciones sin acuse requieren conciliación operativa, no un segundo intento automático.
 
-## Decisiones de producto
+## Brain v2 · Current Ask contract
+
+This supersedes the original three-position design below. Apply the canonical
+[Brain migration](../supabase/migrations/20261231012000_robots_brain_levels.sql)
+after both effort migrations, before enabling the new writers. Drain old jobs
+and update API, desktop and web readers before emitting extended IDs. The
+legacy IDs `low`, `medium`, `high` retain their effort and now select Sol.
+
+| Levels | Model | Stored `reasoning_effort` in order |
+|---|---|---|
+| 1–5 | `openai/gpt-6.2-sol` | `low`, `medium`, `high`, `xhigh`, `max` |
+| 6–10 | `openai/gpt-6.3-astra` | `astra-low`, `astra-medium`, `astra-high`, `astra-xhigh`, `astra-max` |
+
+The default for new ordinary Ask admissions is **2 · Sol Medium**. The action
+stores the preset, not a client-provided model. History and execution resolve
+the same preset; the provider receives only the unprefixed effort. `xhigh`
+is labeled Extra. Other tasks keep their own defaults. Customer policy must
+explicitly authorize the pair with `tools.brain`; recheck the account catalog
+and all required capabilities at dispatch, without a platform fallback.
+
+## Decisiones de producto (original design)
 
 1. **Ask responde a un objetivo.** Una respuesta de texto puede ser la entrega, pero no demuestra por sí sola que una acción se ejecutó. Si queda trabajo relevante, viable y autorizado, continuar la misma acción desde su estado confirmado, sin pedir «¿quieres que siga?».
 2. **La instancia recuerda el esfuerzo de razonamiento.** El usuario elige Bajo, Medio o Alto y la solicitud real al modelo compatible debe reflejarlo. No es un ajuste de longitud de respuesta ni una cuota de turnos.

@@ -31,7 +31,7 @@ export async function askInference(context:AssistantContext, phase:'objective'|'
     const pinned=getExecutionRouting(siteId);
     if (pinned?.payer!=='customer' || pinned.connectionId!==routing.connectionId || pinned.policyVersion!==routing.policyVersion ||
         pinned.credentialVersion!==routing.credentialVersion) throw new RecoveryError('inactive');
-    const selected=await resolveCustomerDispatch(routing,'structured',['structured']);
+    const selected=await resolveCustomerDispatch(routing,'structured',['structured'],reasoningEffort);
     if (selected.modelId!==model) throw new RecoveryError('private_context_unavailable');
   }
   if (requiresPlatformInferenceCredits(siteId)) {

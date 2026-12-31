@@ -4,6 +4,7 @@ import { resolveChatOutputTokens } from '@/lib/services/ai/openrouter-chat-reque
 import { estimateTokens, fitInstanceRequest, resolveModelContextCapacity } from '@/lib/services/robot-instance/instance-context-budget';
 import { conversationWorkingView, fitPlanContext, fitPlanWindow } from '@/lib/services/robot-instance/plan-context-view';
 import { askEffort, customerPlanInputLimit } from '@/lib/services/ai/customer-chat-client';
+import { askPreset } from '@/lib/services/ai/ask-brain';
 import { observedToolName } from '@/lib/connectors/connector-observation';
 import { sanitizeMessagesForAzureVisionImages } from '../azure-vision-message-sanitize';
 import { sanitizeMessagesForGemini } from '../gemini-message-sanitize';
@@ -266,7 +267,7 @@ export async function prepareIterationRequest(options: ActOptions, provider: AIP
 
   // OpenRouter normalizes reasoning controls for namespaced models.
   if (isReasoningModel) {
-    completionOptions.reasoning = { effort: reasoningEffort };
+    completionOptions.reasoning = { effort: askPreset(reasoningEffort).effort };
     completionOptions.verbosity = verbosity;
   }
 

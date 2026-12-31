@@ -2,7 +2,7 @@ export const CAPABILITIES = ['text', 'tools', 'structured', 'vision', 'summary',
 export type Capability = typeof CAPABILITIES[number];
 export type Recommendation = { modelId: string; reason: string; fingerprint: string; createdAt: string; vendorModels: Record<string, string> };
 export type Verification = { modelId: string; credentialVersion: number; adapterVersion: string; expiresAt: string; operationId: string; artifactId: string; providerTag: string };
-export type CapabilityPolicy = { mode: 'automatic' | 'manual' | 'disabled'; modelId: string | null; status: 'available' | 'unverified' | 'unavailable' | 'disabled'; reason: string; recommendation?: Recommendation; verification?: Verification; embeddingDimensions?: number };
+export type CapabilityPolicy = { mode: 'automatic' | 'manual' | 'disabled'; modelId: string | null; status: 'available' | 'unverified' | 'unavailable' | 'disabled'; reason: string; recommendation?: Recommendation; verification?: Verification; embeddingDimensions?: number; brain?: boolean };
 export type Capabilities = Record<Capability, CapabilityPolicy>;
 export type CatalogModel = { id: string; name: string; inputModalities: string[]; outputModalities: string[]; supportedParameters: string[]; contextLength: number | null;
   endpoints?: string[]; pricing?: Record<string, number>; maxCompletionTokens?: number | null; description?: string };

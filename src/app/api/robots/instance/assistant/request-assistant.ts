@@ -1,6 +1,11 @@
+import { after } from 'next/server';
+import type { Step } from '@/lib/custom-automation/executor/types';
+import { modelIdSchema } from '@/lib/integrations/openrouter/catalog';
 import type { RequestCatalog } from './request-catalog';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { executeAssistantStep } from '@/lib/services/robot-instance/assistant-executor';
+import { InstanceContextManager } from '@/lib/services/robot-instance/InstanceContextManager';
+import { estimateInputBreakdown, measureContextBreakdown, type ContextUsage, type InputTokenBreakdown } from '@/lib/services/robot-instance/instance-context-budget';
 import { capturePlanTurnCursor, hasFreshPlanTurn } from '@/lib/services/robot-instance/plan-turn-progress';
 import type { AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
 import { withCustomerOperation } from '@/lib/services/ai/customer-routing';
@@ -9,6 +14,18 @@ import type { ResourceReceipt as Receipt, ResourceVision } from '@/lib/tools/res
 import { errorCodes, fail, ScreenError, stopAfterResourceFailure, uncertainResourceEffect, type Code } from '@/lib/tools/resource-errors';
 import { validateAssistantInferenceAdmission, withAssistantRouting } from './execution-routing';
 import type { AssistantContext } from './types';
+
+// Keep the callback independent of the live transcript, tool results and request grants.
+// Timestamp the measurement before deferral so a late write cannot replace a newer turn.
+function scheduleContextUsage(instanceId: string, siteId: string, usage: ContextUsage) {
+  after(async () => {
+    try {
+      await new InstanceContextManager(instanceId, siteId).recordUsage(usage);
+    } catch {
+      console.warn('[InstanceContext] Live usage write unavailable');
+    }
+  });
+}
 
 export type RequestStage = 'discovery' | 'inference' | 'read' | 'audio' | 'write' | 'verification';
 export type RequestTurn = {
@@ -58,6 +75,9 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   }
   let definitions = ordinary && !ordinary.needsVerification() ? [] : await refresh();
   let refreshScreen = false;
+  // Live Ask cannot use shared transcript hooks. Retain only counts for the
+  // last fitted provider request, never references to its messages or tools.
+  let breakdown: InputTokenBreakdown | undefined;
   const boundary: AssistantExecutionBoundary = {
     signal, singleProviderAttempt: true,
     requestContext: {
@@ -81,7 +101,17 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         if(view!==messages)return view;
       },
     },
-    beforeModel: active, onModelMessage: async message => {
+    async beforeModel({ system, messages, tools }) {
+      await active();
+      if (!ordinary) return;
+      try {
+        breakdown = estimateInputBreakdown(system, messages, tools);
+      } catch {
+        breakdown = undefined;
+        console.warn('[InstanceContext] Live input measurement unavailable');
+      }
+    },
+    onModelMessage: async message => {
       signal.throwIfAborted();
       ordinary?.observeBatch(message);
     },
@@ -200,12 +230,32 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
     if (ordinary?.settled())return {text:'',continuation:result.messages};
     if (!result.isDone || !result.text?.trim()) fail(saved?'unknown_outcome':'unavailable');
     stage?.('verification');
+    const needsReceipt = !ordinary || (ordinary.hasResource() && ordinary.needsVerification());
+    let receipt: Receipt | undefined;
+    if (needsReceipt) {
+      receipt = await input.receipt();
+      await active();
+      if (!receipt) input.validateCompletion?.();
+      if (saved && (!receipt || JSON.stringify(saved) !== JSON.stringify(receipt))) fail('unknown_outcome');
+    }
+    // Only the accepted answer's last generation describes the current window.
+    // The aggregate counts overlapping inputs repeatedly across tool calls.
+    const last: Step | undefined = result.steps?.at(-1);
+    if (ordinary && breakdown && last) {
+      try {
+        const model = modelIdSchema.safeParse(last.model).data ?? ai_model;
+        const tokens = last.usage;
+        if (model) scheduleContextUsage(instance_id, site_id, measureContextBreakdown(breakdown, {
+          provider: 'openrouter', model,
+          providerInputTokens: tokens && Number.isSafeInteger(tokens.promptTokens) && tokens.promptTokens > 0
+            ? tokens.promptTokens : undefined,
+          providerOutputTokens: tokens?.completionTokensReported ? tokens.completionTokens : null,
+        }));
+      } catch {
+        console.warn('[InstanceContext] Live usage unavailable');
+      }
+    }
     if(ordinary && !ordinary.hasResource())return {text:result.text,continuation:result.messages};
-    if (ordinary && !ordinary.needsVerification()) return { text: result.text.trim().slice(0,16000) };
-    const receipt = await input.receipt();
-    await active();
-    if (!receipt) input.validateCompletion?.();
-    if(saved && (!receipt || JSON.stringify(saved)!==JSON.stringify(receipt)))fail('unknown_outcome');
     const text=result.text.trim().slice(0,16000);
     return receipt ? {text, receipt} : {text};
   });

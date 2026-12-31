@@ -56,16 +56,27 @@ it.each([
   const text = await result.text();
   expect(text).not.toContain(apiKey);
   expect(text).not.toContain(toolsId);
-  expect(JSON.parse(text)).toEqual({ supported });
+  expect(JSON.parse(text)).toEqual({ supported, brain: false });
   expect(canToolPrincipalAccessSite).toHaveBeenCalledWith(principal, siteId);
   expect(rpc.mock.calls).toEqual([['user_can', { p_site_id: siteId, p_command: 'update' }],
     ['read_workspace_screen_scope', { p_site_id: siteId }]]);
   expect(getCustomerSelection).toHaveBeenCalledWith(siteId);
 });
 
+it('advertises the ten levels only for an opted-in account with both models', async () => {
+  const catalog = ['vendor/fixed', 'openai/gpt-6.2-sol', 'openai/gpt-6.3-astra'].map(id => ({
+    id, inputModalities: ['text'], outputModalities: ['text'], supportedParameters: ['tools', 'reasoning'],
+  }));
+  (resolveCustomerCredential as jest.Mock).mockResolvedValue({ apiKey: randomBytes(24).toString('hex'), catalog,
+    capabilities: { tools: { modelId: catalog[0].id, mode: 'manual', status: 'available', brain: true } } });
+  expect(await (await GET(request())).json()).toEqual({ supported: true, brain: true });
+  catalog.pop();
+  expect((await GET(request())).status).toBe(503);
+});
+
 it('uses the instance profile on platform without resolving customer credentials', async () => {
   process.env.OPENROUTER_ROUTING_STORAGE_READY = 'false';
-  expect(await (await GET(request())).json()).toEqual({ supported: true });
+  expect(await (await GET(request())).json()).toEqual({ supported: true, brain: true });
   expect(getCustomerSelection).not.toHaveBeenCalled();
   expect(resolveCustomerCredential).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import { workflowDependencies } from './helpers/workflow-dependencies';
 import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { loadRuntimeModule } from '@/lib/custom-automation/test-helpers/load-runtime-module';
@@ -5,7 +6,6 @@ import { buildAssistantUserContent } from '@/lib/services/robot-instance/assista
 import { userMessageWithHostScreen } from '../host-screen';
 import { isInsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { interruptedPauseMessage } from '../interrupted-pause-policy';
-import { privateAskInstruction } from '../private-ask-instruction';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
 function setup() {
@@ -40,14 +40,14 @@ function setup() {
   const collectDesktop = jest.fn<AsyncMock>().mockResolvedValue({receipt:{status:'ok',output:'private excerpt'},next:'next'});
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
     './desktop/steps': {publishDesktop,collectDesktop},
-    './private-ask-instruction': { privateAskInstruction },
+    ...workflowDependencies({ prepareAssistantContext, bindDirectPromptAgentStep }),
     './host-screen': { userMessageWithHostScreen },
     workflow: { sleep, createHook:()=>({token:randomUUID(),getConflict:registration,dispose:jest.fn()}) },
     './interrupted-pause-step': { pauseInterruptedAssistantStep: interruptedPause },
     './interrupted-pause-policy': { interruptedPauseMessage },
     '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
     '@/lib/services/robot-instance/assistant-image-content': { buildAssistantUserContent },
-    './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn }, './steps': { prepareAssistantContext, bindDirectPromptAgentStep },
+    './interactive-assistant-turn': { processInteractiveAssistantTurn: processAssistantTurn },
     './plan-steps': { getActiveInstancePlan, executePlanStep },
     './persist-and-fail-steps': { completeUserMessageStep, pauseUserMessageStep, markAssistantFailedStep,
       persistUserMessageStep: async () => ({ id: 'user-log' }) },
@@ -301,6 +301,18 @@ describe('node execution continuation workflow', () => {
     expect(h.checkpointRecoveryStep).toHaveBeenCalledTimes(2);
     expect(h.spawnSilentContinueStep).not.toHaveBeenCalled();
     expect(h.completeUserMessageStep).toHaveBeenCalledWith('user-log', 0);
+  });
+
+  it('restores Brain before preparing history and running the resumed turn', async () => {
+    const h = setup();
+    h.context.instanceNodeId = undefined;
+    h.prepareRecoveryStep.mockResolvedValue({ ok: true, snapshot: { execution: {
+      customTools: [], useSdkTools: false, executionMode: 'direct', modelProfile: 'instance-assistant', reasoningEffort: 'astra-max',
+    }, messages: h.transcript, respawnCount: 1 } });
+    h.processAssistantTurn.mockResolvedValue(h.result(h.transcript, 'Done', true));
+    await h.run({ silentContinue: true, userMessageLogId: 'user-log', resumeToken: 'token', reasoningEffort: 'low' });
+    expect(h.prepareAssistantContext.mock.calls[0][20]).toMatchObject({ reasoningEffort: 'astra-max' });
+    expect(h.processAssistantTurn.mock.calls[0][0].executionOptions.reasoningEffort).toBe('astra-max');
   });
 
   it('restores the original node, overrides, response ID and messages from a claimed checkpoint', async () => {

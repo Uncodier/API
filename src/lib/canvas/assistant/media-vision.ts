@@ -1,4 +1,5 @@
 import type OpenAI from 'openai';
+import type {AskLevel} from '../../services/ai/ask-brain';
 import {randomUUID} from 'node:crypto';
 import type {CanvasPreview} from './preview';
 import {markPreview,markSample,previewEvent,type PreviewTrace} from '../../services/robot-instance/preview-evidence';
@@ -15,7 +16,7 @@ export type CanvasVisionSource = {
   discardPreview():void;
   mediaSample():Promise<{id:string;timeline_ms:number;jpeg:string;preview?:PreviewFrame['preview']}|undefined>;
 };
-export async function privateVisualMessages(s:CanvasVisionSource,routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[]){
+export async function privateVisualMessages(s:CanvasVisionSource,routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[],level?:AskLevel){
   if(!s.hasMediaSample())return;
   const requested=s.hasPreview?.();
   const trace=s.previewTrace?.()??(requested?{id:randomUUID(),frames:1}:undefined);
@@ -28,7 +29,7 @@ export async function privateVisualMessages(s:CanvasVisionSource,routing:Executi
     return [...messages,{role:'user' as const,content:`Canvas preview: ${reason}. No image attached. Structural checks only; disclose this limitation. Do not retry automatically.`}];
   };
   try {
-    const room=await visionBudget(routing,model,messages);
+    const room=await visionBudget(routing,model,messages,level);
     if(room===null)return unavailable('vision_unavailable');
     if(room<=0)return unavailable('context_exceeded');
     previewEvent(trace,'authorized',phase);
@@ -39,7 +40,7 @@ export async function privateVisualMessages(s:CanvasVisionSource,routing:Executi
     // Provisioning and rendering can outlive a model or billing policy change.
     if(preview){
       phase='recheck';
-      const remaining=await visionBudget(routing,model,messages);
+      const remaining=await visionBudget(routing,model,messages,level);
       if(remaining===null)return unavailable('vision_unavailable');
       if(frame.jpeg.length>remaining)return unavailable('context_exceeded');
     }
@@ -64,13 +65,13 @@ export async function privateVisualMessages(s:CanvasVisionSource,routing:Executi
   }finally{s.discardPreview();}
 }
 class RouteChanged extends Error {}
-async function visionBudget(routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[]){
+async function visionBudget(routing:ExecutionRoutingReference,model:string,messages:OpenAI.Chat.ChatCompletionMessageParam[],level?:AskLevel){
   if(!model?.trim())return null;
   const current=await currentAssistantRouting(routing.siteId,routing);
   if(current.payer!==routing.payer||current.siteId!==routing.siteId||(routing.payer==='customer'&&(current.payer!=='customer'||current.connectionId!==routing.connectionId||current.policyVersion!==routing.policyVersion||current.credentialVersion!==routing.credentialVersion)))throw new RouteChanged('Private frame route changed.');
   let room=1400000;
   if(routing.payer==='customer'){
-    try { const verified=await resolveCustomerDispatch(routing,'tools',['text','vision','tools']);
+    try { const verified=await resolveCustomerDispatch(routing,'tools',['text','vision','tools'],level);
       if(verified.modelId!==model)return null;
       room=Math.min(room,(verified.contextLength??0)-Buffer.byteLength(JSON.stringify(messages))-8192);
     }catch{return null;} // Only metadata is available; no unauthorized vision request.

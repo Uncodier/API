@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { canToolPrincipalAccessSite, resolveToolRequestPrincipal } from '@/lib/security/tool-request-principal';
 import { effortAccessStatus } from '../effort-access';
-import { admitAssistantRouting, supportsAskEffort } from '../execution-routing';
+import { admitAssistantRouting, askEffortCapability } from '../execution-routing';
 
 const site = z.string().uuid();
-const reply = (status: number, supported?: boolean) => NextResponse.json(
-  typeof supported === 'boolean' ? { supported } : {},
+const reply = (status: number, capability?: { supported: boolean; brain: boolean }) => NextResponse.json(
+  capability ?? {},
   { status, headers: { 'Cache-Control': 'private, no-store' } },
 );
 
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
     const permission = await effortAccessStatus(request, siteId, principal.userId);
     if (permission !== 200) return reply(permission);
     const routing = await admitAssistantRouting(siteId);
-    return reply(200, await supportsAskEffort(routing));
+    return reply(200, await askEffortCapability(routing));
   } catch {
     // A policy/credential or storage failure is unknown, not unsupported.
     return reply(503);

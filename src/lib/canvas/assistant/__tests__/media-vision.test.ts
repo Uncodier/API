@@ -20,6 +20,23 @@ it('fetches private JPEGs only by authorized revision/layer/ref and never return
   expect(rpc).toHaveBeenLastCalledWith('canvas_media_frame',{p_site_id:site,p_canvas_id:canvas,p_version:1,p_layer_id:'clip',p_reference_id:frame});
   rpc.mockRejectedValue(new Error('Revoked'));await expect(media.frame(row)).rejects.toThrow();
 });
+it('checks the admitted Brain level before and after rendering a customer preview',async()=>{
+  const customer={payer:'customer' as const,siteId:site,policyVersion:1,credentialVersion:1,connectionId:randomUUID()};
+  const modelId='openai/gpt-6.3-astra';
+  jest.mocked(currentAssistantRouting).mockResolvedValue(customer);
+  jest.mocked(resolveCustomerDispatch).mockResolvedValue({apiKey:randomUUID(),modelId,contextLength:128000});
+  const session={hasMediaSample:()=>true,discardPreview:jest.fn(),mediaSample:jest.fn().mockResolvedValue({
+    id:'canvas-preview',jpeg:bytes.toString('base64'),timeline_ms:0,preview:{draft:false,version:1,placeholders:false},
+  })};
+  const visual=await privateVisualMessages(session,customer,modelId,[],'astra-max');
+  expect(visual?.[0].content).toContainEqual(expect.objectContaining({type:'image_url'}));
+  expect(resolveCustomerDispatch).toHaveBeenCalledTimes(2);
+  for(const call of jest.mocked(resolveCustomerDispatch).mock.calls) {
+    expect(call).toEqual([customer,'tools',['text','vision','tools'],'astra-max']);
+  }
+  expect(await privateVisualMessages(session,customer,'other/model',[],'astra-max')).toBeUndefined();
+  expect(session.mediaSample).toHaveBeenCalledTimes(1);
+});
 it('delivers a platform preview on the current Assistant model without a separate model or flag',async()=>{
   const session={hasMediaSample:()=>true,discardPreview:jest.fn(),mediaSample:jest.fn().mockResolvedValue({
     id:'canvas-preview',jpeg:bytes.toString('base64'),timeline_ms:0,preview:{draft:false,version:1,placeholders:false},

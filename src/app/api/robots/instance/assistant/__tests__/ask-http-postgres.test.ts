@@ -49,20 +49,25 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+it('pins Sol Medium for a new Ask with no selection', async () => {
+  await (await post(base)).text();
+  expect((start as jest.Mock).mock.calls[0][1][13].reasoningEffort).toBe('medium');
+});
+
 it('pins the first choice, includes it in the digest and respects an omitted preference on replay', async () => {
   expect((await post({...base,reasoning_effort:'invalid'})).status).toBe(400);
   expect(start).not.toHaveBeenCalled();
-  const first={...base,instance_id:undefined,reasoning_effort:'high'};
+  const first={...base,instance_id:undefined,reasoning_effort:'astra-max'};
   const response=await post(first);
   expect(response.headers.get('X-Ask-Effort-Supported')).toBe('true');
   await response.text();
   const args=(start as jest.Mock).mock.calls[0][1];
-  expect(args[13].reasoningEffort).toBe('high');
-  expect(db.query(`SELECT reasoning_effort FROM remote_instances WHERE id='${args[0]}'`)).toBe('high');
-  expect((await post({...first,reasoning_effort:'low'})).status).toBe(409);
+  expect(args[13].reasoningEffort).toBe('astra-max');
+  expect(db.query(`SELECT reasoning_effort FROM remote_instances WHERE id='${args[0]}'`)).toBe('astra-max');
+  expect((await post({...first,reasoning_effort:'max'})).status).toBe(409);
   const followup={...base,instance_id:args[0],request_id:'another'};
   await (await post(followup)).text();
-  expect((start as jest.Mock).mock.calls[1][1][13].reasoningEffort).toBe('high');
+  expect((start as jest.Mock).mock.calls[1][1][13].reasoningEffort).toBe('astra-max');
   db.query(`UPDATE remote_instances SET reasoning_effort='low'`);
   expect((await post(followup)).status).toBe(202);
   expect(start).toHaveBeenCalledTimes(2);

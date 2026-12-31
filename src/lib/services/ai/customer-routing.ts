@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { supportsChatContract, type ChatCapability } from '@/lib/integrations/openrouter/chat-contract';
+import { supportsBrain, supportsChatContract, type ChatCapability } from '@/lib/integrations/openrouter/chat-contract';
+import { askPreset, type AskLevel } from './ask-brain';
 import { rolloutEnabled } from '@/lib/integrations/openrouter/types';
 
 export type CustomerCapability = 'text' | 'tools' | 'structured' | 'vision' | 'summary' |
@@ -106,18 +107,29 @@ export async function withExecutionRouting<T>(value: ExecutionRoutingReference, 
 }
 
 export async function resolveCustomerDispatch(value: ExecutionRoutingReference,
-  capability: CustomerCapability, requiredChatCapabilities: readonly ChatCapability[] = []): Promise<{ apiKey: string; modelId: string; contextLength: number | null;
+  capability: CustomerCapability, requiredChatCapabilities: readonly ChatCapability[] = [], level?: AskLevel): Promise<{ apiKey: string; modelId: string; contextLength: number | null; brain?: boolean;
     supportsReasoning?: boolean; maxCompletionTokens?: number | null; embeddingDimensions?: number; providerTag?: string }> {
   const pinned = reference(value, value.siteId);
   if (pinned.payer !== 'customer') throw new CustomerRoutingError('CUSTOMER_ROUTE_REQUIRED');
   const { resolveCustomerCredential } = await import('@/lib/integrations/openrouter/store');
   const resolved = await resolveCustomerCredential(pinned);
   const route = resolved.capabilities[capability];
-  const model = resolved.catalog?.find(model => model.id === route?.modelId);
+  let model = resolved.catalog?.find(model => model.id === route?.modelId);
   if (!resolved.apiKey?.trim() || !route || route.mode === 'disabled' || !route.modelId ||
       !['available', 'unverified'].includes(route.status) ||
       !model || (capability === 'image' && route.status !== 'available')) {
     throw new CustomerRoutingError('CUSTOMER_CAPABILITY_UNAVAILABLE');
+  }
+  // Only a host-tagged Ask may use the opt-in pair from this exact policy version.
+  // All original capability gates still apply, including structured and vision.
+  const tools = resolved.capabilities.tools;
+  const brain = tools?.brain === true && tools.mode !== 'disabled' && !!tools.modelId &&
+    ['available', 'unverified'].includes(tools.status) && supportsBrain(resolved.catalog);
+  if (level && tools?.brain && ['text', 'tools', 'vision', 'structured'].includes(capability)) {
+    if (!brain) throw new CustomerRoutingError('CUSTOMER_CAPABILITY_UNAVAILABLE');
+    const target = askPreset(level).model;
+    model = resolved.catalog.find(entry => entry.id === target);
+    if (!model) throw new CustomerRoutingError('CUSTOMER_CAPABILITY_UNAVAILABLE');
   }
   if (capability === 'image') {
     const proof = route.verification;
@@ -139,7 +151,8 @@ export async function resolveCustomerDispatch(value: ExecutionRoutingReference,
       throw new CustomerRoutingError('CUSTOMER_COMBINED_CAPABILITY_UNSUPPORTED');
     }
   }
-  return { apiKey: resolved.apiKey, modelId: route.modelId, contextLength: model.contextLength,
+  return { apiKey: resolved.apiKey, modelId: model.id, contextLength: model.contextLength,
+    ...(brain && { brain: true }),
     ...(model.supportedParameters?.includes('reasoning') && { supportsReasoning:true }),
     maxCompletionTokens: model.maxCompletionTokens, embeddingDimensions: route.embeddingDimensions,
     providerTag: capability === 'image' ? route.verification?.providerTag : undefined };

@@ -5,7 +5,7 @@ import { decryptCredential, encryptCredential } from './crypto';
 import { claimRefresh, publishConnection, readConnection, releaseRefresh } from './store';
 import { type ConnectionRow, OpenRouterError, rolloutEnabled } from './types';
 import { type Mutation } from './validation';
-import { combinedChatPolicyIssue } from './chat-contract';
+import { combinedChatPolicyIssue, supportsBrain } from './chat-contract';
 
 export function connectionDto(row: ConnectionRow | null) {
   return { canManage: true, rolloutEnabled: rolloutEnabled(), selectionMode: 'automatic-or-manual', paidSelectionEnabled: true,
@@ -75,10 +75,18 @@ export async function mutateConnection(actorId: string, input: Mutation) {
     if (patch.mode === 'manual' && (!modelId || (!current.catalog.some(model => model.id === modelId) && modelId !== capabilities[capability].modelId))) {
       throw new OpenRouterError('invalid_model', 'Choose an exact model from this account catalog', 422);
     }
+    if (patch.brain !== undefined && (capability !== 'tools' ||
+        (patch.brain && (patch.mode === 'disabled' || !supportsBrain(current.catalog))))) {
+      throw new OpenRouterError('invalid_model', 'Robots Brain requires both Sol and Astra with tools and reasoning.', 422);
+    }
     capabilities[capability] = { ...capabilities[capability], mode: patch.mode, modelId,
+      ...(capability === 'tools' && (patch.brain !== undefined || patch.mode === 'disabled') && { brain: patch.brain === true }),
       ...(patch.embeddingDimensions !== undefined && capability === 'embedding' ? { embeddingDimensions: patch.embeddingDimensions } : {}) };
   }
   const evaluated = evaluateCapabilities(capabilities,current.catalog);
+  if (input.capabilities?.tools?.brain && !['available','unverified'].includes(evaluated.tools.status)) {
+    throw new OpenRouterError('invalid_model', 'Select an available tools model before enabling Robots Brain.', 422);
+  }
   const issue = combinedChatPolicyIssue(evaluated,current.catalog);
   if (issue) throw new OpenRouterError('combined_capability_unsupported',issue,422);
   if (input.selected === true && !Object.values(evaluated).some(policy => policy.mode !== 'disabled' && ['available','unverified'].includes(policy.status))) {

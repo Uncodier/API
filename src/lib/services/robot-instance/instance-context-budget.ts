@@ -280,9 +280,16 @@ export function measureInstanceContext(params: {
   provider: string; model: string; system: string; messages: unknown[]; tools: unknown[];
   providerInputTokens?: number; providerOutputTokens?: number | null; responseFormat?: unknown;
 }): ContextUsage {
+  const breakdown = estimateInputBreakdown(params.system, params.messages, params.tools, params.responseFormat);
+  return measureContextBreakdown(breakdown, params);
+}
+
+/** Allows live Ask to discard the request payload before provider counts arrive. */
+export function measureContextBreakdown(breakdown: InputTokenBreakdown, params: {
+  provider: string; model: string; providerInputTokens?: number; providerOutputTokens?: number | null;
+}): ContextUsage {
   const capacity = modelContextCapacity(params.provider, params.model);
   const availableTokens = capacity?.availableTokens ?? null;
-  const breakdown = estimateInputBreakdown(params.system, params.messages, params.tools, params.responseFormat);
   const usedTokens = Number.isFinite(params.providerInputTokens) && (params.providerInputTokens ?? 0) > 0
     ? Math.ceil(params.providerInputTokens!)
     : breakdown.estimatedInputTokens;

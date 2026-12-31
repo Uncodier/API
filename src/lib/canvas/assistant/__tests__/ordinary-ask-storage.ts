@@ -31,8 +31,11 @@ export function askStorage(siteId: string, instanceId: string) {
     for (const method of ['eq','select','abortSignal','is']) q[method] = () => q;
     return q;
   };
-  // Only pre-existing ordinary auth/access reads and the shared safe notice. No Canvas access here.
+  // Ordinary auth/access reads, numeric context metrics and the shared safe notice. No Canvas access here.
   const ordinary = {auth, rpc:(name:string, args: any) => {
+    if (name === 'record_instance_context_usage' || name === 'record_instance_context_breakdown') {
+      return { data: null, error: null };
+    }
     if(name==='assistant_read_records' && args.p_site_id===siteId && args.p_query_embedding===null)
       return {data:{success:true,data:{total:0,records:[]}},error:null};
     if (name !== 'site_user_has_effective_access') throw Error(`Unexpected public RPC: ${name}`);
