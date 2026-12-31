@@ -135,6 +135,7 @@ describe('post-conversation plan ownership', () => {
     });
     const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
       './private-ask-instruction': { privateAskInstruction },
+      './desktop/steps': {},
       './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep: fail }, './interrupted-pause-policy': {},

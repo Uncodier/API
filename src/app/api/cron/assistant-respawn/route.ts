@@ -76,7 +76,7 @@ async function runCron(req: Request) {
       // A tail of tool logs is not authorization to resume a stopped/old task.
       const { data: action, error: actionError } = await supabaseAdmin
         .from('instance_logs').select(
-          `id,site_id,user_id,status:details->>status,gear_marker:details->gear_independent_turn,
+          `id,site_id,user_id,status:details->>status,gear_marker:details->gear_independent_turn,workspace_provider:details->>workspace_provider,
           version:details->assistant_recovery->version,in_flight:details->assistant_recovery->inFlight,
           activity:details->assistant_recovery->>lastActivityAt,kind:details->assistant_recovery->>inFlightKind,
            revision:details->assistant_recovery->>revision,tries:details->assistant_recovery->respawnCount,
@@ -98,6 +98,7 @@ async function runCron(req: Request) {
         results.push({ instance_id: instanceId, status: 'skipped_no_active_checkpoint' });
         continue;
       }
+      if (action.workspace_provider === 'desktop') continue;
       // Already enumerated independently; never evaluate it against sibling logs.
       if (action.gear_marker === true && action.agent_type === 'gear' && action.mode === 'direct') continue;
 

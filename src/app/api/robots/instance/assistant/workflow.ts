@@ -1,5 +1,6 @@
 'use workflow';
-import { sleep } from 'workflow';
+import { createHook, sleep } from 'workflow';
+import { publishDesktop, collectDesktop } from './desktop/steps';
 import { privateAskInstruction } from './private-ask-instruction';
 
 import { processInteractiveAssistantTurn } from './interactive-assistant-turn';
@@ -80,7 +81,7 @@ export async function runAssistantWorkflow(
   expectedResultsAmount?: number,
   contextString?: string,
   toolOverrides?: Record<string, any>,
-    options?: { reasoningEffort?: AssistantContext['executionOptions']['reasoningEffort']; askReview?: AssistantContext['askReview']; requestDeadline?: number; confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string } | undefined; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
+    options?: { desktop?: AssistantContext['desktop']; reasoningEffort?: AssistantContext['executionOptions']['reasoningEffort']; askReview?: AssistantContext['askReview']; requestDeadline?: number; confirmedStartId?: string; modelProfile?: 'instance-assistant'; planControlSession?: true; connectorIdHint?: string; callerSource?: 'interactive' | 'background'; leadBulkUserSession?: true; catalogUserSession?: true; silentContinue?: boolean; selectedSkills?: AssistantSkillSelection; approvedImport?: { url: string; sha256: string; userId: string } | undefined; userMessageLogId?: string; resumeToken?: string; executionMode?: AssistantExecutionMode; resumePlanId?: string; executionRouting?: import('@/lib/services/ai/customer-routing').ExecutionRoutingReference }
 ) {
   'use workflow';
 
@@ -245,6 +246,14 @@ export async function runAssistantWorkflow(
   if (context.planControlSession) recoveryScope.generation = 0;
   context.recoveryScope = recoveryScope;
   context.interactiveRecovery = true;
+  if (options?.desktop) {
+    const { scope } = options.desktop;
+    if (scope.userId !== userId || scope.instanceId !== instanceId || scope.siteId !== siteId ||
+        recovery.snapshot || isSilentContinue || handoff || options.resumePlanId || options.planControlSession ||
+        options.executionMode !== 'direct' || options.callerSource !== 'interactive' || instanceNodeId ||
+        context.hasLinkedRequirement || context.executionOptions.requirement_id) return interruptedPause('execution_interrupted');
+    context.desktop = options.desktop;
+  }
   context.settledRecovery = recovery.snapshot?.settledRecovery;
   context.executionMode = options?.executionMode;
   if (options?.reasoningEffort) context.executionOptions.reasoningEffort = options.reasoningEffort;
@@ -283,6 +292,10 @@ export async function runAssistantWorkflow(
     : buildAssistantUserContent(userMessageWithHostScreen(context.initialMessage, !options?.connectorIdHint ? context.hostScreen : undefined), context.imageAssets || []);
 
   let messages = [{role:'user',content:userContent}];
+  // Only this workflow owns the private paired transcript. The shared recovery
+  // log receives an opaque operation reference, never file arguments or results.
+  const original = messages[0];
+  let desktopCheckpoint = [original];
   if (recovery.snapshot) messages = recovery.snapshot.messages as typeof messages;
 
   let initialTurn = true;
@@ -291,8 +304,8 @@ export async function runAssistantWorkflow(
     context.initialPrivatePreflight = initialTurn && !recovery.snapshot && !context.settledRecovery &&
       context.catalogUserSession && !isSilentContinue && !options?.resumeToken ? true : undefined;
     const beforeTurn = await stoppedAfter(confirmedRevision
-      ? beginRecoveryStep(recoveryScope, messages, 'turn', confirmedRevision)
-      : beginRecoveryStep(recoveryScope, messages));
+      ? beginRecoveryStep(recoveryScope, context.desktop ? desktopCheckpoint : messages, 'turn', confirmedRevision)
+      : beginRecoveryStep(recoveryScope, context.desktop ? desktopCheckpoint : messages));
     if (beforeTurn) return beforeTurn;
     // Pin this invocation to its own permit. A saved step replay of an older
     // turn must not inherit the next turn's permit through a mutable object.
@@ -316,6 +329,7 @@ export async function runAssistantWorkflow(
       // this evidence; at most report from the checkpoint with tools disabled.
       stepResult = { interrupted: true, evidenceOnly: true };
     }
+    if (context.desktop && (stepResult.interrupted || stepResult.recoveryUnavailable)) return interruptedPause('execution_interrupted');
     if (stepResult.interrupted || (stepResult.recoveryUnavailable && stepResult.recoveryCode === 'storage_unavailable')) {
       if (context.settledRecovery) return interruptedPause('recovery_exhausted');
       const next = await recoverSettledTurnStep(recoveryScope, stepResult.retryNotBefore, stepResult.evidenceOnly === true);
@@ -358,6 +372,24 @@ export async function runAssistantWorkflow(
         message: notice.message, instance_node_id: instanceNodeId };
     }
     
+    if (stepResult.proposal) {
+      const session = context.desktop;
+      if (!session || !recoveryScope.turnId) return interruptedPause('execution_interrupted');
+      const hook = createHook<string>();
+      try {
+        if (await hook.getConflict()) return interruptedPause('execution_interrupted');
+        const {deadline,operation} = await publishDesktop(session,userMessageLogId,recoveryScope.turnId,stepResult.proposal,hook.token);
+        await Promise.race([Promise.resolve(hook),sleep(new Date(deadline))]);
+        const stored = await collectDesktop(userMessageLogId,session.revision,operation);
+        if (!stored || stored.receipt.status !== 'ok' || !await guardRecoveryStep(recoveryScope)) {
+          return interruptedPause('execution_interrupted');
+        }
+        stepResult.messages.push({role:'tool',tool_call_id:stepResult.proposal.call,content:JSON.stringify(stored.receipt)});
+        desktopCheckpoint = [original,{role:'assistant',content:`Desktop receipt: ${operation}`}];
+        context.desktop = {...session,revision:session.revision+1,challenge:stored.next};
+      } catch { return interruptedPause('execution_interrupted'); }
+      finally { hook.dispose(); }
+    }
     isDone = stepResult.isDone && Boolean(stepResult.text?.trim());
     const startingPlan = context.planControlSession && !context.settledRecovery &&
       typeof stepResult.requestedPlanId === 'string';
@@ -372,7 +404,7 @@ export async function runAssistantWorkflow(
     }
     messages = stepResult.messages;
     context.nodeContinuation = stepResult.continuation;
-    const afterTurn = await stoppedAfter(checkpointRecoveryStep(recoveryScope, messages, stepResult.continuation));
+    const afterTurn = await stoppedAfter(checkpointRecoveryStep(recoveryScope, context.desktop ? desktopCheckpoint : messages, stepResult.continuation));
     if (afterTurn) return afterTurn;
     if (confirmedWindow) {
       messages = confirmedWindow as typeof messages;

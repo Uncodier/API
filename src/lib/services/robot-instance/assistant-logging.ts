@@ -46,7 +46,7 @@ export function createAssistantOnStepHandler(
   step_id?: string,
   requirement_id?: string,
   instance_node_id?: string,
-  options?: { strict?: boolean; redact?: (value: string) => string; standalonePlanStep?: true; requirementRun?: AssistantExecutionBoundary['requirementRun'] },
+  options?: { desktopHandoff?: true; strict?: boolean; redact?: (value: string) => string; standalonePlanStep?: true; requirementRun?: AssistantExecutionBoundary['requirementRun'] },
 ) {
   const provenance = { ...assistantRuntimeProvenance(),
     ...options?.requirementRun,
@@ -87,7 +87,7 @@ export function createAssistantOnStepHandler(
     const reportStep = calls.some(c => c.reportArgs !== undefined);
     const text = stopBatch ? 'Plan stop requested; settlement not confirmed.' : hrStep ? 'Private tool step.' : reportStep ? safePlanReportText(step.text, 16_000) : step.text;
     // Log step information
-    console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Text: ${text?.substring(0, 100) || 'No text'}...`);
+    if (!options?.desktopHandoff) console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Text: ${text?.substring(0, 100) || 'No text'}...`);
     if (step.toolCalls?.length > 0) {
       console.log(`₍ᐢ•(ܫ)•ᐢ₎ [ASSISTANT STEP] Tool calls: ${step.toolCalls.length}`);
     }

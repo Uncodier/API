@@ -72,6 +72,7 @@ beforeEach(() => {
   run = load<any>(base + 'workflow.ts', {
     './host-screen': jest.requireActual('@/app/api/robots/instance/assistant/host-screen'),
     workflow: {}, './interactive-assistant-turn': { processInteractiveAssistantTurn: core.processAssistantTurn },
+    './desktop/steps': {},
     './interrupted-pause-step': {}, './interrupted-pause-policy': {},
     './private-ask-instruction': jest.requireActual('@/app/api/robots/instance/assistant/private-ask-instruction'),
     './steps': { bindDirectPromptAgentStep, prepareAssistantContext: async (_i: any, message: any, _s: any, userId: any) => ({

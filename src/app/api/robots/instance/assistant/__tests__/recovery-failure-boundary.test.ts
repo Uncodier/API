@@ -49,10 +49,14 @@ const durableTurn = jest.fn<(...args: any[]) => Promise<any>>(async (context, me
     } finally { db.error = undefined; }
   }
 });
-jest.unstable_mockModule('workflow', () => ({ sleep: async (until: Date) => {
-  onWake?.();
-  jest.spyOn(Date, 'now').mockReturnValue(until.getTime());
-} }));
+jest.unstable_mockModule('workflow', () => ({
+  createHook: () => { throw new Error('Conversation recovery cannot start a Desktop hook'); },
+  getWorkflowMetadata: () => { throw new Error('Unexpected Desktop step'); },
+  sleep: async (until: Date) => {
+    onWake?.();
+    jest.spyOn(Date, 'now').mockReturnValue(until.getTime());
+  },
+}));
 
 jest.unstable_mockModule('@/lib/database/supabase-client', () => ({
   supabaseAdmin: { from: (table: string) => db.from(table) },

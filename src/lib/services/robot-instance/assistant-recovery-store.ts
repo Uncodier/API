@@ -232,6 +232,7 @@ export async function saveOwnedCheckpoint(scope: AssistantRecoveryScope, active:
 // A respawn no longer has the original interactive admission. Inspect the
 // trusted action itself, not the synthetic continuation prompt or transcript.
 export function guardRecordAskResume(active: ActiveRecovery) {
+  if (active.details.workspace_provider === 'desktop') throw new RecoveryError('in_flight');
   if (!active.snapshot.execution.instanceNodeId && active.snapshot.execution.callerSource === 'interactive' && active.message) {
     requireFreshRecordAsk(askRecordSourceIds(active.message));
   }

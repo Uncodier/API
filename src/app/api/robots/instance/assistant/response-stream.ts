@@ -34,6 +34,7 @@ type AssistantRun = {
 };
 
 type StreamOptions = {
+  desktop?: import('./desktop/protocol').DesktopSession;
   actor?: ResponseActor;
   signal?: AbortSignal;
   pollMs?: number;
@@ -162,6 +163,15 @@ export function assistantResponseStream(
                 finish();
               }
               return;
+            }
+            if (options.desktop) {
+              const { observe } = await import('./desktop/store');
+              const signed = await observe(options.desktop,userLogId,run.runId);
+              if (signed) {
+                event('local_tool_request',{signed});
+                finish();
+                return;
+              }
             }
             if (Date.now() - lastHeartbeat >= 15_000) {
               controller.enqueue(encoder.encode(': keep-alive\n\n'));

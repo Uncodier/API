@@ -346,14 +346,18 @@ describe('assistant respawn cron route (offline)', () => {
     expect(from).toHaveBeenCalledTimes(9);
   });
 
-  it('skips a latest independent Gear action before reading any instance tail', async () => {
+  it.each([
+    ['independent Gear', { gear_marker: true, agent_type: 'gear', mode: 'direct' }],
+    ['Desktop', { workspace_provider: 'desktop' }],
+  ] as const)('skips a latest %s action before reading any instance tail', async (_kind, markers) => {
     candidates();
-    const latest = enqueue('instance_logs', ok({ ...activeAction(), gear_marker: true, agent_type: 'gear', mode: 'direct' }), true);
+    const latest = enqueue('instance_logs', ok({ ...activeAction(), ...markers }), true);
     const response = await GET(request());
     expect(await response.json()).toMatchObject({ results: [] });
     const fields = String(latest.select.mock.calls[0][0]).replace(/\s/g, '').split(',');
     expect(fields.sort()).toEqual([
       'id', 'site_id', 'user_id', 'status:details->>status', 'gear_marker:details->gear_independent_turn',
+      'workspace_provider:details->>workspace_provider',
       'version:details->assistant_recovery->version', 'in_flight:details->assistant_recovery->inFlight',
       'activity:details->assistant_recovery->>lastActivityAt', 'kind:details->assistant_recovery->>inFlightKind',
       'revision:details->assistant_recovery->>revision', 'tries:details->assistant_recovery->respawnCount',

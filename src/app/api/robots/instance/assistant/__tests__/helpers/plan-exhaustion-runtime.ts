@@ -123,6 +123,7 @@ export function harness(cancellation?: CancellationModule) {
   const workflow = loadRuntimeModule<typeof import('../../workflow')>(
     'src/app/api/robots/instance/assistant/workflow.ts', {
       './private-ask-instruction': { privateAskInstruction },
+      './desktop/steps': {},
       './host-screen': { userMessageWithHostScreen },
       workflow: { sleep: async () => undefined },
       './interrupted-pause-step': { pauseInterruptedAssistantStep }, './interrupted-pause-policy': { interruptedPauseMessage },

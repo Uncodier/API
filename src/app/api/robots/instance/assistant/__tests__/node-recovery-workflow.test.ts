@@ -35,10 +35,14 @@ function setup() {
   const result = (messages: any[], text = '', isDone = false) => ({
     messages, text, isDone, continuation: { responseNodeIds: ['response'] }, steps: [], usage: {}, output: null,
   });
+  const registration = jest.fn<AsyncMock>().mockResolvedValue(null);
+  const publishDesktop = jest.fn<AsyncMock>().mockResolvedValue({deadline:Date.now()+1000,operation:'op'});
+  const collectDesktop = jest.fn<AsyncMock>().mockResolvedValue({receipt:{status:'ok',output:'private excerpt'},next:'next'});
   const workflow = loadRuntimeModule<typeof import('../workflow')>('src/app/api/robots/instance/assistant/workflow.ts', {
+    './desktop/steps': {publishDesktop,collectDesktop},
     './private-ask-instruction': { privateAskInstruction },
     './host-screen': { userMessageWithHostScreen },
-    workflow: { sleep },
+    workflow: { sleep, createHook:()=>({token:randomUUID(),getConflict:registration,dispose:jest.fn()}) },
     './interrupted-pause-step': { pauseInterruptedAssistantStep: interruptedPause },
     './interrupted-pause-policy': { interruptedPauseMessage },
     '@/lib/services/billing/credit-exhaustion-message': { isInsufficientCreditsError },
@@ -59,11 +63,34 @@ function setup() {
     execution.contextString, execution.toolOverrides, options,
   );
   return { run, context, execution, transcript, processAssistantTurn, prepareRecoveryStep, beginRecoveryStep, guardRecoveryStep,
+    registration,publishDesktop,collectDesktop,
     checkpointRecoveryStep, spawnSilentContinueStep, completeUserMessageStep, pauseUserMessageStep,
     markAssistantFailedStep, prepareAssistantContext, bindDirectPromptAgentStep, getActiveInstancePlan, executePlanStep, result, sleep, recoverSettledTurnStep, interruptedPause };
 }
 
 describe('node execution continuation workflow', () => {
+  it.each(['receipt','conflict','unknown'])('Desktop %s never replays the first model call or sends private data to shared recovery',async scenario=>{
+    const h=setup(); h.context.instanceNodeId=undefined;
+    h.beginRecoveryStep.mockResolvedValueOnce({status:'begun',turnId:randomUUID()}).mockResolvedValueOnce({status:'begun',turnId:randomUUID()});
+    h.checkpointRecoveryStep.mockResolvedValueOnce({status:'saved',revision:randomUUID()}).mockResolvedValueOnce({status:'saved',revision:randomUUID()});
+    if(scenario==='conflict') h.registration.mockResolvedValue({runId:'other'});
+    if(scenario==='unknown') h.collectDesktop.mockResolvedValue({receipt:{status:'unknown'}});
+    const call = {id:'original',function:{name:'read_files',arguments:'{}'}};
+    h.processAssistantTurn.mockResolvedValueOnce({...h.result([...h.transcript,{role:'assistant',tool_calls:[call]}]),
+      proposal:{name:'read_files',call:call.id,args:{}}}).mockResolvedValueOnce(h.result(h.transcript,'Done',true));
+    await h.run({userMessageLogId:'user-log',executionMode:'direct',callerSource:'interactive',
+      desktop:{scope:{instanceId:'instance',siteId:'site',userId:'user'},challenge:'first',revision:1}});
+    expect(h.processAssistantTurn).toHaveBeenCalledTimes(scenario==='receipt'?2:1);
+    if(scenario==='conflict') expect(h.publishDesktop).not.toHaveBeenCalled();
+    else expect(h.registration.mock.invocationCallOrder[0]).toBeLessThan(h.publishDesktop.mock.invocationCallOrder[0]);
+    if(scenario==='receipt') {
+      expect(h.processAssistantTurn.mock.calls[1][1].at(-1)).toMatchObject({role:'tool',tool_call_id:call.id,content:expect.stringContaining('private excerpt')});
+      expect(h.checkpointRecoveryStep.mock.invocationCallOrder[0]).toBeLessThan(h.processAssistantTurn.mock.invocationCallOrder[1]);
+      expect(h.completeUserMessageStep).toHaveBeenCalledTimes(1);
+    } else expect(h.interruptedPause).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([...h.beginRecoveryStep.mock.calls,...h.checkpointRecoveryStep.mock.calls])).not.toContain('private excerpt');
+    expect(h.recoverSettledTurnStep).not.toHaveBeenCalled();
+  });
   it('does not accept a model-forged exit from normal action checkpointing',async()=>{
     const h=setup();h.context.instanceNodeId=undefined;
     h.processAssistantTurn.mockResolvedValue({...h.result(h.transcript,'Done',true),canvasRequested:true});

@@ -2,6 +2,7 @@ import type { AIProvider } from '@/lib/custom-automation/ai-agent-executor';
 import type { AssistantExecutionBoundary } from './assistant-execution-boundary';
 
 export interface AssistantExecutionOptions {
+  desktopHandoff?: true;
   /** Host-only callbacks, not JSON configuration. */
   executionBoundary?: AssistantExecutionBoundary;
   /** Owner-only workspace data is already in this model context. No shared text or tool logs. */

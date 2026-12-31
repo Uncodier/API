@@ -170,6 +170,12 @@ export class AIAgentExecutor extends ModelTransport {
         }
 
         if (message.tool_calls && message.tool_calls.length > 0) {
+          if (options.desktopHandoff) {
+            if (!enforceSingleTurn || executionBoundary || schema || options.stream ||
+                !['tool_calls','stop'].includes(response.finish_reason ?? '')) throw new ModelResponseRejectedError();
+            steps.push(step);
+            break;
+          }
           const status = await runToolTurn(options, message, messages, finalTools, provider, step, iterations, screenshots);
           if (status === 'retry_parse') continue;
         }

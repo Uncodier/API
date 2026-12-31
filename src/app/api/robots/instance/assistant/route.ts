@@ -31,6 +31,7 @@ export const maxDuration = 800; // 13 min (Pro + Fluid Compute); falls back to 3
 
 
 const AssistantSchema = z.object({
+  workspace_provider: z.enum(['desktop','cloud']).optional(),
   instance_id: z.string().uuid('instance_id must be valid UUID').transform(value => value.toLowerCase()).optional(),
   connector_id_hint: z.string().uuid().transform(value => value.toLowerCase()).optional(),
   ...resourceFields,
@@ -59,6 +60,10 @@ export async function POST(request: NextRequest) {
     const principal = await resolveToolRequestPrincipal(request);
     if (!principal) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     const rawBody = await request.json();
+    const nativeRoute = /\/assistant\/desktop\/?$/.test(request.nextUrl.pathname);
+    if (nativeRoute !== (rawBody?.workspace_provider === 'desktop') || (!nativeRoute && rawBody?.proof != null)) {
+      return NextResponse.json({execution_started:false,error:'Desktop endpoint required.'},{status:400});
+    }
     if (rawBody && typeof rawBody === 'object' && ['screen_context','collection_context','screen_read_only','screen_intent','screen_status','node_run_updated_at'].some(key => Object.hasOwn(rawBody,key))) {
       return NextResponse.json({ success:false, execution_started:false, error:{code:'SCREEN_HOST_REQUIRED',message:'Use the screen-bound assistant endpoint.'} }, {status:400});
     }
@@ -119,6 +124,18 @@ export async function POST(request: NextRequest) {
     const verifiedUserId = principal.userId;
     const catalogUserSession = principal.userSession === true && !principal.internal && executionMode === 'direct' && !providedNodeId && expectedResults === 1;
     const ordinaryAsk = catalogUserSession && (!system_prompt || system_prompt === 'answer');
+    let desktop: import('./desktop/protocol').DesktopSession | undefined;
+    if (nativeRoute) {
+      if (!ordinaryAsk || !verifiedUserId || !providedInstanceId || !request.headers.has('authorization')) {
+        return NextResponse.json({execution_started:false,error:'Interactive Desktop Ask required.'},{status:403});
+      }
+      try {
+        const { admitDesktop } = await import('./desktop/protocol');
+        desktop = admitDesktop(rawBody,verifiedUserId);
+      } catch {
+        return NextResponse.json({execution_started:false,error:'Desktop authorization unavailable.'},{status:403});
+      }
+    }
     let reasoningEffort = parsedBody.reasoning_effort;
     if (reasoningEffort) {
       if (!ordinaryAsk || !verifiedUserId) return NextResponse.json({execution_started:false,error:'Interactive Ask required.'},{status:403});
@@ -294,12 +311,26 @@ export async function POST(request: NextRequest) {
     if (resourceContext && (recordIds.length || approvedImport)) return NextResponse.json({execution_started:false,error:'Conflicting private targets.'},{status:400});
     // The verified live bearer, not the wording of the message, admits discovery.
     // A pinned editor cannot fall back to an unbound conversation.
-    const eligible = liveEligible && verifiedUserId && !recordIds.length && !approvedImport && executionRouting;
+    if (desktop) {
+      if (!liveEligible || recordIds.length || approvedImport || !executionRouting) {
+        return NextResponse.json({execution_started:false,error:'Incompatible Desktop context.'},{status:400});
+      }
+      try {
+        const { standalone } = await import('./desktop/store');
+        await standalone(desktop.scope);
+        const { getTrackingRedisClient } = await import('@/lib/utils/tracking-redis-client');
+        await getTrackingRedisClient().ping();
+      } catch {
+        return NextResponse.json({execution_started:false,error:'Desktop workspace unavailable.'},{status:409});
+      }
+      planControlSession = false;
+    }
+    const eligible = !desktop && liveEligible && verifiedUserId && !recordIds.length && !approvedImport && executionRouting;
     const effortSupported = ordinaryAsk && executionRouting
       ? await supportsAskEffort(executionRouting) : undefined;
     const askOptions = {
       ...(reasoningEffort && { reasoningEffort }),
-      ...(ordinaryAsk && !resourceContext && !recordIds.length && !approvedImport && !connectorIdHint &&
+      ...(!desktop && ordinaryAsk && !resourceContext && !recordIds.length && !approvedImport && !connectorIdHint &&
         !customTools.length && !use_sdk_tools && !normalizedToolOverrides &&
         process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),
     };
@@ -310,7 +341,7 @@ export async function POST(request: NextRequest) {
     const ownerProof = eligible && request.headers.has('authorization') ? randomBytes(32).toString('hex') : undefined;
     const userAction = await claimAskSubmission({ instanceId, siteId, userId, principal, body: parsedBody, observeFirstSend, connectionPolicy: catalogUserSession,
       details: { ...(ownerProof && resourceOwnership(ownerProof)), ...leadBulkAdmission, ...(planControlSession && { plan_control_session: true }), ...(recordIds.length > 0 && { ask_linked_record_ids: recordIds }), ...(providedInstanceId ? { instance_status: instanceStatus } : { is_creation: true }),
-        ...askOptions, status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
+        ...askOptions, ...(desktop && {workspace_provider:'desktop'}), status: 'running', instance_node_id: providedNodeId, execution_mode: executionMode } });
     const turn = { instance_id: instanceId, user_log_id: userAction.id };
     if (userAction.replay) {
       // A durable admission is not a workflow result. Never start/join by
@@ -352,7 +383,7 @@ export async function POST(request: NextRequest) {
       expectedResults,
       parsedBody.context,
       normalizedToolOverrides,
-      { ...askOptions, selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
+      { ...askOptions, ...(desktop && {desktop}), selectedSkills, approvedImport, userMessageLogId: userAction.id, executionMode, executionRouting, ...(planControlSession && { planControlSession: true }),
         modelProfile: 'instance-assistant',
         ...(connectorIdHint ? { connectorIdHint } : {}), callerSource: principal.internal ? 'background' : 'interactive',
         ...(catalogUserSession ? { catalogUserSession: true } : {}), ...(leadBulkUserSession ? { leadBulkUserSession: true } : {}) }
@@ -365,6 +396,7 @@ export async function POST(request: NextRequest) {
       scheduleNewAskTitle(request, { instanceId, siteId, userId: verifiedUserId, createdRevision }, message);
     }
     return withCapability(assistantResponseStream(workflowRun, instanceId, userAction.id, { signal: request.signal,
+      ...(desktop && {desktop}),
       actor: { siteId, userId: verifiedUserId, requestId: parsedBody.request_id } }));
 
   } catch (err: any) {

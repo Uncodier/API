@@ -6,6 +6,7 @@ import type { AssistantImageAsset } from '@/lib/services/robot-instance/assistan
 import type { AssistantExecutionMode } from './execution-mode';
 
 export interface AssistantContext {
+  desktop?: import('./desktop/protocol').DesktopSession;
   askReview?: 'v1' | 'v2';
   /** Pinned to the agent whose background was included in this prepared prompt. */
   connectorAgentId?: string;

@@ -60,6 +60,8 @@ export interface Tool {
 }
 
 export interface ActOptions {
+  /** Return a settled raw model call to the durable Desktop host before any tool effect. */
+  desktopHandoff?: true;
   /** Host-only callbacks, never deserialized from JSON. */
   executionBoundary?: AssistantExecutionBoundary;
   model?: string;

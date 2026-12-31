@@ -11,6 +11,8 @@ const getPlan = jest.fn<(...args: any[]) => Promise<any>>();
 const complete = jest.fn<(...args: any[]) => Promise<void>>();
 const getTools = jest.fn<(...args: any[]) => Promise<any>>();
 jest.unstable_mockModule('workflow', () => ({
+  createHook: () => { throw new Error('Conversation recovery cannot start a Desktop hook'); },
+  getWorkflowMetadata: () => { throw new Error('Unexpected Desktop step'); },
   getStepMetadata: () => ({ attempt: 1, stepId: 'step_status' }), RetryableError,
   sleep: async () => { throw new Error('Unexpected timer'); },
 }));
