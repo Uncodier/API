@@ -172,7 +172,7 @@ it('discovers and calls each concrete operation with its exact arguments and pri
     { canvas_id, version, second: 2.5 },
     { canvas_id, version, seconds:[0,2.5] }, { canvas_id, version }, {query:'logo'},
     {operation:'prepare_batch',groups:['brand_identity','product_modules'],resources:['module:leads']}, {recipe:'connection'},
-    { canvas_id, version, layer_id }, { operation: 'new', mode: 'classic', layer_id }, edit];
+    { canvas_id, version, layer_id }, { mode: 'classic', layer_id }, edit];
   expect(router.name).toBe('tools');
   expect(router.parameters.properties).not.toHaveProperty('screen');
   expect((await router.execute({ action: 'list' })).tools.map((t: any) => t.name)).toEqual(names);
@@ -257,7 +257,7 @@ it('rejects principal overrides on every operation and invalid typed inputs befo
     ['read_screen_context', { thought_process: 'unexpected' }],
     ['resolve_canvas_by_title', {}], ['resolve_canvas_by_title', { title: ['Launch'] }],
     ['transcribe_canvas_video', { operation: 'new', mode: 'invent' }], ['transcribe_canvas_video', { operation: 'new', mode: 'bold', prompt: 'edit' }],
-    ['transcribe_canvas_video', { mode: 'classic' }], ['transcribe_canvas_video', { operation: 'force', mode: 'classic' }],
+    ['transcribe_canvas_video', { call_id: randomUUID(), mode: 'classic' }], ['transcribe_canvas_video', { operation: 'force', mode: 'classic' }],
     ['write_on_canvas', { ...edit, action: 'replace' }], ['write_on_canvas', { ...edit, changes: JSON.stringify(changes) }],
     ['write_on_canvas', { ...edit, changes: [{ new_text: 'missing original' }] }],
   ]) {

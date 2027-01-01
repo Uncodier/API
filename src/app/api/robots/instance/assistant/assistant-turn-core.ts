@@ -391,7 +391,8 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
       }
       if (binding && tool.name === 'tools' && args[0]?.action === 'call') assertPublishNodeToolAllowed(args[0]?.name);
       if (binding && tool.name !== 'tools') assertPublishNodeToolAllowed(tool.name);
-      const search = tool.name === 'webSearch' && searchPolicy?.searchKey(tool.name, args[0]);
+      const query = tool.name === 'webSearch' && searchPolicy?.searchKey(tool.name, args[0]);
+      const search = query && searchPolicy?.searchCallKey(query);
       const priorSearch = search && searches?.get(search);
       if (priorSearch && searchPolicy) return searchPolicy.priorSearch(priorSearch);
       // Reapply the server-owned binding at the execution boundary, not only in
@@ -412,9 +413,9 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
         if (privateTurn && call) uncertainDispatch = true;
         if (search) searches?.set(search, 'started');
         const {site_id, instance_id, user_id, plan_id, step_id} = context.executionOptions;
-        const reply = search ? await (await import('@/lib/services/billing/search-charge-context')).withSearchCharge(
+        const reply = search && query ? await (await import('@/lib/services/billing/search-charge-context')).withSearchCharge(
           { siteId:site_id, instanceId:instance_id, userId:user_id, planId:plan_id, stepId:step_id },
-          search, async () => tool.execute(...args)) : await tool.execute(...args);
+          query, async () => tool.execute(...args)) : await tool.execute(...args);
         if (search && reply?.success === true) searches?.set(search, 'confirmed');
         if (privateTurn && call && (reply?.success === true || reply?.effectStarted === false)) uncertainDispatch = false;
         if (privateTurn && ['call','execute'].includes(args[0]?.action) && reply?.success !== false) {
@@ -467,8 +468,7 @@ async function processRoutedAssistantTurn(context: AssistantContext, messages: a
     if (context.askReview === 'v2') {
       try {
         const {prepareWorkingObjective}=await import('./ask-review');
-        const goal=await prepareWorkingObjective(context,liveRequest?.signal);
-        options.system_prompt += objective.workingInstructions(goal);
+        options.system_prompt += objective.workingInstructions(await prepareWorkingObjective(context,liveRequest?.signal));
       } catch (error) {
         if (isInsufficientCreditsError(error)) return {creditExhausted:true,isDone:false,text:''};
         // A failure of this separate admission is not an executor retry permit.

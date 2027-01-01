@@ -95,13 +95,6 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
         throw ambiguousPrior;
       }
       if (pending.reused) throw reusePrior;
-    } else {
-      const matches = history.map(m => observedEffect(m, name)).filter(r => r?.operation === operation);
-      if (matches.length) {
-        if (!matches.every(r => r?.outcome === matches[0]!.outcome)) throw new Error('Conflicting confirmed orphan outcomes');
-        pending.reused = matches[0]!.result;
-        throw reusePrior; // Return the observation without crossing the native effect boundary.
-      }
     }
     effectUnconfirmed = true;
     await beforeWrite();
@@ -117,7 +110,11 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
         if (allowed && !allowed.includes(args?.action)) throw new Error('Action unavailable to unattended plan');
         const effect = tool.name === 'webSearch' || (tool.name === 'record' && args.action !== 'list');
         if (!effect) return tool.execute(args);
-        if (!callId || pending || receipts.has(callId) || history.some(m => m?.tool_call_id === callId)) throw new Error('Missing unique orphan effect call');
+        if (!callId || pending) throw new Error('Missing unique orphan effect call');
+        if (receipts.has(callId) || history.some(m => m?.tool_call_id === callId)) {
+          if (tool.name === 'webSearch') return {success:false,executed:false,effectStarted:false,code:'TOOL_CALL_ALREADY_EXECUTED'};
+          throw new Error('Missing unique orphan effect call');
+        }
         const current: Pending = { name: tool.name as OrphanEffect, action: allowed ? args.action : undefined };
         pending = current;
         try {
@@ -133,6 +130,7 @@ export function orphanToolPolicy(check: Check, beforeWrite?: Check, history: any
             if (error !== reusePrior || !current.reused) throw error;
             reply = current.reused;
           }
+          if (current.name === 'webSearch' && reply?.code === 'TOOL_CALL_ALREADY_EXECUTED' && reply.executed === false) effectUnconfirmed = false;
           if (!current.operation || !confirmedNative(current.name, reply)) {
             if (reply?.success === true) throw new Error('Missing orphan effect confirmation');
             return reply;

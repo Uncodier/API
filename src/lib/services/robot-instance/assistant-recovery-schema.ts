@@ -73,7 +73,7 @@ export type AssistantRecoverySnapshot = {
   restrictedTurnEvidence?: true;
   /** Action-sticky: a returned tool receipt did not confirm its operational outcome. */
   uncertainToolEffect?: true;
-  /** Exact paid searches of this action. No query, result or account data. */
+  /** Paid search call digests scoped to this action. No query, result or account data. */
   searches?: Record<string, 'started' | 'confirmed'>;
   /** Most recent immutable segment of closed, privacy-projected batches. */
   history?: { digest: string; through: number };

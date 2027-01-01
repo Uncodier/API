@@ -81,12 +81,13 @@ it('delivers a public Canvas diagnostic as an error, not as model text or a shar
   expect(setUserMessageStatus).toHaveBeenCalledWith(actionId,'failed',0,undefined,undefined,expect.any(String));
   expect(runRequestAssistant).toHaveBeenCalledTimes(1);
 });
-it('only attaches a no-effect fingerprint to a confirmed failure, never an uncertain or completed turn',async()=>{
+it('never consults or persists legacy retry fingerprints for failed, uncertain or completed turns',async()=>{
   const fingerprint=randomBytes(32).toString('hex');mockRetry.mockReturnValue(fingerprint);
   jest.mocked(runRequestAssistant).mockRejectedValueOnce(new ScreenError('decoder_unavailable'))
     .mockRejectedValueOnce(new ScreenError('unknown_outcome')).mockResolvedValueOnce({text:'Done'});
   for(let i=0;i<3;i++)await executeLiveAsk(request,scope,scope.signal);
-  expect(jest.mocked(setUserMessageStatus).mock.calls).toEqual([[actionId,'failed',0,undefined,fingerprint,expect.any(String)],
+  expect(mockRetry).not.toHaveBeenCalled();
+  expect(jest.mocked(setUserMessageStatus).mock.calls).toEqual([[actionId,'failed',0,undefined,undefined,expect.any(String)],
     [actionId,'paused',0,undefined,undefined,expect.any(String)],[actionId,'completed',0,undefined,undefined,expect.any(String)]]);
   expect(JSON.stringify(insert.mock.calls)).not.toContain(fingerprint);
 });

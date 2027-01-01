@@ -236,6 +236,7 @@ describe('existing consumer contracts with the experimental adapter', () => {
     const wrappers = [webSearchTool(), webSearchToolScrapybara({} as UbuntuInstance)];
     for (const wrapper of wrappers) {
       const result = await wrapper.execute({ query: 'public release schedule' });
+      if (!('result' in result)) throw Error('Expected a fresh search result');
       expect(result).toMatchObject({
         success: true,
         results: [{ title: 'Release schedule', url: 'https://example.invalid/release', snippet: 'Documented schedule.' }, {}],
@@ -260,6 +261,7 @@ describe('existing consumer contracts with the experimental adapter', () => {
     }];
     search.mockResolvedValue({ success: true, data: normalizeWebSearchResponse(raw, 'query', validateWebSearchOptions()) });
     const result = await webSearchTool().execute({ query: 'query' });
+    if (!('citations' in result)) throw Error('Expected a fresh search result');
     const citation = result.citations[0];
     expect(result.answer?.slice(citation.start_index, citation.end_index)).toBe('Read');
   });

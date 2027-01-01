@@ -30,7 +30,7 @@ it('keeps user prose out of the speech execution and retry boundaries', () => {
   expect(transcribe).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(transcribe);
   const handlers = [native.slice(readiness), card.slice(transcribe, end),
-    read(join(operations,'speech-retry.ts'))];
+    read(join(operations,'live-speech.ts')).split('export async function liveSpeech(')[1]];
   for (const handler of handlers) {
     expect(handler.length).toBeGreaterThan(100);
     expect(handler).not.toMatch(/\b(?:message|initialMessage|speechConsent|requestedSpeech|checkSpeechRequest)\b/);

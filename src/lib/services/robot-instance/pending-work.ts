@@ -175,7 +175,7 @@ export async function startPendingAssistant(row: PendingWorkRow): Promise<void> 
   if (reasoningEffort != null && !isAskLevel(reasoningEffort)) throw Error('Invalid queued effort');
   const askOptions = {
     ...(reasoningEffort && { reasoningEffort }),
-    ...(ask && process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),
+    ...(ask && { askReview:'v2' as const }),
   };
   const contextString = stringifyPendingContext(row.context);
   const executionMode = row.activity === 'plan' ? resolveAssistantRequestMode(undefined, row.system_prompt ?? undefined) : 'direct';

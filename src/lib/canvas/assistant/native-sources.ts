@@ -21,6 +21,14 @@ export class NativeSources {
   // Only a fresh, unambiguous selection in this request can precede an effect.
   private selection?:'unresolved' | {item:z.infer<typeof item>;only:boolean};
   active?:Pin;
+  private readonly created=new Set<string>();
+  saved(id:string,version:number,created:boolean) {
+    if(created)this.created.add(id);
+    // The session's parsed editor hint shares this pin. Advance its revision
+    // only after our own verified write, never to an unrelated current head.
+    if(this.bound?.id===id)this.bound.version=version;
+    this.active={id,version};
+  }
   requirePreviewRead(row:Awaited<ReturnType<NativeSources['row']>>,changes?:{old_text:string}[]) {
     this.pages.requireRead(row,changes);
   }
@@ -65,12 +73,15 @@ export class NativeSources {
   async read(a:z.infer<typeof readInput>) {
     const pin=this.bound??this.link;
     if(pin && (a.canvas_id!==pin.id || (pin.version && a.version && a.version!==pin.version)))fail('forbidden');
-    if(!pin && !this.listed.has(a.canvas_id))fail('not_found');
+    if(!pin && !this.listed.has(a.canvas_id) && !this.created.has(a.canvas_id))fail('not_found');
     if(a.offset && !a.version)fail('invalid_input');
     const r=await this.row(a.canvas_id,a.version??pin?.version??null);
     const out=sourcePage(r,a.offset??0,a.max_chars??8000);
     this.pages.record(r,out);this.active={id:r.canvas_id,version:r.version};
     return {...out,head_version:r.head_version};
+  }
+  async selected(id:string) {
+    return this.created.has(id) || !!await this.selectedTitle(id);
   }
   async selectedTitle(id:string) {
     const selection=this.selection;
@@ -91,7 +102,7 @@ export class NativeSources {
   async authorize(c:{action:string;canvas_id?:string;version?:number;expected_version?:number;html?:string;changes?:{old_text:string;new_text:string}[]}) {
     if(c.action==='create'){if(this.bound || this.link)fail('forbidden');checkCanvasEdit(c);return null;}
     const id=c.canvas_id!,v=c.version??c.expected_version!;
-    const pin=this.bound??this.link;
+    const pin=this.bound??this.link??(this.created.has(id)?{id}:undefined);
     // Discovery permits a read, not an edit. Only a missing selection is
     // correctable here; a previously resolved target that no longer matches is stale.
     if(!pin && this.selection==='unresolved' && this.active?.id===id && this.active.version===v) {

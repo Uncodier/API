@@ -1,7 +1,7 @@
 import { assertAssistantRecoveryActive, type AssistantRecoveryScope } from '@/lib/services/robot-instance/assistant-recovery';
 import { readRecovery, assertOwner, compareAndSwap, safeRecovery, ownedDetails, persistCheckpoint, readAssistantHistorySegment } from '@/lib/services/robot-instance/assistant-recovery-store';
 import { RecoveryError } from '@/lib/services/robot-instance/assistant-recovery-schema';
-import { assessCandidate, evidence, candidateText, feedbackRow, pendingReview, reviewMarker, type CandidateDecision } from './ask-objective';
+import { assessCandidate, evidence, candidateText, feedbackRow, pendingReview, reviewMarker, type CandidateDecision, type Receipt } from './ask-objective';
 import type { AssistantContext } from './types';
 
 import { objectiveCheckpoint, objectiveSchema, type WorkingObjective } from '@/lib/services/robot-instance/working-objective';
@@ -17,8 +17,8 @@ async function owned(scope:AssistantRecoveryScope) {
   return active;
 }
 
-/** Never derive requirements from a proposed answer or recovery control row.
- * Only the original trusted user action participates in extraction. */
+/** Only the admitted request sets scope. Recent same-actor user messages can
+ * resolve references, never issue a new instruction or confer authority. */
 export async function prepareWorkingObjective(context:AssistantContext,signal?:AbortSignal):Promise<WorkingObjective> {
   const scope=context.recoveryScope!;
   const {snapshot,message}=await owned(scope);
@@ -31,7 +31,8 @@ export async function prepareWorkingObjective(context:AssistantContext,signal?:A
   }
   if (snapshot.history || snapshot.messages.some((row:any)=>row.role==='assistant' || row.role==='tool')) throw new RecoveryError('invalid_state');
   let eventId:string|undefined;
-  const output=await askInference(context,'objective',{request},async id=>{
+  const prior=context.priorAskRequests;
+  const output=await askInference(context,'objective',{request,...(prior?.length && {prior})},async id=>{
     const active=await owned(scope);
     if (active.snapshot.objective || active.snapshot.revision!==snapshot.revision) throw new RecoveryError('conflict');
     await compareAndSwap(scope,active,{...snapshot,objective:{status:'running',eventId:id,request},lastActivityAt:new Date().toISOString()});
@@ -51,25 +52,31 @@ type Result = Exclude<CandidateDecision,{kind:'review'}>;
 
 /** Only a positive CAS permits a dispatch. A settled decision, by contrast,
  * may safely be reconciled by rereading the exact checkpoint post-image. */
-async function reviewState(scope:AssistantRecoveryScope,key:string,eventId:string,decision?:Result,accepted=false) {
+async function reviewState(scope:AssistantRecoveryScope,key:string,eventId:string,localRevision?:string,decision?:Result,accepted=false) {
   const active=await owned(scope);
   const {snapshot}=active;
   const prior=snapshot.review;
-  if (!pendingReview(snapshot.messages) || (snapshot.messages.at(-1) as any).content!==key) throw new RecoveryError('inactive');
+  if (!localRevision && (!pendingReview(snapshot.messages) || (snapshot.messages.at(-1) as any).content!==key)) throw new RecoveryError('inactive');
   if (!decision) {
+    if (localRevision && snapshot.revision!==localRevision) throw new RecoveryError('conflict');
     if (prior?.status==='running' || prior?.key===key) throw new RecoveryError('in_flight');
     await compareAndSwap(scope,active,{...snapshot,review:{key,eventId,status:'running'},lastActivityAt:new Date().toISOString()});
     return;
   }
   if (prior?.key!==key || prior.status!=='running' || prior.eventId!==eventId) throw new RecoveryError('conflict');
+  // A private verdict belongs to this invocation. Retire the dispatch marker
+  // without persisting any candidate, feedback or private references.
+  const {review:_running,...next}=snapshot;
+  if(localRevision)return persistCheckpoint(scope,active,ownedDetails(active,next));
   const review:NonNullable<typeof snapshot.review>=decision.kind==='continue' ? {key,eventId,status:'continue',feedback:decision.feedback}
     : {key,eventId,status:accepted?'accepted':'limited'};
-  await persistCheckpoint(scope,active,ownedDetails(active,{...snapshot,review}));
+  await persistCheckpoint(scope,active,ownedDetails(active,{...next,review}));
 }
 
-/** Both transports commit the candidate first. Pending markers are host rows,
- * not parsed from model text. Never send them to the business executor. */
-export async function reviewCandidate(context:AssistantContext, rows:any[], signal?:AbortSignal) {
+/** Only durable transport checkpoints a pending proposal. The authorized live
+ * host supplies its receipts in memory; both use the same assessment and judge. */
+export async function reviewCandidate(context:AssistantContext, rows:any[], signal?:AbortSignal,
+  local?:{receipts:ReadonlyMap<string,Receipt>; authorize():Promise<void>}) {
   const pending = pendingReview(rows);
   const scope=context.recoveryScope!;
   const {snapshot,message}=await owned(scope);
@@ -95,29 +102,34 @@ export async function reviewCandidate(context:AssistantContext, rows:any[], sign
     head=segment.previous ?? undefined;
   }
   pages.reverse();
-  let result=assessCandidate(objective,transcript,undefined,pages);
-  if (pending) {
-    if (result.kind!=='review' || rows.at(-1).content!==result.key || !pendingReview(snapshot.messages) ||
-        (snapshot.messages.at(-1) as any).content!==result.key) throw new RecoveryError('invalid_state');
+  const assess=(verdict?:{output:unknown})=>assessCandidate(objective,transcript,verdict,pages,local?.receipts);
+  let result=assess();
+  if (pending && (local || result.kind!=='review' || rows.at(-1).content!==result.key || !pendingReview(snapshot.messages) ||
+      (snapshot.messages.at(-1) as any).content!==result.key)) throw new RecoveryError('invalid_state');
+  if (result.kind==='review' && (pending || local)) {
     const {key}=result;
     const state=snapshot.review;
     if (state?.status==='running') throw new RecoveryError('in_flight');
     if (state?.key!==key) {
       let eventId:string|undefined;
+      await local?.authorize();
       const output=await askInference(context,'review',result.input,async id=>{
-        await reviewState(scope,key,id);
+        await reviewState(scope,key,id,local && snapshot.revision);
         eventId=id;
-      },signal);
+      },signal,local && key);
       if (!eventId) throw new RecoveryError('invalid_state');
-      result=assessCandidate(objective,transcript,{output},pages);
+      await local?.authorize();
+      result=assess({output});
       if (result.kind==='review') throw new RecoveryError('invalid_state');
-      await reviewState(scope,key,eventId,result,result.kind==='finish' && result.text===candidateText(transcript.at(-1).content));
+      await reviewState(scope,key,eventId,local && snapshot.revision,result,result.kind==='finish' && result.text===candidateText(transcript.at(-1).content));
     } else if (state.status==='continue') {
       result={kind:'continue',feedback:state.feedback};
     } else if (state.status==='accepted') {
-      result={kind:'finish',text:candidateText(transcript.at(-1).content)};
+      const {outcome}=result.input;
+      result={kind:'finish',text:candidateText(transcript.at(-1).content),
+        outcome:outcome==='needs_input'?'needs_input':outcome==='blocked'||outcome==='partial'?'blocked':'satisfied'};
     } else {
-      result=assessCandidate(objective,transcript,{output:null},pages);
+      result=assess({output:null});
     }
   }
   if (result.kind === 'review') return {isDone:false,text:'',messages:[...transcript,reviewMarker(result.key)]};
@@ -128,7 +140,8 @@ export async function reviewCandidate(context:AssistantContext, rows:any[], sign
     messages.push(feedbackRow(result.feedback));
     return {isDone:false,text:'',messages,...(pending && {reviewContinued:true})};
   }
-  return {isDone:true,text:result.text,messages:[...transcript.slice(0,-1),{role:'assistant',content:result.text}]};
+  return {isDone:true,text:result.text,objectiveOutcome:result.outcome ?? 'satisfied' as const,
+    messages:[...transcript.slice(0,-1),{role:'assistant',content:result.text}]};
 }
 
 export async function reviewDurableAnswer(context:AssistantContext, messages:any[], step?:any) {

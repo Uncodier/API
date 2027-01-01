@@ -199,6 +199,13 @@ Only its normal redacted projection is readable, not the private segment via
 `read_result_artifact`. Archive data shares the 16 MiB session artifact quota;
 neither an oversized batch nor insufficient quota authorizes deleting evidence
 or bypassing the snapshot limit. No backfill or new database schema is required.
+
+If a later model batch repeats an acknowledged call ID with the same tool and JSON
+arguments, Requirements returns `TOOL_CALL_ALREADY_EXECUTED` without dispatching
+or charging again. The observation has its own transcript ID; it does not confirm
+the original outcome. Independent calls continue. Conflicting reuse, unverified
+archive references and duplicate IDs within a single batch remain protocol errors.
+
 Drain older workers before enabling writes: they cannot interpret archived
 offsets or check archived call IDs. Do not roll back readers on compacted sessions.
 
@@ -346,10 +353,10 @@ Search checks the bound site/user/runner/generation and active leases before pai
 work. It uses durable write checkpoints because searches consume credits; uncertain
 billing/provider effects cannot be replayed as if they were free reads. Credentials
 stay host-side and public source text remains untrusted reference material.
-The host adapter validates and normalizes query arguments before the execution
-boundary hashes or dispatches them. Leading/trailing whitespace cannot create a
-different replay identity for the same paid search. Resuming older sessions adds canonical fences
-for uncertain/pending raw-argument calls without removing their original fences.
+The host validates the normalized query separately from the scoped tool call ID.
+Replaying a call ID cannot fund a second search. A new ID can request the same
+query again and can incur a new charge. A duplicate is a tool observation, not
+a final answer, a search result or a reason to pause the entire session.
 
 For this repair, drain the requirement workers, deploy the updated API and apply
 the forward migration before re-enabling the cron. It requires

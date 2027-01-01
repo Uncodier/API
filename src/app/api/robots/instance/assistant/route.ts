@@ -335,9 +335,8 @@ export async function POST(request: NextRequest) {
     if (ordinaryAsk) reasoningEffort ??= defaultAskLevel;
     const askOptions = {
       ...(reasoningEffort && { reasoningEffort }),
-      ...(!desktop && ordinaryAsk && !recordIds.length && !approvedImport && !connectorIdHint &&
-        !customTools.length && !use_sdk_tools && !normalizedToolOverrides &&
-        process.env.ASSISTANT_OBJECTIVE_SITES?.split(',').some(id => id.trim() === siteId) && { askReview:'v2' as const }),
+      ...(!desktop && (ordinaryAsk || (catalogUserSession && resourceContext)) && !recordIds.length && !approvedImport && !connectorIdHint &&
+        !customTools.length && !use_sdk_tools && !normalizedToolOverrides && { askReview:'v2' as const }),
     };
     function withCapability(response: Response) {
       if (effortSupported !== undefined) response.headers.set('X-Ask-Effort-Supported', String(effortSupported));

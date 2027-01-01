@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { searchKey } from '@/lib/services/robot-instance/paid-search';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { requirementClient, validateRequirementRun } from './requirement-context';
@@ -15,7 +15,7 @@ export interface RequirementResearchDependencies {
   config(): Promise<WebSearchConfig>;
   price(): Promise<number>;
   validateCredits(siteId: string, amount: number): Promise<boolean>;
-  deductCredits(siteId: string, amount: number, metadata: Record<string, unknown>): Promise<{ success: boolean }>;
+  deductCredits(siteId: string, amount: number, metadata: Record<string, unknown>): Promise<{ success: boolean; alreadyDebited?: true }>;
   search(query: string): Promise<WebSearchResult>;
 }
 
@@ -85,13 +85,13 @@ export function createRequirementResearchTools(options: { run: RequirementRun; c
         }
         stage = 'OWNER_LOST';
         await assertCurrent(context);
-        // deductCredits has no idempotency/lookup contract. A rejected/lost ACK may
-        // already have charged: no automatic refund, retry or reconciliation proof.
+        // A lost acknowledgement is not permission to dispatch or charge again.
         started = true;
         const charged = await deps.deductCredits(run.siteId, amount, {
           provider: 'azure_bing', requirement_id: run.requirementId, session_id: run.sessionId,
-          operation_id: context.operationId, query_sha256: createHash('sha256').update(parsed.data.query).digest('hex'),
+          operation_id: context.operationId, query_sha256: searchKey('webSearch',parsed.data),
         });
+        if (charged.alreadyDebited) return failure('TOOL_CALL_ALREADY_EXECUTED', 'This call was already debited. No new search was dispatched.');
         if (charged.success !== true) return failure('SEARCH_OUTCOME_UNKNOWN', 'Credit deduction was not confirmed. Reconcile billing before retrying this search.', true);
         await assertCurrent(context);
         const result = await deps.search(parsed.data.query);

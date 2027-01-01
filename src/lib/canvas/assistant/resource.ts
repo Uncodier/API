@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ResourceRegistration } from '../../tools/resource-binding';
 import { parseAskCanvasHint, type AskCanvasContext } from './ask-hint';
 import { canvasOperation } from './operation';
+import { savedReceipt } from './contract';
 
 const selector=z.object({
   type:z.literal('canvas'),id:z.string().uuid(),version:z.number().int().positive(),
@@ -11,6 +12,12 @@ const selector=z.object({
 
 export const canvasResource:ResourceRegistration={
   binding:'canvas', operation:canvasOperation,
+  evidence(receipt,args) {
+    const saved=savedReceipt(receipt,String(receipt.canvas_id));
+    const command=typeof args==='string'?JSON.parse(args):args;
+    return {action:command.action,ids:saved.changed?[saved.canvas_id]:[],revision:saved.version,
+      changed:saved.changed,confirmed:saved.changed,preview:false};
+  },
   parse(raw) {
     const {id,version,read_only,selection,metadata}=selector.parse(raw);
     return parseAskCanvasHint({canvas_id:id,version,read_only,selection,...metadata});

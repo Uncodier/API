@@ -1,7 +1,7 @@
 import { operationFingerprint } from '@/lib/harness/security';
+import { toolCallKey } from '../tool-invocation';
 
-/** The native search adapter trims the query and has no other search parameters.
- * Never use the call ID, reasoning, a caller-supplied receipt or fuzzy similarity. */
+/** Query binding for validation only. Not the identity of a model decision. */
 export function searchKey(name: string, raw: unknown): string | undefined {
   if (name !== 'webSearch' && name !== 'tools') return;
   try {
@@ -21,11 +21,15 @@ export function searchKey(name: string, raw: unknown): string | undefined {
 
 export type SearchState = 'started' | 'confirmed';
 
+// Older hosts without invocation metadata keep their original ledger scope.
+export function searchCallKey(queryKey: string, id?: string) {
+  return toolCallKey(id) ?? queryKey;
+}
+
 export function priorSearch(state: SearchState) {
-  return { success: false, executed: false, effectStarted: false, code: state === 'confirmed'
-    ? 'SEARCH_ALREADY_CONFIRMED' : 'OPERATION_RETRY_UNSAFE', error: state === 'confirmed'
-    ? 'This exact search already returned. Reuse the earlier evidence; no new charge.'
-    : 'The previous dispatch or charge is unconfirmed. Do not repeat the search.' };
+  return { success: false, executed: false, effectStarted: false, code: 'TOOL_CALL_ALREADY_EXECUTED',
+    previous_outcome: state === 'confirmed' ? 'confirmed' : 'unknown',
+    message: 'This tool call was already recorded. No new search was dispatched.' };
 }
 
 /** Standalone plan/workflow checkpoints already own a complete, scoped
@@ -38,7 +42,7 @@ export function searchHistory(messages: readonly any[]) {
       for (const call of row.tool_calls) {
         if (call?.function?.name !== 'webSearch' || !call.id) continue;
         const key = searchKey('webSearch', call.function.arguments);
-        if (key) calls.set(call.id, key);
+        if (key) calls.set(call.id, searchCallKey(key, call.id));
       }
     } else if (row?.role === 'tool' && (!row.name || row.name === 'webSearch')) {
       const key = calls.get(row.tool_call_id);

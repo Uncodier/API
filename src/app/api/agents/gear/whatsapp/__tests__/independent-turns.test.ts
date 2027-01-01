@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { RetryableError } from '@workflow/errors';
+import { withToolInvocation } from '@/lib/services/tool-invocation';
 import { beginTestTurn, recoveryDatabase, scope } from '@/lib/services/robot-instance/test-support/assistant-recovery-fixture';
 
 type AsyncMock = (...args: any[]) => Promise<any>;
@@ -115,14 +116,16 @@ const answer = (messages: any[], text: string) => ({
 });
 
 describe('real Gear workflows, turn guards and channel delivery (offline)', () => {
-  it.each(['whatsapp','email'] as const)('A9: one debit and search for 25 identical %s decisions', async channel => {
+  it.each(['whatsapp','email'] as const)('A9: distinguish fresh %s decisions from replays of the same search ID', async channel => {
     const run = channel === 'email' ? email : whatsapp;
     debit.mockResolvedValue({success:true});
     search.mockResolvedValue({success:true,data:{answer:'Relevant evidence',results:[]}});
     const outcomes: any[] = [];
     for (let i = 0; i < 25; i++) model.mockImplementationOnce(async (messages, _instance, options) => {
       const id = `query-${i}`, args = {query: i % 2 ? ' Prices ' : 'Prices', thought_process:`Search ${i}`};
-      const result = await options.custom_tools.find((tool:any) => tool.name === 'webSearch').execute(args);
+      const result = await withToolInvocation(id,()=>options.custom_tools.find((tool:any) => tool.name === 'webSearch').execute(args));
+      const replay = await withToolInvocation(id,()=>options.custom_tools.find((tool:any) => tool.name === 'webSearch').execute(args));
+      expect(replay).toMatchObject({executed:false,code:'TOOL_CALL_ALREADY_EXECUTED'});
       outcomes.push(result);
       return {isDone:false,text:'',messages:[...messages,
         {role:'assistant',tool_calls:[{id,type:'function',function:{name:'webSearch',arguments:JSON.stringify(args)}}]},
@@ -130,10 +133,9 @@ describe('real Gear workflows, turn guards and channel delivery (offline)', () =
     });
     model.mockImplementationOnce(async messages => answer(messages,'Finished once'));
     expect(await run(input)).toMatchObject({success:true,delivery_success:true});
-    expect(debit).toHaveBeenCalledTimes(1);
-    expect(search).toHaveBeenCalledTimes(1);
-    expect(outcomes[0]).toMatchObject({success:true});
-    expect(outcomes.slice(1).filter(o=>o.executed===false && o.code==='SEARCH_ALREADY_CONFIRMED')).toHaveLength(24);
+    expect(debit).toHaveBeenCalledTimes(25);
+    expect(search).toHaveBeenCalledTimes(25);
+    expect(outcomes.every(o=>o.success===true)).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
   });
 

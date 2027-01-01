@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { withToolInvocation } from '../../tool-invocation';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { beginTestTurn, execution, recoveryDatabase, scope as action, seedRecoveryNodes } from '../test-support/assistant-recovery-fixture';
 import { MAX_RECOVERY_MESSAGES_BYTES, MAX_RECOVERY_RESPAWNS } from '../assistant-recovery-schema';
@@ -150,29 +151,30 @@ describe('exact checkpoint persistence', () => {
     database.queries.length = 0;
   });
 
-  it('A9: buys one exact search across batches, checkpoint changes and recovery, not across user actions', async () => {
+  it('A9: deduplicates a call ID through recovery, never a fresh call with the same query', async () => {
     const debit = jest.fn(async () => ({ success: true, results: [] }));
-    const search = (query: string) => recovery.runAssistantRecoveryTool(scope, 'webSearch', { query, thought_process: randomUUID() }, debit);
+    const id=randomUUID();
+    const search = (query: string, call=id) => withToolInvocation(call,()=>recovery.runAssistantRecoveryTool(scope, 'webSearch', { query, thought_process: randomUUID() }, debit));
     expect(await search(' prices ')).toMatchObject({ success: true });
     for (let i = 0; i < 24; i++) {
       await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
       await enter(receipts);
-      expect(await search('prices')).toMatchObject({ executed: false, code: 'SEARCH_ALREADY_CONFIRMED' });
+      expect(await search('prices')).toMatchObject({ executed: false, code: 'TOOL_CALL_ALREADY_EXECUTED',previous_outcome:'confirmed' });
     }
     expect(debit).toHaveBeenCalledTimes(1);
-    expect(await search('other prices')).toMatchObject({ success: true });
+    expect(await search('prices',randomUUID())).toMatchObject({ success: true });
     await recovery.checkpointAssistantRecovery(scope, { messages: receipts });
     const { resumeToken } = await recovery.claimAssistantRecovery(action);
     const loaded = await recovery.loadAssistantRecovery(action, resumeToken);
     const resumed = await beginTestTurn(recovery,database,receipts,{ ...action, generation: loaded.respawnCount });
-    expect(await recovery.runAssistantRecoveryTool(resumed, 'webSearch', { query: 'prices' }, debit))
-      .toMatchObject({ executed: false, code: 'SEARCH_ALREADY_CONFIRMED' });
+    expect(await withToolInvocation(id,()=>recovery.runAssistantRecoveryTool(resumed, 'webSearch', { query: 'prices' }, debit)))
+      .toMatchObject({ executed: false, code: 'TOOL_CALL_ALREADY_EXECUTED' });
     expect(debit).toHaveBeenCalledTimes(2);
     const fresh = { ...action, userMessageLogId: randomUUID() };
     database.tables.instance_logs.push({ ...database.action(), id: fresh.userMessageLogId, created_at: '2099-01-01', details: {status: 'running'} });
     await recovery.initializeAssistantRecovery(fresh, execution);
     const next = await beginTestTurn(recovery,database,undefined,fresh);
-    await recovery.runAssistantRecoveryTool(next, 'webSearch', { query: 'prices' }, debit);
+    await withToolInvocation(id,()=>recovery.runAssistantRecoveryTool(next, 'webSearch', { query: 'prices' }, debit));
     expect(debit).toHaveBeenCalledTimes(3);
   });
 
@@ -181,7 +183,7 @@ describe('exact checkpoint persistence', () => {
     const run = () => recovery.runAssistantRecoveryTool(scope, 'webSearch', { query: 'prices' }, dispatch);
     await expect(run()).rejects.toThrow('HTTP 422');
     for (let i = 0; i < 9; i++) await recovery.runAssistantRecoveryTool(scope, 'read', {}, async () => ({}));
-    expect(await run()).toMatchObject({ code: 'OPERATION_RETRY_UNSAFE', executed: false });
+    expect(await run()).toMatchObject({ code: 'TOOL_CALL_ALREADY_EXECUTED',previous_outcome:'unknown',executed: false });
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 

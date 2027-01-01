@@ -93,7 +93,7 @@ test('an autonomous turn receives semantic memory and recent batches, never a sy
   expect(JSON.stringify(mockLog.mock.calls)).not.toContain(brief.next);
 });
 
-test('cross-owner continuation reads original offsets, protects native metadata and rejects a reused call ID', async () => {
+test('cross-owner continuation reads original offsets, protects native metadata and distinguishes archived replays from collisions', async () => {
   const f = await fixture();
   await f.adapter.initialize();
   await f.adapter.compact(f.currentObjective, async () => brief);
@@ -115,6 +115,16 @@ test('cross-owner continuation reads original offsets, protects native metadata 
   expect(recent.output.messages[0].index).toBe(memory.through);
   const next = createRequirementExecutionBoundary({ ...host, assertActive: f.assertExecution, writeLog: mockLog });
   await next.initialize();
+  const args = { message: '17 prices reviewed' };
+  await next.boundary.beforeModel({ messages: next.getMessages(), tools: [], maxOutputTokens: 200, system: '' });
+  await next.boundary.onModelMessage({role:'assistant',tool_calls:[{id:'progress',function:{
+    name:'requirement_progress',arguments:JSON.stringify(args)}}]});
+  const execute = jest.fn();
+  expect(await next.boundary.executeTool({id:'progress',name:'requirement_progress',args},execute))
+    .toMatchObject({executed:false,error:{code:'TOOL_CALL_ALREADY_EXECUTED',effectStarted:false}});
+  expect(execute).not.toHaveBeenCalled();
+  await next.boundary.afterTurn([]);
+  expect(next.getSession().status).toBe('running');
   await next.boundary.beforeModel({ messages: next.getMessages(), tools: [], maxOutputTokens: 200, system: '' });
   await expect(next.boundary.onModelMessage({ role: 'assistant', tool_calls: [{ id: 'write-1', function: {
     name: 'update_records', arguments: '{}' } }] })).rejects.toMatchObject({ name: 'RecoveryError' });

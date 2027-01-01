@@ -168,7 +168,7 @@ describe('canonical requirement execution durability boundary (offline)', () => 
     expect(f.logs.some(log => log.details?.response_type === 'assistant_response')).toBe(false);
   });
 
-  test('R7: a legacy untrimmed paid query retains its fence after normalization and a change of transport', async () => {
+  test('R7: a new routed call is not a replay of a legacy unresolved search', async () => {
     const args = { query: ' plans ' };
     const fingerprint = operationFingerprint('webSearch', args);
     const f = fixture({ session: { uncertainOperations: [fingerprint], messages: [
@@ -178,24 +178,83 @@ describe('canonical requirement execution durability boundary (offline)', () => 
     await f.adapter.initialize();
     const routed = { name: 'webSearch', action: 'call', args: JSON.stringify({ query: 'plans' }) };
     await f.model([{ name: 'tools', id: 'next', args: routed }]);
-    const charge = jest.fn();
-    expect(await f.execute('tools', 'next', routed, charge)).toMatchObject({ ok: false, error: { code: 'OPERATION_RETRY_UNSAFE' } });
-    expect(charge).not.toHaveBeenCalled();
+    const charge = jest.fn(async()=>({success:true,results:[]}));
+    expect(await f.execute('tools', 'next', routed, charge)).toMatchObject({success:true});
+    expect(charge).toHaveBeenCalledTimes(1);
     expect(f.adapter.getSession().uncertainOperations).toContain(fingerprint);
   });
 
-  test('R6: confirmed web search receipt prevents a second debit in the same generation', async () => {
+  test('R6: new search calls with the same text get independent receipts', async () => {
     const f = fixture(); await f.adapter.initialize();
     const execute = jest.fn(async () => ({ success: true, results: [{ title: 'New source' }] }));
     for (const [id, query] of [['first', 'plans'], ['duplicate', ' plans '], ['new', 'annual plans']]) {
       await f.model([{ id, name: 'webSearch', args: { query } }]);
       const result = await f.execute('webSearch', id, { query }, execute);
-      if (id === 'duplicate') expect(result).toMatchObject({ ok: false, error: { code: 'SEARCH_ALREADY_CONFIRMED' } });
+      expect(result).toMatchObject({success:true});
       await f.adapter.boundary.afterTurn([]);
     }
-    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(new Set(f.adapter.getSession().searchReceipts?.entries.map(entry=>entry.key)).size).toBe(3);
     expect(f.adapter.getSession().uncertainOperations).toEqual([]);
   });
+
+  test('a repeated search ID returns an observation, preserves the original receipt and lets siblings and later calls run', async () => {
+    const f = fixture(); await f.adapter.initialize();
+    const search = { id: 'original', name: 'webSearch', args: { query: 'plans' } };
+    const execute = jest.fn(async () => ({ success: true, results: [] }));
+    await f.model([search]);
+    await f.execute(search.name, search.id, search.args, execute);
+    await f.adapter.boundary.afterTurn([]);
+    const original = f.adapter.getSession();
+    const fresh = { ...search, id: 'fresh' };
+    await f.model([search, fresh]);
+    const replay = await f.execute(search.name, search.id, search.args, execute);
+    expect(replay).toMatchObject({ ok: false, executed: false,
+      error: { code: 'TOOL_CALL_ALREADY_EXECUTED', effectStarted: false } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(f.artifacts.reserve).toHaveBeenCalledTimes(1);
+    expect(f.artifacts.put).toHaveBeenCalledTimes(1);
+    expect(f.adapter.getSession()).toMatchObject({status:'running', searchReceipts:original.searchReceipts, uncertainOperations:[]});
+    expect(f.adapter.getSession().pending).toBeUndefined();
+    await f.execute(fresh.name, fresh.id, fresh.args, execute);
+    await f.adapter.boundary.afterTurn([]);
+    const history = f.adapter.getMessages();
+    const ids = history.flatMap(row => row.tool_calls?.map((call: { id: string }) => call.id) ?? []);
+    expect(new Set(ids).size).toBe(3);
+    expect(history.filter(row => row.role === 'tool').map(row => row.tool_call_id)).toEqual(ids);
+    expect(JSON.parse(history.at(-2).content)).toEqual(replay);
+    expect(f.adapter.getSession().messages.slice(0, 2)).toEqual(original.messages);
+    await f.model([{ ...search, id: 'later' }]);
+    await f.execute(search.name, 'later', search.args, execute);
+    await f.adapter.boundary.afterTurn([]);
+    expect(execute).toHaveBeenCalledTimes(3);
+  });
+
+  test('a replay interrupted before its observation is saved stays non-dispatchable after recovery', async () => {
+    const f = fixture(); await f.adapter.initialize();
+    const call = { id: 'original', name: 'send', args: { value: 42 } };
+    const execute = jest.fn(async () => ({success:true}));
+    await f.model([call]); await f.execute(call.name, call.id, call.args, execute);
+    await f.adapter.boundary.afterTurn([]);
+    await f.model([call]);
+    const resumed = createRequirementExecutionBoundary({...f.input, session:f.adapter.getSession()});
+    await resumed.initialize();
+    expect(resumed.getSession()).toMatchObject({status:'running', uncertainOperations:[]});
+    expect(JSON.parse(resumed.getMessages().at(-1).content)).toMatchObject({executed:false,
+      error:{code:'TOOL_CALL_ALREADY_EXECUTED', effectStarted:false}});
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(f.artifacts.reserve).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([{ name:'webSearch', args:{query:'different'} }, { name:'other', args:{query:'plans'} }])(
+    'a conflicting reuse of a historical ID cannot authorize a different call: %j', async changed => {
+      const f = fixture(); await f.adapter.initialize();
+      const call = {id:'original', name:'webSearch', args:{query:'plans'}};
+      await f.model([call]); await f.execute(call.name,call.id,call.args,async()=>({success:true}));
+      await f.adapter.boundary.afterTurn([]);
+      await expect(f.model([{...changed,id:call.id}])).rejects.toMatchObject({name:'RecoveryError'});
+      expect(f.artifacts.reserve).toHaveBeenCalledTimes(1);
+    });
 
   test('persists model allocation before inference without a system log; prose does not complete', async () => {
     const f = fixture(); await f.adapter.initialize();
@@ -1168,11 +1227,32 @@ describe('canonical requirement execution durability boundary (offline)', () => 
     expect(f.adapter.getSession().uncertainOperations).toContain(operationFingerprint('write', {}));
   });
 
-  test('IDs from earlier completed batches cannot be reused', async () => {
+  test('a replay of a completed read never reuses its receipt ID or calls the adapter', async () => {
     const f = fixture(); await f.adapter.initialize(); await f.model([{ id: 'first', name: 'read' }]);
     await f.execute('read', 'first', {}, async () => ({ ok: true })); await f.adapter.boundary.afterTurn([]);
-    await expect(f.model([{ id: 'first', name: 'read' }])).rejects.toMatchObject({ name: 'RecoveryError' });
-    expect(f.adapter.getSession().messages).toHaveLength(2);
+    const callback = jest.fn();
+    await f.model([{ id: 'first', name: 'read' }]);
+    expect(await f.execute('read', 'first', {}, callback)).toMatchObject({ executed: false,
+      error: { code: 'TOOL_CALL_ALREADY_EXECUTED', effectStarted: false } });
+    await f.adapter.boundary.afterTurn([]);
+    expect(callback).not.toHaveBeenCalled();
+    const {messages} = f.adapter.getSession();
+    expect(messages.filter(row => row.toolCallId === 'first')).toHaveLength(1);
+    expect(messages.at(-2)?.toolCalls?.[0]).toMatchObject({replayOf:'first',id:messages.at(-1)?.toolCallId});
+    expect(f.adapter.getMessages().at(-2).tool_calls[0]).not.toHaveProperty('replayOf');
+  });
+
+  test.each(['out of order', 'changed arguments'])('a replay still enforces the admitted batch: %s', async fault => {
+    const f = fixture(); await f.adapter.initialize();
+    const call = { id:'first', name:'webSearch', args:{query:'plans'} };
+    await f.model([call]); await f.execute(call.name, call.id, call.args, async () => ({success:true}));
+    await f.adapter.boundary.afterTurn([]);
+    await f.model([call, {...call,id:'second'}]);
+    const callback = jest.fn();
+    const incoming = fault === 'out of order' ? { ...call, id: 'second' } : { ...call, args: { query: 'changed' } };
+    await expect(f.execute(incoming.name, incoming.id, incoming.args, callback)).rejects.toMatchObject({name:'RecoveryError'});
+    expect(callback).not.toHaveBeenCalled();
+    expect(f.adapter.getSession().messages.at(-1)?.role).toBe('assistant');
   });
 
   test('real memory store terminal ownership: checkpoint and onStep precede completion, finish is idempotent', async () => {

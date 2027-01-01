@@ -242,7 +242,7 @@ export class CreditService {
     transactionType: string,
     description: string,
     metadata: Record<string, any> = {}
-  ): Promise<{ success: boolean; remaining?: number; error?: string }> {
+  ): Promise<{ success: boolean; remaining?: number; error?: string; alreadyDebited?: true }> {
     if (!siteId || !Number.isFinite(amount) || amount <= 0) {
       return { success: false, error: 'Invalid siteId or amount' };
     }
@@ -272,6 +272,12 @@ export class CreditService {
       try { return await supabaseAdmin.rpc('deduct_requirement_tool_credits', params); }
       catch { return admission.stop(false); }
     })();
+    // An exact duplicate is a settled ledger fact, not a billing outage or
+    // permission to call the provider. Never infer a search result from it.
+    if (operation && !error && data?.operation === operation && data.success === false &&
+        data.admitted === false && data.state === 'already_debited') {
+      return {success:false, alreadyDebited:true};
+    }
     if (operation && (error || data?.operation !== operation ||
         !(data?.success === true && data.admitted === true || data?.success === false && data.admitted === false &&
           (data.state === 'requirement_budget_insufficient' || data.error === 'Insufficient credits')))) {

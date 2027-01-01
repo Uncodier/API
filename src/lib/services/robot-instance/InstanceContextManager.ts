@@ -18,6 +18,13 @@ const MAX_SINGLE_LOG_BYTES = 96_000;
 export class InstanceContextManager {
   constructor(private readonly instanceId: string, private readonly siteId: string, private readonly reportUserId?: string) {}
   previousRecordFailure?: PreviousRecordFailure;
+  private recentRequests: Pick<Log,'id'|'message'>[] = [];
+  /** Reference only: exclude the current action and anything after it. No
+   * assistant prose, tool payload, foreign actor, queued request or summary. */
+  priorRequests(actionId:string) {
+    const end=this.recentRequests.findIndex(row=>row.id===actionId);
+    return end>0 ? this.recentRequests.slice(Math.max(0,end-4),end).map(row=>row.message) : [];
+  }
   /** Defined only when a successful answer can offer one old prefix for maintenance. */
   pendingCompaction?: { cursorLogId: string | null };
 
@@ -151,6 +158,8 @@ export class InstanceContextManager {
     const recentRows = ((rows || []) as Log[]).reverse();
     if (this.reportUserId) this.previousRecordFailure = previousRecordFailure(recentRows, this.reportUserId);
     const logs = recentRows.filter(l => l.details?.status !== 'queued');
+    if(this.reportUserId)this.recentRequests=logs.filter(row=>row.log_type==='user_action' && row.trusted_user_action===true &&
+      row.user_id===this.reportUserId && typeof row.message==='string').map(({id,message})=>({id,message}));
     const cursor = migrationMissing ? null : state as State | null;
     const active = logs.filter(l => !cursor?.cursor_at || l.created_at > cursor.cursor_at
       || (l.created_at === cursor.cursor_at && l.id > (cursor.cursor_log_id || '')));

@@ -102,5 +102,5 @@ it('gives each attempt 30s and surfaces the timeout before any speech operation'
   });
   await expect(downloadVideoParts(3,signal,read)).rejects.toMatchObject({code:'video_download_timeout',message:expect.stringContaining('No audio was sent')});
   expect(timers).toHaveLength(2);
-  expect(stopAfterResourceFailure('video_download_timeout')).toBe(true);
+  expect(stopAfterResourceFailure('video_download_timeout')).toBe(false);
 });

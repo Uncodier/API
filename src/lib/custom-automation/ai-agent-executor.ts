@@ -72,7 +72,7 @@ export class AIAgentExecutor extends ModelTransport {
           throw error;
         });
         if (!completionOptions) return { planContextOverflow: true, messages, steps, text: '', usage: totalUsage };
-        if (view) completionOptions.provider = {allow_fallbacks:false,require_parameters:true};
+        if (view || options.privateToolContext) completionOptions.provider = {allow_fallbacks:false,require_parameters:true};
         // Only transport and input telemetry see the fitted view. The tool host,
         // afterTurn checkpoints and returned result operate on the complete rows.
         const response = await this.requestTurn(options, completionOptions, completionOptions.messages, modelName, openaiTools.length,

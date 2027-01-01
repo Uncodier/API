@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { withToolInvocation } from '@/lib/services/tool-invocation';
 import { nativeCanvasCatalog } from '../native';
 import { runRequestAssistant } from '@/app/api/robots/instance/assistant/request-assistant';
 import { requestTools } from './request-tools';
@@ -59,10 +60,9 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{standal
   const saved={html:''},state={site_id:siteId,actor_id:actorId,instance_id:instanceId,action_id:turn,assets:true,media:true,transcription:undefined as boolean|undefined};
   const grant=jest.fn(async()=>({claimed:true,operation_id:randomUUID()}));
   const downloadVideo=jest.fn(async()=>video);
-  const previousAttempt=jest.fn(async():Promise<unknown>=>undefined);
+  const claims=new Set<string>();
   const rpc=jest.fn(async(name:string,args:Record<string,any>)=>{
     if(name==='inspect_native_canvas')return state;
-    if(name==='inspect_native_canvas_retry')return previousAttempt();
     if(name==='native_canvas_title')return [{canvas_id:id,title:'Take',head_version:13}];
     if(name==='canvas_collection')return {permissions:{update:true,insert:true},items:[{canvas_id:id,title:'Take',head_version:saved.html?14:13}],next_cursor:null};
     if(name==='canvas_snapshot'){
@@ -71,7 +71,10 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{standal
       return {canvas_id:id,version,head_version:saved.html?14:13,html:body,sha256:hash(body),bytes:Buffer.byteLength(body),runtime_version:'1',duration_ms:54000,archived_at:null,permissions:{update:true}};
     }
     if(name==='canvas_workspace_videos')return [info];
-    if(name==='claim_native_canvas_audio')return grant();
+    if(name==='claim_native_canvas_audio'){
+      if(claims.has(args.p_call_key))throw new ScreenError('tool_call_already_executed');
+      claims.add(args.p_call_key);return grant();
+    }
     if(name==='write_native_canvas'){saved.html=args.p_command.html;return receipt;}
     if(name==='canvas_operation')return receipt;
     throw Error('Unexpected RPC');
@@ -93,7 +96,7 @@ function fixture(mode:'bold'|'classic'|'transcript'|null='bold',options:{standal
     await call('write_on_canvas',{action:'apply_captions',canvas_id:id,expected_version:13});
     return {text:'',receipt:await catalog.receipt()};
   }
-  return {grant,downloadVideo,html,saved,info,state,step,rpc,run,find,call,catalog,input,previousAttempt};
+  return {grant,downloadVideo,html,saved,info,state,step,rpc,run,find,call,catalog,input,claims};
 }
 const response=(content:string)=>({id:randomUUID(),choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
 function callTool(name:string,args:object,action='call') {
@@ -195,9 +198,9 @@ it('keeps speech available after a read but never dispatches twice, even through
   await f.call('read_canvas',{canvas_id:id});
   expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
   await f.call('transcribe_canvas_video',{operation:'new',mode:'classic'});
-  expect(await f.find('transcribe_canvas_video')).toBeUndefined();
-  expect(await tool!.execute({operation:'new',mode:'classic'})).toMatchObject({ok:false});
-  expect(f.downloadVideo).toHaveBeenCalledTimes(1);expect(f.grant).toHaveBeenCalledTimes(1);
+  expect(await f.find('transcribe_canvas_video')).toBeDefined();
+  expect(await tool!.execute({operation:'new',mode:'classic'})).toMatchObject({ok:false,error:{code:'tool_call_already_executed'}});
+  expect(f.grant).toHaveBeenCalledTimes(1);expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);
 });
 it('rejects browser commands, read-only speech selectors and tool-supplied prices',async()=>{
   const hint={canvas_id:id,version:13,read_only:false,selection:[]};
@@ -421,7 +424,7 @@ it('keeps the agent working on evidence after a decoder failure instead of deman
     return response(code==='decoder_unavailable'?'Encontré el video, pero el decodificador no está disponible.':'Unexpected error');
   });
   expect((await result).text).toContain('decodificador');expect(f.grant).not.toHaveBeenCalled();expect(transcribeAudioBuffer).not.toHaveBeenCalled();
-  expect(await f.find('transcribe_canvas_video')).toBeUndefined();expect(await f.find('read_canvas')).toBeDefined();
+  expect(await f.find('transcribe_canvas_video')).toBeDefined();expect(await f.find('read_canvas')).toBeDefined();
 });
 
 // The scripted Assistant chooses inspection, not transcription. This verifies
@@ -456,80 +459,65 @@ it.each(['Repeat my instruction, add captions and animations.', 'Vuelve a ejecut
   expect(f.saved.html).toContain(overlay);expect(parseCanvasDocument(f.saved.html).layers).toHaveLength(5);
 });
 
-it.each(['Vuélvelo a intentar porfa','Dale otra vez','Noch einmal bitte'])('an unverified retry is terminal even with a new call in the same batch: %s',async message=>{
-    const f=fixture(null,{message});
-    expect(await f.find('transcribe_canvas_video')).toBeDefined();
-    const batch=callTool('transcribe_canvas_video',{operation:'retry',mode:'bold'});
-    batch.choices[0].message.tool_calls.push(...callTool('transcribe_canvas_video',{operation:'new',mode:'bold'}).choices[0].message.tool_calls);
-    const {result}=assistant(f,'Add captions',message,()=>batch);
-    await expect(result).rejects.toMatchObject({code:'speech_retry_unverified'});
-    expect(f.previousAttempt).toHaveBeenCalledTimes(1);
-    expect(f.catalog.retryFingerprint()).toBeUndefined();
-    expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
-});
-
-it.each([['charged','speech_retry_charged'],['claimed','speech_retry_pending'],[null,'speech_retry_unverified']] as const)(
-  'reconciles %s on a standalone follow-up before audio, even if a new call follows',async(evidence,code)=>{
-    const f=fixture(null,{standalone:true,message:'no se logró en la anterior, rehazla'});
-    f.previousAttempt.mockResolvedValue(evidence);
-    const retry={operation:'retry',mode:'classic'};
-    await expect(f.call('transcribe_canvas_video',retry)).rejects.toMatchObject({code:'canvas_read_required'});
-    expect(f.previousAttempt).not.toHaveBeenCalled();
-    await f.call('resolve_canvas_by_title',{title:'Take'});
-    await f.call('read_canvas',{canvas_id:id,version:13});
-    const batch=callTool('transcribe_canvas_video',retry);
-    batch.choices[0].message.tool_calls.push(...callTool('transcribe_canvas_video',{...retry,operation:'new'}).choices[0].message.tool_calls);
-    await expect(assistant(f,'Add captions',f.input.message,()=>batch).result).rejects.toMatchObject({code});
-    expect(f.previousAttempt).toHaveBeenCalledTimes(1);expect(f.catalog.retryFingerprint()).toBeUndefined();
-    expect(f.downloadVideo).not.toHaveBeenCalled();expect(f.grant).not.toHaveBeenCalled();
-    expect(CreditService.deductCredits).not.toHaveBeenCalled();expect(transcribeAudioBuffer).not.toHaveBeenCalled();
-  });
-
-it('cannot relabel a premature retry as new after resolving a title',async()=>{
-  const f=fixture(null,{standalone:true});
+it.each(['Vuélvelo a intentar porfa','Dale otra vez','Noch einmal bitte'])('a follow-up uses the current grant, not conversation billing history: %s',async message=>{
+  const f=fixture(null,{standalone:true,message});
   await expect(f.call('transcribe_canvas_video',{operation:'retry',mode:'bold'})).rejects.toMatchObject({code:'canvas_read_required'});
+  expect(f.grant).not.toHaveBeenCalled();
   await f.call('resolve_canvas_by_title',{title:'Take'});
-  await f.call('read_canvas',{canvas_id:id});
-  await expect(f.call('transcribe_canvas_video',{operation:'new',mode:'bold'})).rejects.toMatchObject({code:'speech_retry_unverified'});
-  expect(f.catalog.retryFingerprint()).toBeUndefined();expect(f.grant).not.toHaveBeenCalled();
-  expect(f.downloadVideo).not.toHaveBeenCalled();expect(CreditService.deductCredits).not.toHaveBeenCalled();
+  await f.call('read_canvas',{canvas_id:id,version:13});
+  await expect(f.call('transcribe_canvas_video',{operation:'retry',mode:'bold'})).resolves.toMatchObject({saved:false});
+  expect(f.rpc.mock.calls.some(([name])=>name==='inspect_native_canvas_retry')).toBe(false);
+  expect(f.grant).toHaveBeenCalledTimes(1);
 });
 
-it('a retry after a failure before tool selection uses the admitted clip, not the wording',async()=>{
-  const first=fixture(null,{message:'Quiero ver en pantalla lo que digo'});
-  await first.call('read_screen_context',{});
-  const retry=fixture(null,{message:'Dale otra vez',action:randomUUID()});
-  retry.previousAttempt.mockResolvedValue({id:actionId,fingerprint:first.catalog.retryFingerprint()!});
-  await retry.call('transcribe_canvas_video',{operation:'retry',mode:'classic'});
-  expect(retry.grant).toHaveBeenCalledTimes(1);
+it('returns a replay to the model and runs a separate identical call in the same action',async()=>{
+  const f=fixture('transcript');
+  const first=callTool('transcribe_canvas_video',{mode:'transcript'});
+  const next=callTool('transcribe_canvas_video',{mode:'transcript'});
+  const replies:any[]=[];
+  const {result}=assistant(f,'',f.input.message,rows=>{
+    const last=rows.at(-1);
+    if(last.role==='user')return first;
+    replies.push(JSON.parse(last.content));
+    return replies.length===1?first:replies.length===2?next:response('Listo.');
+  });
+  await expect(result).resolves.toMatchObject({text:'Listo.'});
+  expect(replies.map(row=>row.result?.error?.code??row.result?.output?.text)).toEqual(['sample','tool_call_already_executed','sample']);
+  expect(f.claims.size).toBe(2);expect(f.grant).toHaveBeenCalledTimes(2);
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(2);expect(transcribeAudioBuffer).toHaveBeenCalledTimes(2);
 });
 
-it('a conversational retry can resume only the same pre-grant operation, never a different clip or mode',async()=>{
-  const first=fixture(null,{message:'Vuelve a ejecutar mi indicación, agrega captions y animaciones'});
-  first.downloadVideo.mockResolvedValueOnce(Buffer.alloc(bytes.length));
-  await expect(first.call('transcribe_canvas_video',{operation:'new',mode:'bold'})).rejects.toMatchObject({code:'asset_unavailable'});
-  expect(first.grant).not.toHaveBeenCalled();
-  const fingerprint=first.catalog.retryFingerprint()!;
-  expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
-  const retry=fixture(null,{message:'Vuélvelo a intentar porfa',action:randomUUID()});
-  retry.previousAttempt.mockResolvedValue({id:actionId,fingerprint});
-  const wrongMode=fixture(null,{message:'Try again',action:randomUUID()});
-  wrongMode.previousAttempt.mockResolvedValue({id:actionId,fingerprint});
-  await expect(wrongMode.call('transcribe_canvas_video',{operation:'retry',mode:'transcript'})).rejects.toMatchObject({code:'speech_retry_unverified'});
-  expect(wrongMode.downloadVideo).not.toHaveBeenCalled();
-  const other=fixture(null,{message:'Try again',action:randomUUID(),edit:source=>source.replace('"take"','"second"')});
-  other.previousAttempt.mockResolvedValue({id:actionId,fingerprint});
-  await expect(other.call('transcribe_canvas_video',{operation:'retry',mode:'bold'})).rejects.toMatchObject({code:'speech_retry_unverified'});
-  expect(other.downloadVideo).not.toHaveBeenCalled();
-  await retry.call('transcribe_canvas_video',{operation:'retry',mode:'classic'});
-  expect(retry.grant).toHaveBeenCalledTimes(1);expect(retry.catalog.retryFingerprint()).toBeUndefined();
-  expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
+it('passes failures back to the model for a new decision, even after repeated identical errors',async()=>{
+  const f=fixture('transcript');
+  f.downloadVideo.mockResolvedValueOnce(Buffer.alloc(bytes.length)).mockResolvedValueOnce(Buffer.alloc(bytes.length));
+  const {result,provider}=assistant(f,'',f.input.message,rows=>rows.length<9 && (rows.at(-1).role==='user' || JSON.parse(rows.at(-1).content).result.error)
+    ?callTool('transcribe_canvas_video',{mode:'transcript'}):response('Listo.'));
+  expect(await result).toMatchObject({text:'Listo.'});expect(provider).toHaveBeenCalledTimes(4);
+  expect(f.downloadVideo).toHaveBeenCalledTimes(3);expect(f.grant).toHaveBeenCalledTimes(1);
 });
 
-it('never marks an uncertain grant as safe for another turn',async()=>{
+it('does not automatically replay a lost grant and lets the agent inspect the canvas',async()=>{
   const f=fixture();f.grant.mockRejectedValueOnce(Error('Connection lost'));
-  await expect(f.run()).rejects.toMatchObject({code:'transcription_unconfirmed'});
-  expect(f.catalog.retryFingerprint()).toBeUndefined();expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+  const replies:any[]=[];
+  const {result}=assistant(f,'',f.input.message,rows=>{
+    const last=rows.at(-1);
+    if(last.role==='user')return callTool('transcribe_canvas_video',{mode:'bold'});
+    replies.push(JSON.parse(last.content));
+    return replies.length===1?callTool('read_canvas',{canvas_id:id}):response('Revisé el video.');
+  });
+  await expect(result).resolves.toMatchObject({text:'Revisé el video.'});
+  expect(replies[0].result.error.code).toBe('transcription_unconfirmed');expect(replies[1].result.output.html).toBe(f.html);
+  expect(f.grant).toHaveBeenCalledTimes(1);expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+});
+
+it('does not retry an ambiguous debit on replay, but accepts a new model decision',async()=>{
+  const f=fixture('transcript'),first=randomUUID();
+  jest.mocked(CreditService.deductCredits).mockResolvedValueOnce({success:false});
+  await expect(withToolInvocation(first,f.run)).rejects.toMatchObject({code:'transcription_unconfirmed'});
+  await expect(withToolInvocation(first,f.run)).rejects.toMatchObject({code:'tool_call_already_executed'});
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(1);expect(transcribeAudioBuffer).not.toHaveBeenCalled();
+  await expect(withToolInvocation(randomUUID(),f.run)).resolves.toMatchObject({text:'sample'});
+  expect(CreditService.deductCredits).toHaveBeenCalledTimes(2);expect(transcribeAudioBuffer).toHaveBeenCalledTimes(1);
 });
 
 it('provides the same authorized speech and atomic writer to a Content Creator card',async()=>{
@@ -543,7 +531,7 @@ it('provides the same authorized speech and atomic writer to a Content Creator c
   const rpc=async(name:string,args:any)=>{
     if(name==='inspect_screen_turn')return {status:'running',instance_id:instanceId,node_id:node,fingerprint:request.fingerprint,receipt:f.saved.html?await f.rpc('canvas_operation',{}):null};
     if(name==='read_workspace_screen_scope')return {site_id:siteId,actor_id:actorId,role:'owner',location_restricted:false,blocked_screens:[],canvas_features:{editor:true,assistant:true,media:false,transcription:true}};
-    if(name==='claim_screen_canvas_audio')return f.grant();
+    if(name==='claim_screen_canvas_audio')return f.rpc('claim_native_canvas_audio',args);
     if(name==='write_screen_canvas')return f.rpc('write_native_canvas',args);
     return f.rpc(name,args);
   };
@@ -552,9 +540,13 @@ it('provides the same authorized speech and atomic writer to a Content Creator c
   const [router]=await getScreenAssistantTools(session);
   const call=(name:string,args:any)=>router.execute({action:'call',name,args:JSON.stringify(args)});
   expect((await call('read_canvas',{canvas_id:id})).success).toBe(true);
-  expect((await call('transcribe_canvas_video',{operation:'new',mode:'classic'})).success).toBe(true);
+  const transcript=()=>call('transcribe_canvas_video',{operation:'retry',mode:'transcript'});
+  const key=randomUUID();
+  expect((await withToolInvocation(key,transcript)).success).toBe(true);
+  expect((await withToolInvocation(key,transcript)).result.error.code).toBe('tool_call_already_executed');
+  expect((await withToolInvocation(randomUUID(),()=>call('transcribe_canvas_video',{mode:'classic'}))).success).toBe(true);
   const animation='<div class="cv-layer cv-text" data-layer-id="top" data-enter="fade" data-enter-ms="510">Note</div>';
   expect((await call('write_on_canvas',{canvas_id:id,expected_version:13,action:'apply_captions',changes:[{old_text:'</main>',new_text:animation+'</main>'}]})).success).toBe(true);
   expect(f.saved.html).toContain(animation);expect(parseCanvasDocument(f.saved.html).layers).toHaveLength(5);
-  expect(f.grant).toHaveBeenCalledTimes(1);expect((await session.inspect()).receipt).toMatchObject({version:14});
+  expect(f.grant).toHaveBeenCalledTimes(2);expect((await session.inspect()).receipt).toMatchObject({version:14});
 });

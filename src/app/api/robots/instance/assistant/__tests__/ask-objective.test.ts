@@ -93,6 +93,41 @@ const verdict=(value:unknown)=>({choices:[{finish_reason:'stop',message:{role:'a
 const target={...operation,count:2,quantity:'exact' as const};
 const goal={kind:'execute' as const,criteria:['Save exactly 2 leads'],operations:[target],qualitative:false};
 const fixed:WorkingObjective={...goal,request:'Save exactly 2 leads'};
+it('returns repeated qualitative gaps and missing evidence to the agent until a revised result is accepted',()=>{
+  const objective:WorkingObjective={request:'Write a strategy',kind:'deliverable',operations:[],criteria:['Audience'],qualitative:true};
+  const rows:any[]=[];
+  for(const [i,output] of [gap,gap,{decision:'insufficient_evidence',gaps:[]}].entries()){
+    const draft=answer({operations:[],outcome:'answer'},`Draft ${i}`);
+    rows.push(draft);
+    const result=assessCandidate(objective,rows,{output});
+    if(result.kind!=='continue')throw Error('Expected another working turn');
+    rows.push(feedbackRow(result.feedback));
+    expect(assessCandidate(objective,[...rows,draft]).kind).toBe('continue');
+  }
+  rows.push(answer({operations:[],outcome:'answer'},'Strategy with audience'));
+  expect(assessCandidate(objective,rows,{output:accept})).toEqual({kind:'finish',text:'Strategy with audience'});
+});
+
+it('counts distinct returned records, not the available total or repeat pages',()=>{
+  const list={...fixed,operations:[{...target,tool:'record',action:'list'}]};
+  const page=(records:string[])=>{
+    const rows=batch([]);
+    rows[0].tool_calls![0].function.arguments=JSON.stringify({action:'call',name:'record',args:{action:'list'}});
+    rows[1].content=JSON.stringify({name:'record',success:true,result:{success:true,data:{records:records.map(id=>({id})),total:500}}});
+    return rows;
+  };
+  const rows=[...page([ids[0]]),...page([ids[0]])];
+  expect(assessCandidate(list,[...rows,answer()])).toMatchObject({kind:'continue',feedback:expect.stringContaining('1 unique')});
+  expect(assessCandidate(list,[...rows,...page([ids[1]]),answer()])).toEqual({kind:'finish',text:'Done'});
+  expect(assessCandidate({...fixed,kind:'change',operations:[]},[...rows,answer()],{output:accept})).toMatchObject({kind:'continue'});
+});
+it('accepts an outcome without prescribing a tool, not a proposal or unsupported blocker',()=>{
+  const outcome={...fixed,operations:[],qualitative:true};
+  expect(assessCandidate(outcome,[answer()],{output:accept}).kind).toBe('continue');
+  expect(assessCandidate(outcome,[answer({outcome:'blocked'},'Later')],{output:accept}).kind).toBe('continue');
+  expect(assessCandidate(outcome,[...batch(ids.slice(0,2)),answer()]).kind).toBe('review');
+  expect(assessCandidate(outcome,[...batch(ids.slice(0,2)),answer()],{output:accept})).toEqual({kind:'finish',text:'Done'});
+});
 it.each(['answer','completed','needs_input','blocked','partial'])('cannot lower the frozen goal via %s',outcome=>{
   const proposal=answer({outcome,criteria:[],operations:[]},'I will do it later');
   expect(assessCandidate(fixed,[proposal],{output:accept})).toMatchObject({kind:'continue'});
@@ -176,6 +211,33 @@ it('persists the original request and extraction before work, even when recovery
   const verified=await reviewCandidate(context,[...result.messages,...batch(ids.slice(0,2)),answer({operations:[]})]);
   expect(verified).toMatchObject({isDone:true,text:'Done'});
   expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it('does not persist live candidates or feedback and does not send a second review after losing settlement',async()=>{
+  const db=recoveryDatabase(); Object.assign(supabaseAdmin,{from:db.from});
+  db.action().message='Revise a draft';
+  const routing={payer:'platform' as const,siteId:scope.siteId};
+  await recovery.initializeAssistantRecovery(scope,{customTools:[],useSdkTools:false,executionMode:'direct',askReview:'v2',executionRouting:routing});
+  const permit=await beginTestTurn(recovery,db);
+  const context={askReview:'v2',executionOptions:{site_id:scope.siteId,ai_model:'openai/gpt-6.3-astra'},executionRouting:routing,recoveryScope:permit} as AssistantContext;
+  provider.mockResolvedValueOnce(verdict({kind:'deliverable',criteria:[],operations:[],qualitative:true}));
+  await prepareWorkingObjective(context);
+  const local={receipts:new Map(),authorize:jest.fn(async()=>{})};
+  const marker=randomUUID();
+  const candidate=answer({outcome:'answer',operations:[]},marker);
+  provider.mockResolvedValueOnce(verdict(gap));
+  const correction=await reviewCandidate(context,[candidate],undefined,local);
+  expect(correction.isDone).toBe(false);
+  expect(JSON.stringify(db.snapshot())).not.toContain(marker);
+  expect(JSON.stringify(db.snapshot())).not.toContain(gap.gaps[0].missing);
+  expect(local.authorize).toHaveBeenCalledTimes(2);
+  const next=[...correction.messages,answer({outcome:'answer',operations:[]},'Revised')];
+  provider.mockResolvedValueOnce(verdict(accept));
+  jest.mocked(chargeOpenRouterUsage).mockRejectedValueOnce(Error('Unconfirmed'));
+  await expect(reviewCandidate(context,next,undefined,local)).rejects.toThrow();
+  expect(db.snapshot().review.status).toBe('running');
+  await expect(reviewCandidate(context,next,undefined,local)).rejects.toThrow();
+  expect(provider).toHaveBeenCalledTimes(3);
 });
 
 it('keeps 100 confirmed identities and the same pending review key through history segmentation',async()=>{

@@ -29,10 +29,9 @@ export class ScreenSession {
   enablePreview(signal:AbortSignal){this.previewSignal=signal;}
   private step=0;
   private speech?:{routing:LiveOptions['routing'];signal:AbortSignal};
-  private attempted=false;
   private processing=false;
   private staged?:StagedCaptions;
-  private recheckSpeech?:()=>Promise<void>;
+  private speechSources=new Map<string,()=>Promise<void>>();
   enableInteractiveSpeech(routing:LiveOptions['routing'],signal:AbortSignal) {
     if(!this.speech && this.host==='contentCreator' && routing.siteId===this.request.site_id) {
       this.speech={routing,signal};
@@ -116,12 +115,12 @@ export class ScreenSession {
     }
     const eligible=this.speech && !refs.length && !blocked.has('assets') && !s.screen_read_only &&
       current.permissions.update && original.html.includes('data-workspace-video');
-    if(this.recheckSpeech){
+    if(this.speechSources.size){
       if(!eligible || (!receipt && current.head_version!==resource.version))fail('forbidden');
-      await this.recheckSpeech();
+      for(const check of this.speechSources.values())await check();
     }
     const speechAllowed=!!(eligible && !receipt && !this.step && allowed.has('write_on_canvas'));
-    if(speechAllowed && !this.attempted)allowed.add('transcribe_canvas_video');
+    if(speechAllowed)allowed.add('transcribe_canvas_video');
     return {allowed,receipt,summary,current,speechAllowed};
   }
   async transcribe(raw:unknown) {
@@ -130,15 +129,10 @@ export class ScreenSession {
     const {mode,layer_id}=input.data;
     const {current,allowed}=await this.inspect();
     const live=this.speech;
-    if(!live || !current || this.attempted || !allowed.has('transcribe_canvas_video'))fail('forbidden');
-    // A card has no authenticated preceding Ask action to reconcile.
-    if(input.data.operation==='retry') {
-      this.attempted=true;
-      fail('speech_retry_unverified');
-    }
+    if(!live || !current || this.processing || !allowed.has('transcribe_canvas_video'))fail('forbidden');
     const clip=workspaceClip(current.html,layer_id,this.layers());
     if(mode!=='transcript' && (current.bytes>96000 || clip.doc.layers.length>=512))fail('payload_too_large');
-    this.attempted=true;this.processing=true;
+    this.processing=true;
     const check=async()=>{
       live.signal.throwIfAborted();
       if(!(await this.inspect()).speechAllowed)fail('transcription_disabled');
@@ -148,7 +142,7 @@ export class ScreenSession {
       const {liveSpeech}=await import('./live-speech');
       const speech=await liveSpeech(this.store,{...this.scope(),p_owner:executionOwner(this.store,this.request)},
         {id:current.canvas_id,version:current.version},clip,{routing:live.routing,assertActive:async()=>live.signal.throwIfAborted()},check,live.signal,mode);
-      this.recheckSpeech=speech.recheckSource;
+      this.speechSources.set(clip.source.id,speech.recheckSource);
       if(speech.mode==='transcript')return {text:speech.text,saved:false};
       this.staged={layer:clip.clip.id,style:speech.mode,lines:speech.lines};
       return speech.output;

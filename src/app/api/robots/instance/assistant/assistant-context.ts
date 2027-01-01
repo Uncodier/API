@@ -5,6 +5,7 @@ import { withAssistantRouting } from './execution-routing';
 import { getExecutionRouting, resolveCustomerDispatch, type ExecutionRoutingReference } from '@/lib/services/ai/customer-routing';
 import { MOTION_DESIGN_INSTRUCTION } from './motion-design-instruction';
 import { InstanceContextManager } from '@/lib/services/robot-instance/InstanceContextManager';
+import { redactRecoveryDiagnosticText } from '@/lib/services/robot-instance/assistant-recovery-context';
 import { findAssistantManagedPlan } from '@/lib/services/workflow-robot/plan-ownership';
 import { InstanceAssetsService } from '@/lib/services/robot-instance/InstanceAssetsService';
 import {
@@ -454,7 +455,10 @@ For compras with requisitions, licitaciones/tenders, supplier invitations, adjud
     finalSystemPrompt = combinedSystemPrompt.replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, '[IMAGE_DATA_REMOVED]');
   }
 
+  const priorAskRequests = directExecution && preparation && historyReader?.priorRequests?.(preparation.scope.userMessageLogId)
+    .map(redactRecoveryDiagnosticText).map(text=>text.slice(0,1500));
   return {
+    ...(priorAskRequests && priorAskRequests.length && {priorAskRequests}),
     connectorAgentId: agent?.agentId,
     executionRouting: getExecutionRouting(siteId),
     ...(executionMode ? { executionMode } : {}),

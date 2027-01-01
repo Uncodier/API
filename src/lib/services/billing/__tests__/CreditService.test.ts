@@ -46,7 +46,7 @@ describe('CreditService classified balance checks', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('binds the ledger key to the host and normalized search, never the call ID or reasoning', async () => {
+  it('binds search admission to the scoped call ID, not repeated query text or reasoning', async () => {
     const owner = {siteId:randomUUID(),userId:randomUUID(),instanceId:randomUUID(),actionId:randomUUID()};
     const key = searchKey('webSearch',{query:'  Public research  '})!;
     expect(key).toBe(searchKey('tools',{action:'call',name:'webSearch',args:'{"query":"Public research"}'}));
@@ -57,15 +57,18 @@ describe('CreditService classified balance checks', () => {
       simulate.add(p_operation);
       return {data:{success:admitted,admitted,operation:p_operation,...(!admitted && {state:'already_debited'})}};
     });
+    const call=randomUUID();
     await withSearchCharge(owner,key,async()=>{
       expect((await pay()).success).toBe(true);
       await expect(pay()).rejects.toMatchObject({code:'tool_billing_unconfirmed'});
-    });
-    await expect(withSearchCharge({...owner,generation:1},key,pay)).rejects.toMatchObject({code:'tool_billing_unconfirmed'});
-    expect((await withSearchCharge({...owner,actionId:randomUUID()},key,pay)).success).toBe(true);
-    expect(mockRpc).toHaveBeenCalledTimes(3);
+    },call);
+    expect(await withSearchCharge({...owner,generation:1},key,pay,call)).toEqual({success:false,alreadyDebited:true});
+    expect((await withSearchCharge(owner,key,pay,randomUUID())).success).toBe(true);
+    expect((await withSearchCharge({...owner,actionId:randomUUID()},key,pay,call)).success).toBe(true);
+    expect(mockRpc).toHaveBeenCalledTimes(4);
     expect(mockRpc.mock.calls.every(([name])=>name==='admit_assistant_search_charge')).toBe(true);
-    expect(simulate.size).toBe(2);
+    expect(simulate.size).toBe(3);
+    expect(JSON.stringify(mockRpc.mock.calls)).not.toContain(call);
     expect(JSON.stringify(mockRpc.mock.calls)).not.toContain('Public research');
     expect(notification).not.toHaveBeenCalled();
   });

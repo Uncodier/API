@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { toolCallKey } from '../../services/tool-invocation';
 import type { ExecutionRoutingReference } from '../../services/ai/customer-routing';
 import { prepareAssistantTranscription, TranscriptionPreflightError } from '../../services/ai/assistant-transcription';
 import { isInsufficientCreditsError } from '../../services/billing/credit-exhaustion-message';
@@ -16,7 +17,7 @@ const grant=z.object({claimed:z.literal(true),operation_id:uuid}).strict();
 type Owner={p_site_id:string;p_instance_id:string;p_action_id:string;p_owner:string}
   | {p_site_id:string;p_request_id:string;p_owner:string};
 export type SpeechStep='clip'|'speech'|'captions'|'verified';
-export type LiveOptions={routing:ExecutionRoutingReference;assertActive:()=>Promise<unknown>;step?:(step:SpeechStep)=>void;beforeGrant?:()=>void};
+export type LiveOptions={routing:ExecutionRoutingReference;assertActive:()=>Promise<unknown>;step?:(step:SpeechStep)=>void};
 
 export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string;version:number},
   {clip,source}:ReturnType<typeof workspaceClip>,options:LiveOptions,authorize:()=>Promise<void>,signal:AbortSignal,
@@ -64,10 +65,11 @@ export async function liveSpeech(store:ScreenStore,owner:Owner,target:{id:string
   options.step?.('clip');
   await check();
   let dispatch;
-  options.beforeGrant?.();
+  // Legacy direct hosts without executor metadata share one conservative claim.
+  const callKey=toolCallKey() ?? createHash('sha256').update('direct-canvas-audio:v1').digest('hex');
   try {
     dispatch=grant.safeParse(await store.rpc('p_request_id' in owner?'claim_screen_canvas_audio':'claim_native_canvas_audio',{...owner,p_canvas_id:target.id,p_version:target.version,
-      p_source:info,p_duration_ms:audio.duration}));
+      p_source:info,p_duration_ms:audio.duration,p_call_key:callKey}));
   } catch(e) {if(e instanceof ScreenError)throw e;fail('transcription_unconfirmed');}
   if(!dispatch.success)fail('transcription_unconfirmed');
   try {

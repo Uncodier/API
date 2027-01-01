@@ -9,7 +9,7 @@ import { IN_FLIGHT_STALL_MS } from './assistant-respawn-policy';
 import { MAX_PROVIDER_RETRY_DELAY_MS } from '@/lib/services/ai/provider-retry-policy';
 import { isWorkflowManagedPlan } from '@/lib/services/workflow-robot/plan-ownership';
 import { isIndependentGearAction } from './gear-action-policy';
-import { priorSearch, searchKey } from './paid-search';
+import { priorSearch, searchCallKey, searchKey } from './paid-search';
 import { withSearchCharge } from '../billing/search-charge-context';
 import { canonicalRecoveryJson, cloneRecoveryJson, isRecord, isRecoveryStepId, MAX_RECOVERY_MESSAGES_BYTES, MAX_RECOVERY_RESPAWNS, parseRecoveryCheckpoint, parseRecoveryExecution, RecoveryError, type AssistantProviderRetry, type AssistantRecoveryExecution, type AssistantRecoveryScope, type AssistantRecoverySnapshot } from './assistant-recovery-schema';
 import { type ActiveRecovery, readAction, readRecovery, assertOwner, compareAndSwap, safeRecovery, projectCheckpoint, ownedDetails, persistCheckpoint, type CheckpointInput, saveOwnedCheckpoint, guardRecordAskResume } from './assistant-recovery-store';
@@ -299,7 +299,8 @@ export async function runAssistantRecoveryTool<T>(
   scope = { ...scope };
   const subject = ownerConnectorContext ? { name:'tools', args:{private_arguments:true} } : {name,args};
   const observation = summarizeRecoveryTool({ ...subject, outcome: 'unknown', observedAt: new Date().toISOString() });
-  let search = !ownerConnectorContext ? searchKey(name, args) : undefined;
+  const query = !ownerConnectorContext ? searchKey(name, args) : undefined;
+  let search = query && searchCallKey(query);
   const prior = await safeRecovery(async () => {
     const active = await readRecovery(scope);
     assertOwner(scope, active.snapshot);
@@ -323,8 +324,8 @@ export async function runAssistantRecoveryTool<T>(
   let failure: unknown;
   let threw = false;
   try {
-    result = await (search ? withSearchCharge({siteId:scope.siteId,instanceId:scope.instanceId,
-      userId:scope.userId,actionId:scope.userMessageLogId},search,execute) : execute());
+    result = await (search && query ? withSearchCharge({siteId:scope.siteId,instanceId:scope.instanceId,
+      userId:scope.userId,actionId:scope.userMessageLogId},query,execute) : execute());
   }
   catch (error) { threw = true; failure = error; }
   // A native router can catch a post-dispatch exception and return normally.

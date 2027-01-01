@@ -6,7 +6,6 @@ import { resources } from './resource-registry';
 export interface ResourceSession {
   inspect(): Promise<RoutedTool[]>;
   receipt(): Promise<ResourceReceipt | undefined>;
-  retryFingerprint?(): string | undefined;
   validateCompletion?(): void;
   vision?: ResourceVision;
 }
@@ -19,6 +18,8 @@ export interface ResourceRegistration {
   operation(name:string): Exclude<RequestOperation,'independent-read'|'independent-write'>;
   open(request:Request,scope:ResourceScope,target:unknown):Promise<ResourceSession>;
   notice?(receipt:ResourceReceipt):string;
+  /** Safe facts from the adapter's verified journal, never from model prose. */
+  evidence?(receipt:ResourceReceipt,args:unknown):{action:string;ids:string[];confirmed:boolean;preview:boolean;changed:boolean;revision:number};
 }
 
 // One private destination per model view. Do not load its implementation on unrelated turns.
@@ -37,7 +38,6 @@ export function bindResource(request:Request, scope:ResourceScope, context?:Reso
       return session.inspect();
     },
     receipt:async()=>session?.receipt(),
-    retryFingerprint:()=>session?.retryFingerprint?.(),
     validateCompletion:()=>session?.validateCompletion?.(),
     vision,
   };

@@ -1,5 +1,5 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {FIRST_PARTY_HOST,FIRST_PARTY_PROJECT_REF} from '../../database/first-party-realm';
@@ -57,7 +57,7 @@ export function createBrandStorage(db:SupabaseClient,origin:string,actor:string,
     return bytes.subarray(0,offset);
   }
   return {rows,eligible:(site:string,row:BrandRow)=>!!assetKey(origin,site,row),
-    async prepare(site:string,candidate:ImportCandidate,check:()=>Promise<void>,beforeEffect:()=>void){
+    async prepare(site:string,candidate:ImportCandidate,check:()=>Promise<void>,beforeEffect:()=>void,newCopy=false){
       const {asset,module,reference,mime,name}=candidate;
       let bytes:Buffer;
       if(asset){
@@ -71,10 +71,10 @@ export function createBrandStorage(db:SupabaseClient,origin:string,actor:string,
       const {staticRasterSize}=await import('../media/static-raster');
       const size=await staticRasterSize(bytes,mime,signal);if(!size)fail('asset_unavailable');
       const hash=digest(bytes),{ext}=identifyCanvasUpload(bytes,mime);
-      // Stable per actor, site, source and content. Reconcile only the exact
-      // immutable key; no upload retries and never overwrite an existing object.
+      // Reuse the stable copy by default. An explicit new copy is a separate
+      // immutable object, never an overwrite or a replay of a previous upload.
       const seed=digest(JSON.stringify(['canvas-brand-v1',site,actor,asset?.id??module??reference,hash,name]));
-      const id=`${seed.slice(0,8)}-${seed.slice(8,12)}-4${seed.slice(13,16)}-a${seed.slice(17,20)}-${seed.slice(20,32)}`;
+      const id=newCopy?randomUUID():`${seed.slice(0,8)}-${seed.slice(8,12)}-4${seed.slice(13,16)}-a${seed.slice(17,20)}-${seed.slice(20,32)}`;
       const path=`${site}/${id}/${hash}.${ext}`;
       await check();signal.throwIfAborted();
       const current=async()=>{

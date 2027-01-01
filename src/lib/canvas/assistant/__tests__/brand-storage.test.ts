@@ -8,6 +8,7 @@ import {fail} from '../contract';
 import {staticRasterSize} from '../../media/static-raster';
 import {compileComponent} from '../components';
 import type {ScreenStore} from '../store';
+import {withToolInvocation} from '@/lib/services/tool-invocation';
 
 const origin='https://example.invalid',site=randomUUID(),actor=randomUUID(),id=randomUUID();
 const path=`${origin}/storage/v1/object/public/assets/${site}/logo.webp`;
@@ -17,10 +18,11 @@ async function fixture(){
   const row={id,name:'logo.webp',file_type:'image/webp',is_public:false,file_path:path,file_size:bytes.length,canvas_import_source_id:null};
   const source={id:'',digest:digest(bytes),bytes:bytes.length,mime:row.file_type,object_id:randomUUID(),object_version:'one'};
   const state={rows:[row],stored:false,wrongBytes:false,modules:true,logo:randomUUID()+'.webp',reference:false,oversize:false};
+  const stored=new Map<string,typeof source>();
   const upload=jest.fn(async(key:string,value:Buffer,options:any)=>{
     expect(key).toBe(`${site}/${source.id}/${source.digest}.webp`);
     expect(value.equals(bytes)).toBe(true);expect(options.upsert).toBe(false);
-    state.stored=true;return {error:null};
+    stored.set(source.id,{...source});state.stored=true;return {error:null};
   });
   const calls:string[]=[];
   const db={from:(table:string)=>({select:()=>({eq:(field:string,value:string)=>({in:async(_:string,ids:string[])=>{
@@ -35,7 +37,7 @@ async function fixture(){
       source.id=a.p_asset_id;
       return {data:{id:source.id,mime:a.p_mime,name:a.p_name}};
     }
-    if(name==='canvas_workspace_images')return {data:state.stored && a.p_asset_ids.includes(source.id)?[source]:[]};
+    if(name==='canvas_workspace_images')return {data:state.stored?a.p_asset_ids.flatMap((key:string)=>stored.get(key)??[]):[]};
     throw Error('unexpected');
   }};
   const storage=createBrandStorage(db as unknown as SupabaseClient,origin,actor,new AbortController().signal);
@@ -92,15 +94,16 @@ it('expands identity and all 24 modules once, deduplicates overlap and reuses co
   expect(copy).toHaveBeenCalledTimes(26);
   sources.clear();await expect(kit.prepare(batch,check)).rejects.toMatchObject({code:'stale_selection'});
 });
-it('reports unavailable inputs separately but stops immediately after an uncertain effect',async()=>{
+it('returns the partial batch to the agent without dispatching remaining or replaying uncertain copies',async()=>{
   const {kit,store,check}=await fixture();await kit.read({});
   const copy=jest.fn().mockImplementationOnce(()=>fail('asset_unavailable'))
     .mockImplementationOnce((_site,_candidate,_check,effect)=>{effect();throw Error('ambiguous');});
   store.brandStorage!.prepare=copy;
   await expect(kit.prepare({operation:'prepare_batch',resources:['brand:logo']},check)).resolves.toMatchObject({status:'partial',unavailable:['brand:logo']});
   const batch={operation:'prepare_batch',resources:['module:campaigns','module:leads']};
-  await expect(kit.prepare(batch,check)).rejects.toMatchObject({code:'asset_prepare_unconfirmed'});
-  await expect(kit.prepare(batch,check)).rejects.toMatchObject({code:'forbidden'});
+  const partial={saved:false,status:'partial',items:[],created:0,unconfirmed:['module:campaigns'],remaining:['module:leads']};
+  await expect(kit.prepare(batch,check)).resolves.toMatchObject(partial);
+  await expect(kit.prepare(batch,check)).resolves.toMatchObject(partial);
   expect(copy).toHaveBeenCalledTimes(2);
 });
 it('offers only scoped sources, copies once, verifies bytes and reconciles the same content in a later request',async()=>{
@@ -128,6 +131,24 @@ it('resolves the official upload by role, never exposing the underlying filename
   await expect(kit.prepare({...prepare,resource:'brand:logo'},check)).resolves.toMatchObject({private_copy:true});
   state.logo=randomUUID()+'.webp';await expect(check()).rejects.toMatchObject({code:'stale_selection'});
 });
+it('can deliberately copy a ready layer when its original is also eligible',async()=>{
+  const {kit,store,check,source,upload}=await fixture();
+  const rpc=store.rpc;
+  store.rpc=async(name,args)=>{
+    if(name!=='canvas_workspace_images')return rpc(name,args);
+    const rows=await rpc(name,args);
+    return (args.p_asset_ids as string[]).includes(id)?[...rows,{...source,id}]:rows;
+  };
+  const found=await kit.read({});
+  expect(found.resources[0].status).toBe('playback_reference');
+  expect(await kit.prepare(prepare,check)).toMatchObject({reused:true});
+  const call=randomUUID();
+  const fresh=()=>withToolInvocation(call,()=>kit.prepare({...prepare,new_copy:true},check));
+  expect(await fresh()).toMatchObject({reused:false});
+  await expect(fresh()).rejects.toMatchObject({code:'tool_call_already_executed'});
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(source.id).not.toBe(id);
+});
 it('bounds reference streams even without catalog length, before any upload',async()=>{
   const {kit,state,check,upload}=await fixture();state.reference=true;state.oversize=true;await kit.read({});
   await expect(kit.prepare({...prepare,resource:'brand:logo'},check)).rejects.toMatchObject({code:'asset_unavailable'});
@@ -136,12 +157,26 @@ it('bounds reference streams even without catalog length, before any upload',asy
 it('rejects changed bytes after upload without a retry',async()=>{
   const {kit,state,check,upload}=await fixture();await kit.read({});state.wrongBytes=true;
   await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'asset_prepare_unconfirmed'});
-  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'forbidden'});
+  await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'asset_prepare_unconfirmed'});
   expect(upload).toHaveBeenCalledTimes(1);
+});
+it.each([true,false])('creates a different immutable object only on explicit new_copy (uncertain=%s)',async uncertain=>{
+  const {kit,state,check,upload,source}=await fixture();await kit.read({});
+  state.wrongBytes=uncertain;
+  if(uncertain)await expect(kit.prepare(prepare,check)).rejects.toMatchObject({code:'asset_prepare_unconfirmed'});
+  else await kit.prepare(prepare,check);
+  const first=source.id;
+  state.wrongBytes=false;
+  const second=await kit.prepare({...prepare,new_copy:true},check);
+  expect(second).toMatchObject({reused:false,saved:false,marker:expect.stringContaining(source.id)});
+  expect(source.id).not.toBe(first);
+  expect(upload).toHaveBeenCalledTimes(2);
+  expect(upload.mock.calls[0][0]).toContain(first);
+  expect(upload.mock.calls[1][0]).toContain(source.id);
 });
 it('accepts a new independent result, revalidates by ID once and still detects revocation',async()=>{
   const {kit,state,row,calls,check}=await fixture();
-  for(const query of ['logo','icon','variant','hero'])await kit.read({query});
+  for(const query of ['logo','icon','variant','hero','campaigns'])await kit.read({query});
   state.rows.unshift({...row,id:randomUUID(),name:'logo-other.webp'});calls.length=0;
   await check();expect(calls.sort()).toEqual(['identity','rows']);
   state.rows.pop();await expect(check()).rejects.toMatchObject({code:'forbidden'});

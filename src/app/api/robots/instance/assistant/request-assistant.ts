@@ -2,6 +2,7 @@ import { after } from 'next/server';
 import type { Step } from '@/lib/custom-automation/executor/types';
 import { modelIdSchema } from '@/lib/integrations/openrouter/catalog';
 import type { RequestCatalog } from './request-catalog';
+import type { ObjectiveOutcome, Receipt as OperationReceipt } from './ask-objective';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { executeAssistantStep } from '@/lib/services/robot-instance/assistant-executor';
 import { InstanceContextManager } from '@/lib/services/robot-instance/InstanceContextManager';
@@ -48,7 +49,7 @@ export type RequestTurn = {
 
 // A live grant never crosses a durable step. Closed public batches may hand
 // ownership to the original admitted workflow at the checkpoint boundary.
-export async function runRequestAssistant(input: RequestTurn): Promise<{text:string; receipt?:Receipt; continuation?:any[]; released?:true}> {
+export async function runRequestAssistant(input: RequestTurn): Promise<{text:string; objectiveOutcome?:ObjectiveOutcome; receipt?:Receipt; continuation?:any[]; released?:true}> {
   const { context, signal, stage } = input;
   const { site_id, instance_id, ai_model } = context.executionOptions;
   const routing = context.executionRouting;
@@ -61,9 +62,9 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   let first = true;
   let released = false;
   let cursor: ReturnType<typeof capturePlanTurnCursor> | undefined;
-  let lastFailure: string | undefined;
   let fatal: ScreenError | undefined;
   let saved: Receipt | undefined;
+  const receipts=new Map<string,OperationReceipt>();
   // The router resolves tools on demand. Do not inspect a resource on
   // unrelated turns. Revalidate before reusing restricted data or a pinned target.
   async function refresh(): Promise<RoutedTool[]> {
@@ -81,7 +82,6 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
   const boundary: AssistantExecutionBoundary = {
     signal, singleProviderAttempt: true,
     requestContext: {
-      // A verified effect fences a second write; it does not settle the conversation.
       signal, settled: () => Boolean(released || fatal || ordinary?.settled()),
       async prepare(messages) {
         if (ordinary && input.checkpoint && !ordinary.hasResource()) cursor = capturePlanTurnCursor(messages);
@@ -134,10 +134,14 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       if (ordinary && name && !operation) return {success:false,executed:false,effectStarted:false,code:'TOOL_SCREEN_ACCESS_DENIED'};
       const write = operation === 'write';
       const audio = operation === 'audio';
-      if(saved && name && operation !== 'read')return {success:false,executed:false,effectStarted:false,code:'EFFECT_ALREADY_SETTLED'};
       stage?.(write || operation==='asset' ? 'write' : audio ? 'audio' : name ? 'read' : 'discovery');
       const result = await execute();
       const code = result?.result?.error?.code ?? result?.error?.code ?? result?.code;
+      if (operation && name) {
+        const ok=result?.success===true && result?.result?.ok===true && !result.result.output?.unconfirmed?.length;
+        receipts.set(call.id,{tool:name,action:'call',effect:operation,ids:[],preview:false,
+          confirmed:ok && !write, ...(!ok && {blocked:true})});
+      }
       // A scoped denial before dispatch exposes no result. It neither grants
       // access nor cancels the independent calls already in this batch.
       const rejected = (code === 'TOOL_SCREEN_ACCESS_DENIED' || code === 'TOOL_SCREEN_ACCESS_UNAVAILABLE' ||
@@ -150,20 +154,20 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
       refreshScreen = !ordinary && !!name;
       if (name) ordinary?.restrictResult();
       if (result?.success === false || result?.result?.ok === false) {
-        const failure = JSON.stringify([call.args?.action,name,call.args?.args,code]);
         const typed = typeof code === 'string' && Object.hasOwn(errorCodes,code) ? code as Code : 'invalid_input';
-        if (failure === lastFailure || stopAfterResourceFailure(typed, write) || code === 'TOOL_SCREEN_ACCESS_DENIED') {
+        const copyObservation = operation === 'asset' && typed === 'asset_prepare_unconfirmed';
+        if (!copyObservation && (stopAfterResourceFailure(typed, write) || code === 'TOOL_SCREEN_ACCESS_DENIED')) {
           fatal = new ScreenError(code === 'TOOL_SCREEN_ACCESS_DENIED' ? 'forbidden' : typed,
             typed === 'version_conflict' ? result?.result?.error?.current_version : undefined);
         }
-        lastFailure = failure;
-      } else {
-        lastFailure = undefined;
-        if (write) {
-          stage?.('verification');
-          try { saved = await input.receipt(); } catch { fatal = new ScreenError('unknown_outcome'); }
-          if (!saved) fatal = new ScreenError('unknown_outcome');
-          else input.onVerified?.(saved);
+      } else if (write) {
+        stage?.('verification');
+        try { saved = await input.receipt(); } catch { fatal = new ScreenError('unknown_outcome'); }
+        if (!saved) fatal = new ScreenError('unknown_outcome');
+        else {
+          input.onVerified?.(saved);
+          const fact=input.adapter?.evidence?.(saved,call.args.args);
+          if(fact)receipts.set(call.id,{tool:name,effect:operation,...fact});
         }
       }
       return result;
@@ -183,7 +187,9 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         await record(call, undefined, Date.now() - started).catch(() => {});
         throw error;
       }
-      const uncertain = (fatal && uncertainResourceEffect(fatal.code)) || result?.code === 'TOOL_OUTCOME_UNKNOWN';
+      const code = result?.result?.error?.code ?? result?.error?.code ?? result?.code;
+      const uncertain = (fatal && uncertainResourceEffect(fatal.code)) || uncertainResourceEffect(code) || code === 'TOOL_OUTCOME_UNKNOWN' ||
+        result?.result?.output?.unconfirmed?.length > 0;
       await record(call, uncertain ? undefined : result, Date.now() - started);
       return result;
     };
@@ -198,30 +204,34 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         ...(ordinary && {conversationContextView:true as const}),
         executionBoundary: boundary,
       });
-    let result = await (ordinary ? run() : withCustomerOperation(`assistant-turn:${instance_id}:${operation}`, run, {durableBoundary:true})).catch(error => {
+    const execute = (messages?:any[]) => (ordinary ? run(messages) : withCustomerOperation(`assistant-turn:${instance_id}:${operation}`, run, {durableBoundary:true})).catch(error => {
         if (isInsufficientCreditsError(error)) fail('insufficient_credits');
         if (fatal) throw fatal;
         if (error instanceof ScreenError) throw error;
         if (error instanceof Error && error.name === 'OpenRouterBillingError') fail('inference_billing_unconfirmed');
         fail('unknown_outcome');
       });
-    // Only clean, checkpointable ordinary work can leave the live request.
-    // Each rejected candidate or pending review consumes the old turn permit.
-    if (context.askReview && ordinary && input.checkpoint && input.currentScope) {
+    let result = await execute();
+    let objectiveOutcome:ObjectiveOutcome|undefined;
+    if (context.askReview && ordinary) {
       const {reviewCandidate}=await import('./ask-review');
-      const {pendingReview,candidateText}=await import('./ask-objective');
+      const {pendingReview}=await import('./ask-objective');
       while (!fatal && !released && !ordinary.settled() && result.isDone && result.text?.trim()) {
-        if (ordinary.liveOnly()) { result.text=candidateText(result.text); break; }
         await active();
-        const assess = (rows:any[]) => reviewCandidate({...context,recoveryScope:input.currentScope!()},rows,signal);
+        const local=ordinary.liveOnly();
+        const checkpoint=input.checkpoint;
+        if(!local && !checkpoint)fail('unavailable');
+        const assess = (rows:any[]) => reviewCandidate({...context,recoveryScope:input.currentScope?.() ?? context.recoveryScope},rows,signal,
+          local ? {receipts,authorize:async()=>{if(ordinary.needsVerification())await refresh();else await active();}} : undefined);
         let reviewed=await assess(result.messages);
         if (pendingReview(reviewed.messages)) {
-          if (await input.checkpoint(reviewed.messages)==='released') return {text:'',released:true};
+          if(local)fail('unavailable');
+          if (await checkpoint!(reviewed.messages)==='released') return {text:'',released:true};
           reviewed=await assess(reviewed.messages);
         }
-        if (reviewed.isDone) { result={...result,...reviewed}; break; }
-        if (await input.checkpoint(reviewed.messages)==='released') return {text:'',released:true};
-        result=await run(reviewed.messages);
+        if (reviewed.isDone) { objectiveOutcome=reviewed.objectiveOutcome;result={...result,...reviewed};break; }
+        if (!local && await checkpoint!(reviewed.messages)==='released') return {text:'',released:true};
+        result=await execute(reviewed.messages);
       }
     }
     if (fatal) throw fatal;
@@ -255,8 +265,8 @@ export async function runRequestAssistant(input: RequestTurn): Promise<{text:str
         console.warn('[InstanceContext] Live usage unavailable');
       }
     }
-    if(ordinary && !ordinary.hasResource())return {text:result.text,continuation:result.messages};
+    if(ordinary && !ordinary.hasResource())return {text:result.text,objectiveOutcome,continuation:result.messages};
     const text=result.text.trim().slice(0,16000);
-    return receipt ? {text, receipt} : {text};
+    return {text,objectiveOutcome,...(receipt && {receipt})};
   });
 }

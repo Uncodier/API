@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 import { start } from 'workflow/api';
 import { createClient } from '@supabase/supabase-js';
 import { POST } from '@/app/api/robots/instance/assistant/route';
+import * as askReview from '@/app/api/robots/instance/assistant/ask-review';
 import { initializeAssistantRecovery, markAssistantRecoveryInFlight, checkpointAssistantRecovery } from '@/lib/services/robot-instance/assistant-recovery';
 import { supabaseAdmin } from '@/lib/database/supabase-client';
 import { insertUserActionLog } from '@/app/api/robots/instance/assistant/user-message-log';
@@ -21,6 +22,9 @@ it.each(['single','sheet','failed_render','batched_write'])('ordinary Ask review
     NEXT_PUBLIC_SUPABASE_URL:'https://db.example.invalid',NEXT_PUBLIC_SUPABASE_ANON_KEY:`sb_publishable_${randomBytes(24).toString('base64url')}`};
   try {
     const info=jest.spyOn(console,'info').mockImplementation(()=>{});
+    jest.spyOn(askReview,'prepareWorkingObjective').mockResolvedValue({kind:'execute',request:'Review only',criteria:['Do not save'],
+      operations:[{tool:mode==='sheet'?'preview_canvas_storyboard':'preview_canvas',action:'call',count:0,quantity:'unspecified'}],qualitative:true});
+    const review=jest.spyOn(askReview,'reviewCandidate').mockImplementation(async (_context,messages)=>({isDone:true,messages,text:messages.at(-1).content}));
     (start as jest.Mock).mockResolvedValue({runId:randomUUID(),wakeUp:jest.fn()});
     jest.mocked(markAssistantRecoveryInFlight).mockResolvedValue({status:'begun',turnId:randomUUID()});
     jest.mocked(initializeAssistantRecovery).mockResolvedValue(randomUUID());
@@ -45,6 +49,7 @@ it.each(['single','sheet','failed_render','batched_write'])('ordinary Ask review
         message:`Review a draft heading at 2.5 seconds in ${db.title}. Do not save.`})}));
     const wire=await response.text();
     expect(wire).toContain(answer);
+    expect(review).toHaveBeenCalledTimes(1);
     expect(renderCanvasStage).toHaveBeenCalledTimes(1);
     const entries=info.mock.calls.map(([m])=>m).filter(m=>typeof m==='string' && m.startsWith('{"event":"canvas_preview"')).map(s=>JSON.parse(s));
     expect(entries.map(e=>e.status)).toEqual(missing?['requested','authorized','render_started','render_failed']:

@@ -1,6 +1,7 @@
 import './ordinary-ask-dependencies';
 import { exerciseEditorSpeech } from './ordinary-ask-speech';
 import * as recoveryStore from '@/lib/services/robot-instance/assistant-recovery-store';
+import * as askReview from '@/app/api/robots/instance/assistant/ask-review';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { start } from 'workflow/api';
@@ -14,6 +15,8 @@ import { chargeOpenRouterUsage } from '@/lib/services/billing/openrouter-usage-b
 import { CreditService } from '@/lib/services/billing/CreditService';
 import { InsufficientCreditsError } from '@/lib/services/billing/credit-exhaustion-message';
 import { askStorage, digest } from './ordinary-ask-storage';
+import { CanvasBrandKit } from '../brand-kit';
+import { ScreenError } from '../contract';
 import { AIAgentExecutor } from '@/lib/custom-automation/ai-agent-executor';
 import * as agentBinding from '@/app/api/robots/instance/assistant/direct-agent-step';
 import * as privateAnswers from '@/lib/services/robot-instance/owner-connector-answer';
@@ -42,6 +45,14 @@ beforeEach(()=>{
   (createClient as jest.Mock).mockImplementation(db.client);
   (createOpenRouterClient as jest.Mock).mockReturnValue({chat:{completions:{create:provider}}});
   (insertUserActionLog as jest.Mock).mockImplementation(db.insertAction);
+  // Transport fixtures count executor calls separately from structured admission.
+  // Objective scenarios below restore the real admission and review paths.
+  jest.spyOn(askReview,'prepareWorkingObjective').mockImplementation(async context=>({
+    kind:'answer',request:context.initialMessage,criteria:[],operations:[],qualitative:false,
+  }));
+  jest.spyOn(askReview,'reviewCandidate').mockImplementation(async (_context,messages)=>({
+    isDone:true,text:messages.at(-1).content,messages,
+  }));
 });
 afterEach(()=>{process.env=env;jest.restoreAllMocks();});
 
@@ -52,6 +63,8 @@ async function ask(message: string, token:string|null=db.token, requestId=random
 }
 
 function objectiveReply(request:string,kind:string,operations:unknown[]=[],qualitative=false) {
+  jest.mocked(askReview.prepareWorkingObjective).mockRestore();
+  jest.mocked(askReview.reviewCandidate).mockRestore();
   let saved:any={version:1,revision:randomUUID(),execution:{askReview:'v2',executionMode:'direct',customTools:[],useSdkTools:false},
     inFlight:true,inFlightKind:'turn',messages:[],respawnCount:0};
   jest.spyOn(recoveryStore,'readRecovery').mockImplementation(async scope=>({message:request,details:{},snapshot:{...saved,turnId:scope.turnId}}));
@@ -65,7 +78,6 @@ function objectiveReply(request:string,kind:string,operations:unknown[]=[],quali
 }
 
 it.each(['low','medium','high'])('propagates %s through the real Ask executor, no judge on a simple answer',async level=>{
-  process.env.ASSISTANT_OBJECTIVE_SITES=siteId;
   const saved=objectiveReply('What is a CRM?','answer');
   provider.mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',
     content:'ASK_RESULT {"outcome":"answer","qualitative":false,"criteria":[],"operations":[]}\nDefinition.'}}]});
@@ -83,23 +95,129 @@ it.each(['low','medium','high'])('propagates %s through the real Ask executor, n
 });
 
 it('checkpoints an unsupported promise and never delivers another promise disguised as a clarification',async()=>{
-  process.env.ASSISTANT_OBJECTIVE_SITES=siteId;
   objectiveReply('Create 3 records','execute',[{tool:'record',action:'create',count:3,quantity:'exact'}]);
   const completion=(outcome:string,text:string)=>({choices:[{finish_reason:'stop',message:{role:'assistant',content:
     `ASK_RESULT ${JSON.stringify({outcome,qualitative:false,criteria:[],operations:[{tool:'record',action:'create',count:3}]})}\n${text}`}}]});
-  provider.mockResolvedValueOnce(completion('answer','I will do this later.')).mockResolvedValueOnce(completion('needs_input','I will definitely do this later.'));
+  provider.mockResolvedValueOnce(completion('answer','I will do this later.')).mockResolvedValueOnce(completion('needs_input','I will definitely do this later.'))
+    .mockResolvedValueOnce(nativeBatch(['record',{action:'list'}]));
+  const now=Date.now();
+  const clock=jest.spyOn(Date,'now').mockReturnValue(now);
+  const checkpoint=jest.mocked(checkpointAssistantRecovery);
+  checkpoint.mockImplementation(async (_scope,_rows,ack)=>{
+    if(checkpoint.mock.calls.length===2)clock.mockReturnValue(now+610_000);
+    ack?.(randomUUID());return 'saved';
+  });
   const wire=await (await ask('Create 3 records')).text();
-  expect(wire).toContain('Verification incomplete');
+  expect(wire).toContain('event: continuing');
+  expect(wire).not.toContain('Verification incomplete');
   expect(wire).not.toContain('later');
-  expect(provider).toHaveBeenCalledTimes(3);
+  expect(provider).toHaveBeenCalledTimes(4);
   expect(provider.mock.calls[2][0].messages.at(-1).content).toContain('0 unique confirmed of 3');
-  expect(permits).toHaveLength(2);
-  expect(checkpointAssistantRecovery).toHaveBeenCalledTimes(1);
-  expect(setUserMessageStatus).toHaveBeenCalledTimes(1);
+  expect(provider.mock.calls[3][0].messages.at(-1).content).toContain('0 unique confirmed of 3');
+  expect(permits).toHaveLength(3);
+  expect(checkpointAssistantRecovery).toHaveBeenCalledTimes(3);
+  expect(setUserMessageStatus).not.toHaveBeenCalled();
+});
+
+const finalAnswer=(text:string)=>({choices:[{finish_reason:'stop',message:{role:'assistant',content:
+  `ASK_RESULT {"outcome":"completed","criteria":[],"operations":[],"qualitative":false}\n${text}`}}]});
+const verdict=(missing?:string)=>({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(missing?
+  {decision:'continue',gaps:[{criterion:'Headline',missing,evidence_refs:['request'],suggested_action:'Review the draft'}]}:
+  {decision:'accept',gaps:[]})}}]});
+
+it('describing a resource cannot relax a non-resource objective or publish an unsupported success',async()=>{
+  const request='Create three records.';
+  objectiveReply(request,'change',[{tool:'record',action:'create',count:3,quantity:'exact'}]);
+  const describe=nativeBatch(['read_canvas',{}]);
+  describe.choices[0].message.tool_calls[0].function.arguments=JSON.stringify({action:'describe',name:'read_canvas'});
+  provider.mockResolvedValueOnce(describe).mockResolvedValueOnce(finalAnswer('Created all three.'))
+    .mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:
+      'ASK_RESULT {"outcome":"needs_input","missing_input":"record names","criteria":[],"operations":[],"qualitative":false}\nWhat are their names?'}}]})
+    .mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:'{"decision":"input_required","gaps":[]}'}}]});
+  const wire=await (await ask(request)).text();
+  expect(wire).toContain('What are their names?');expect(wire).not.toContain('Created all three.');
+  expect(wire).toContain('"objective_outcome":"needs_input"');
+  expect(provider.mock.calls[3][0].messages.at(-1).content).toContain('0 unique confirmed of 3');
+  expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
+});
+
+it('uses the common judge to correct an already saved revision without checkpointing private content',async()=>{
+  const request='Reintenta con las instrucciones anteriores.';
+  db.history.push(`Edit ${db.title} and add the headline Agent OS.`);
+  const saved=objectiveReply(request,'change',[],true);
+  const title='<div class="cv-layer cv-text" data-layer-id="headline">CRM</div>';
+  provider.mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas}]))
+    .mockResolvedValueOnce(finalAnswer('Already saved.'))
+    .mockResolvedValueOnce(nativeBatch(['write_on_canvas',{action:'patch',canvas_id:db.canvas,expected_version:1,
+      changes:[{old_text:'</main>',new_text:title+'</main>'}]}]))
+    .mockResolvedValueOnce(finalAnswer('The headline is CRM.'))
+    .mockResolvedValueOnce(verdict('The requested headline is Agent OS, not CRM.'))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas,version:2}]))
+    .mockResolvedValueOnce(nativeBatch(['write_on_canvas',{action:'patch',canvas_id:db.canvas,expected_version:2,
+      changes:[{old_text:'CRM',new_text:'Agent OS'}]}]))
+    .mockResolvedValueOnce(finalAnswer('Edición verificada.')).mockResolvedValueOnce(verdict());
+  const wire=await (await ask(request)).text();
+  expect(wire).toContain('Edición verificada.');expect(wire).toContain('resource_receipt');
+  expect(wire).toContain('"objective_outcome":"satisfied"');
+  expect(wire).not.toMatch(/ASK_RESULT|headline is CRM|Already saved/);expect(wire).toContain('"version":3');
+  expect(provider).toHaveBeenCalledTimes(11);
+  expect(provider.mock.calls[4][0].messages.at(-1).content).toContain('No confirmed change');
+  expect(JSON.parse(provider.mock.calls[0][0].messages.find((m:any)=>m.role==='user').content)).toEqual({request,prior:db.history.slice(0,1)});
+  for(const i of [6,10]){
+    const payload=provider.mock.calls[i][0];
+    expect(payload.tools).toBeUndefined();
+    const facts=JSON.parse(payload.messages.find((m:any)=>m.role==='user').content);
+    expect(facts.evidence.at(-1)).toMatchObject({action:'patch',effect:'write',changed:true,confirmed:true,revision:i===6?2:3});
+    expect(facts.constraints).toEqual(['write_on_canvas.patch: 1 unique confirmed']);
+    expect(payload.provider.allow_fallbacks).toBe(false);
+    for(const value of [db.canvas,db.token,db.sourceMarker,title])expect(JSON.stringify(payload)).not.toContain(value);
+  }
+  expect(provider.mock.calls[7][0].messages.at(-1).content).toContain('Agent OS, not CRM');
+  expect(provider.mock.calls[7][0].tools.length).toBeGreaterThan(0);
+  expect(saved().objective.status).toBe('ready');
+  expect(db.versions).toHaveLength(3);expect(db.versions[2]).toContain('>Agent OS</div>');
+  expect(db.rpc.mock.calls.filter(([n])=>n==='write_native_canvas')).toHaveLength(2);
+  expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
+  expect(JSON.stringify([saved(),db.published.mock.calls])).not.toContain(db.sourceMarker);
+});
+
+it.each(['batch','single'])('keeps the agent and sibling tools active after an uncertain private %s copy',async mode=>{
+  db.state.canCreate=true;
+  const request='Edit my presentation using the brand kit.';
+  objectiveReply(request,'change',[],true);
+  jest.spyOn(CanvasBrandKit.prototype,'canPrepare','get').mockReturnValue(true);
+  const batch={operation:'prepare_batch',resources:['brand:logo']};
+  const first=mode==='batch'?batch:{operation:'copy_to_private_canvas_library',resource:'brand:logo'};
+  const partial={saved:false,status:'partial',items:[],created:0,reused:0,unavailable:[],unconfirmed:['brand:logo'],remaining:[]};
+  const copy=jest.spyOn(CanvasBrandKit.prototype,'prepare').mockImplementationOnce(async()=>{
+    if(mode==='single')throw new ScreenError('asset_prepare_unconfirmed');
+    return partial;
+  }).mockResolvedValueOnce({...partial,status:'ready',unconfirmed:[],created:1});
+  const second={...batch,new_copy:true};
+  provider.mockResolvedValueOnce(nativeBatch(['prepare_canvas_asset',first],['list_canvases',{}]))
+    .mockResolvedValueOnce(nativeBatch(['prepare_canvas_asset',second]))
+    .mockResolvedValueOnce(finalAnswer('The asset is ready.'))
+    .mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
+    .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas}]))
+    .mockResolvedValueOnce(nativeBatch(['write_on_canvas',{action:'patch',canvas_id:db.canvas,expected_version:1,
+      changes:[{old_text:'</main>',new_text:'<div class="cv-layer cv-text" data-layer-id="name">Makinari</div></main>'}]}]))
+    .mockResolvedValueOnce(finalAnswer('Edited.')).mockResolvedValueOnce(verdict());
+  const wire=await (await ask(request)).text();
+  expect(wire).toContain('resource_receipt');expect(wire).toContain('Edited.');
+  expect(wire).not.toContain('The asset is ready.');
+  expect(provider.mock.calls[4][0].messages.at(-1).content).toContain('No confirmed change');
+  expect(db.versions.at(-1)).toContain('>Makinari</div>');
+  expect(copy.mock.calls.map(([input])=>input)).toEqual([first,second]);
+  const replies=provider.mock.calls[2][0].messages.filter((m:any)=>m.role==='tool').map((m:any)=>JSON.parse(m.content));
+  expect(replies[0].result).toMatchObject(mode==='batch'?{output:partial}:{error:{code:'asset_prepare_unconfirmed'}});
+  expect(replies[1]).toMatchObject({name:'list_canvases',success:true});
+  const logs=(db.published.mock.calls.flat(2) as any[]).filter(t=>t.log_type==='tool_call');
+  expect(logs.map(row=>row.tool_result.operation_outcome).slice(0,3)).toEqual(['unknown','passed','passed']);
+  expect(checkpointAssistantRecovery).not.toHaveBeenCalled();
 });
 
 it('hands off the candidate, not an accepted answer, at the live deadline before charging a judge',async()=>{
-  process.env.ASSISTANT_OBJECTIVE_SITES=siteId;
   objectiveReply('Propose a growth strategy','deliverable',[],true);
   const now=Date.now();
   const clock=jest.spyOn(Date,'now').mockReturnValue(now);
@@ -165,13 +283,15 @@ it.each(['read','new draft','repeat','mismatch'])('handles inspection before loa
       if(mode==='new draft')return nativeBatch([inspect,{html:'<main class="cv-stage" data-cv-runtime="1" data-width="640" data-height="480" data-duration-ms="5000"><b>New storyboard</b></main>'}]);
       return nativeBatch([mode==='repeat'?inspect:'read_canvas',target]);
     }
+    if(mode==='repeat' && replies.length===3 && reply.result?.error?.code==='canvas_review_read_required')return nativeBatch(['read_canvas',target]);
     if(reply.name==='read_canvas')return nativeBatch([inspect,{...target,version:mode==='mismatch'?2:1}]);
     return {choices:[{finish_reason:'stop',message:{role:'assistant',content:'Composition checked.'}}]};
   });
   const wire=await (await ask(mode==='new draft'?'Review a new draft instead of editing the previous Canvas.':`Inspect the composition of ${db.title}.`)).text();
   expect(replies[1]).toMatchObject({name:inspect,success:false,result:{error:{code:'canvas_review_read_required',message:expect.stringContaining('read_canvas')}}});
-  if(mode==='read'||mode==='new draft'){
-    if(mode==='read')expect(replies.slice(2)).toMatchObject([{name:'read_canvas',success:true},{name:inspect,success:true,result:{output:{draft:false,version:1}}}]);
+  if(mode!=='mismatch'){
+    if(mode==='repeat')expect(replies[2]).toMatchObject({name:inspect,success:false,result:{error:{code:'canvas_review_read_required'}}});
+    if(mode!=='new draft')expect(replies.slice(-2)).toMatchObject([{name:'read_canvas',success:true},{name:inspect,success:true,result:{output:{draft:false,version:1}}}]);
     else {
       expect(replies.slice(2)).toMatchObject([{name:inspect,success:true,result:{output:{draft:true}}}]);
       expect(db.rpc.mock.calls.some(([n])=>n==='canvas_snapshot')).toBe(false);
@@ -180,8 +300,8 @@ it.each(['read','new draft','repeat','mismatch'])('handles inspection before loa
     expect(wire).toContain('Composition checked.');
   }else{
     expect(wire).toContain('event: error');
-    expect(wire).toContain(mode==='repeat'?'canvas_review_read_required':'stale_selection');
-    expect(provider).toHaveBeenCalledTimes(mode==='repeat'?3:4);
+    expect(wire).toContain('stale_selection');
+    expect(provider).toHaveBeenCalledTimes(4);
   }
   audit.verify();
   expect(db.insertAction).toHaveBeenCalledTimes(1);
@@ -222,24 +342,17 @@ it('describes speech from Robots and recovers a premature retry without a screen
   expect(db.rpc.mock.calls.some(([n])=>n==='claim_native_canvas_audio'||n==='inspect_native_canvas_retry')).toBe(false);
 });
 
-it('reports the earlier debit through ordinary Robots without another provider call or save',async()=>{
+it('leaves the answer to Robots after an audio error instead of inspecting earlier charges',async()=>{
   db.history.push(`Add captions to ${db.title}.`);
-  // A valid binding is enough for reconciliation. No download should start.
   db.installVideo(randomBytes(2048));
-  const dispatch=db.rpc.getMockImplementation()!;
-  db.rpc.mockImplementation(async(name,args)=>name==='inspect_native_canvas_retry'
-    ? {data:'charged',error:null} : dispatch(name,args));
   provider.mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
     .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas,version:1}]))
-    .mockResolvedValueOnce(nativeBatch(['transcribe_canvas_video',{operation:'retry',mode:'bold'}]));
+    .mockResolvedValueOnce(nativeBatch(['transcribe_canvas_video',{operation:'retry',mode:'bold'}]))
+    .mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:'No pude procesar este audio.'}}]});
   const wire=await (await ask('Rehazla')).text();
-  expect(wire).toContain('speech_retry_charged');expect(wire).toContain('recorded debit');
-  expect(wire).not.toContain('TOOL_SCREEN_ACCESS_DENIED');
-  expect(db.rpc.mock.calls.filter(([n])=>n==='inspect_native_canvas_retry')).toHaveLength(1);
-  expect(db.rpc.mock.calls.some(([n])=>n==='claim_native_canvas_audio'||n==='write_native_canvas')).toBe(false);
-  expect(provider).toHaveBeenCalledTimes(3);expect(globalThis.fetch).not.toHaveBeenCalled();
-  expect(CreditService.deductCredits).not.toHaveBeenCalled();
-  expect(setUserMessageStatus).toHaveBeenCalledWith(db.state.actionId,'failed',0,undefined,undefined,permits[0]);
+  expect(wire).toContain('No pude procesar este audio.');expect(wire).not.toContain('Resource audio');
+  expect(db.rpc.mock.calls.some(([n])=>n==='inspect_native_canvas_retry'||n==='claim_native_canvas_audio'||n==='write_native_canvas')).toBe(false);
+  expect(provider).toHaveBeenCalledTimes(4);expect(CreditService.deductCredits).not.toHaveBeenCalled();
 });
 
 it.each(['timed edit','read only','uncertain journal','revoked after commit'] as const)('ordinary signed-in Ask: %s',async mode=>{
@@ -687,7 +800,7 @@ it('A6: the saved revision is a receipt, not the end of the task; do not resend 
     .mockResolvedValueOnce(nativeBatch(['resolve_canvas_by_title',{title:db.title}]))
     .mockResolvedValueOnce(nativeBatch(['read_canvas',{canvas_id:db.canvas}]))
     .mockResolvedValueOnce(nativeBatch(['write_on_canvas',edit]))
-    .mockResolvedValueOnce(nativeBatch(['write_on_canvas',edit],['record',{action:'list',title:db.sourceMarker}]))
+    .mockResolvedValueOnce(nativeBatch(['record',{action:'list',title:db.sourceMarker}]))
     .mockResolvedValueOnce(nativeBatch(['record',{action:'list',limit:4}]))
     .mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{role:'assistant',content:'Checked both lists.'}}]});
   const wire=await (await ask(`Read one record, edit "${db.title}", then list four Records.`)).text();

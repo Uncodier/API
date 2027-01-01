@@ -6,6 +6,8 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: string;
+  /** Requirements only: host-assigned reference for a non-dispatchable replay observation. */
+  replayOf?: string;
 }
 
 export interface Message {

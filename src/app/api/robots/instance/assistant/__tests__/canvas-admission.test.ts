@@ -44,6 +44,7 @@ it('admits native Canvas on an ordinary direct Ask, without passing credentials 
   expect(start).toHaveBeenCalledTimes(2);
   for (const [index,[,args]] of jest.mocked(start).mock.calls.entries()) {
     const input = jest.mocked(requestBoundAsk).mock.calls[index][1];
+    expect(input.askReview).toBe('v2');
     expect(args).toEqual([INSTANCE,'',SITE,USER,[],false,undefined,undefined,undefined,undefined,
       undefined,undefined,undefined,{userMessageLogId:input.actionId,requestDeadline:expect.any(Number)}]);
     expect(JSON.stringify(args)).not.toContain(input.ownerProof);

@@ -1,4 +1,5 @@
 import { after } from 'next/server';
+import type { ObjectiveOutcome } from './ask-objective';
 import type { Run } from 'workflow/api';
 import type { ResourceContext, ResourceReceipt as Receipt } from '@/lib/tools/resource-context';
 import { ScreenError, errorCodes, uncertainResourceEffect } from '@/lib/tools/resource-errors';
@@ -30,8 +31,9 @@ export type LiveAsk = {
   contextString?:string; systemPrompt?:string;
 };
 
-type Ordinary = {assistant_response:string;resource_outcome?:never;error?:never;resource_receipt?:never};
+type Ordinary = {assistant_response:string;objective_outcome?:ObjectiveOutcome;resource_outcome?:never;error?:never;resource_receipt?:never};
 type Delivery = Ordinary | { released: true } | {
+  objective_outcome?:ObjectiveOutcome;
   resource_outcome:'completed'|'failed'|'paused';
   assistant_response?:string; resource_receipt?:Receipt;
   error?: ReturnType<ScreenError['publicError']> & {stage:string};
@@ -60,9 +62,9 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
   let notice: string | undefined;
   let delivery:Delivery;
   const address = {site_id:siteId,instance_id:instanceId,user_id:actorId,parent_log_id:actionId};
+  let outcome:{objective_outcome?:ObjectiveOutcome}={};
   const answerLog = (text:string) => ({...address,log_type:'agent_action',level:'info',message:text,
-    details:{...assistantRuntimeProvenance(),response_type:'assistant_step',execution_mode:'conversation',raw_text:text,user_log_id:actionId}});
-  let retryFingerprint:(()=>string|undefined)|undefined;
+    details:{...assistantRuntimeProvenance(),...outcome,response_type:'assistant_step',execution_mode:'conversation',raw_text:text,user_log_id:actionId}});
   let document=!!input.context;
   let enrolled: string[] | undefined;
   let verified: Receipt | undefined;
@@ -99,7 +101,6 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       message, signal, reasoningEffort:input.reasoningEffort, live:{routing,assertActive}}, input.context);
     const tools = resource.inspect;
     if(resource.adapter?.notice)receiptNotice=resource.adapter.notice;
-    retryFingerprint = resource.retryFingerprint;
     verify = resource.receipt;
     // Pinned targets must be authorized before inference, not silently unpinned.
     if (input.context) await tools();
@@ -174,6 +175,7 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       : undefined;
     const result=await runOrdinaryRequest(turn,()=>{document=true; live?.protect();},!!input.context,{salesContracts,recruitment,hr,trash});
     if (result.released) return { released: true };
+    if(result.objectiveOutcome)outcome={objective_outcome:result.objectiveOutcome};
     enrolled = input.planControlSession ? result.enrolledPlanIds : undefined;
     if(!document || result.planId || result.logged){
       await assertActive();
@@ -185,14 +187,14 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       }
       if(!result.text.trim() || (!result.logged && (await supabaseAdmin.from('instance_logs').insert(answerLog(result.text))).error))throw Error('Answer not confirmed');
       await complete();
-      return {assistant_response:result.text};
+      return {assistant_response:result.text,...outcome};
     }
     stage = 'verification';
     const receipt = result.receipt;
     if (!receipt && !result.text.trim()) throw new ScreenError('unknown_outcome');
     if (receipt) notice = receiptNotice(receipt);
     const redact = createRedactor([input.ownerProof, request.headers.get('authorization')?.replace(/^Bearer\s+/i,'') ?? '']);
-    delivery = {resource_outcome:'completed',...(receipt ? {resource_receipt:receipt} : {}),
+    delivery = {resource_outcome:'completed',...outcome,...(receipt ? {resource_receipt:receipt} : {}),
       ...(result.text.trim() ? {assistant_response:redact(result.text)} : {})};
   } catch (error) {
     if(!document){
@@ -233,10 +235,9 @@ export async function executeLiveAsk(request:Request, input:LiveAsk, signal:Abor
       ...(delivery.resource_receipt && {event:'resource_receipt'})}});
   if (delivery.resource_outcome === 'completed' && delivery.assistant_response) rows.push(answerLog(delivery.assistant_response));
   const {error} = await supabaseAdmin.from('instance_logs').insert(rows.length === 1 ? rows[0] : rows);
-  const retry=!error && delivery.resource_outcome==='failed' && retryFingerprint?.();
   if (error) throw Error('Ask history not confirmed');
   if (delivery.resource_outcome === 'completed') await complete();
-  else if (!await setUserMessageStatus(actionId,delivery.resource_outcome,0,undefined,retry || undefined,scope.turnId)) {
+  else if (!await setUserMessageStatus(actionId,delivery.resource_outcome,0,undefined,undefined,scope.turnId)) {
     throw Error('Ask completion not confirmed');
   }
   return delivery;

@@ -265,16 +265,9 @@ describe('queued conversational output preferences', () => {
   });
 
   it('pins the same objective version on an authorized queued Ask', async()=>{
-    const prior=process.env.ASSISTANT_OBJECTIVE_SITES;
-    try {
-      process.env.ASSISTANT_OBJECTIVE_SITES=claimedRow.site_id;
-      (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:admission}))
-        .mockReturnValueOnce(createChain({data:{site_id:claimedRow.site_id,user_id:claimedRow.user_id}}));
-      await startPendingAssistant(claimedRow);
-      expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({askReview:'v2',reasoningEffort:'astra-low'});
-    } finally {
-      if (prior===undefined) delete process.env.ASSISTANT_OBJECTIVE_SITES;
-      else process.env.ASSISTANT_OBJECTIVE_SITES=prior;
-    }
+    (supabaseAdmin.from as jest.Mock).mockReturnValueOnce(createChain({data:admission}))
+      .mockReturnValueOnce(createChain({data:{site_id:claimedRow.site_id,user_id:claimedRow.user_id}}));
+    await startPendingAssistant(claimedRow);
+    expect((start as jest.Mock).mock.calls[0][1][13]).toMatchObject({askReview:'v2',reasoningEffort:'astra-low'});
   });
 });

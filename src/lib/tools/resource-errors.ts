@@ -1,12 +1,10 @@
 export const errorCodes = {
-  speech_retry_unverified:[409,'No new audio was sent. The previous attempt could not be verified as safe to repeat for this clip. Check revision history and transcription usage. Opening the editor will not authorize a retry.'],
-  speech_retry_charged:[409,'A previous transcription in this conversation has a recorded debit. No new audio was sent or charged. Check the original result and reconcile that debit before repeating it. Opening the editor will not resolve billing.'],
-  speech_retry_pending:[409,'A previous transcription in this conversation has an unresolved operation. No new audio was sent. Reconcile its result and usage before repeating it; this is not a screen permission issue.'],
+  tool_call_already_executed:[409,'This tool call was already claimed. No new execution. The original result is not implied.'],
   canvas_read_required:[422,'No audio was sent. From Robots, use resolve_canvas_by_title with the exact title from the conversation, then read_canvas with the returned canvas_id and head_version as version in this turn. If unclear, list_canvases and ask only if ambiguous. No editor required.'],
   canvas_link_read_required:[422,'No audio was sent. Use read_canvas with the linked Canvas ID in this turn. No editor required.'],
-  captions_not_saved:[422,'Captions were prepared but not saved. Check transcription usage before making another request.'],
+  captions_not_saved:[422,'Captions were prepared but not saved.'],
   transcription_disabled:[403,'Timed transcription is unavailable for this request. You can supply timed captions instead.'],
-  transcription_unavailable:[503,'The transcription service is unavailable. Check usage before making another request.'],
+  transcription_unavailable:[503,'The transcription service is unavailable.'],
   clip_unavailable:[422,'This layer has no verified, visible workspace video in the current revision. Inspect the Canvas and its media references.'],
   clip_ambiguous:[422,'More than one visible video matches. Inspect the layers and specify the intended layer_id.'],
   clip_too_long:[422,'The video layer exceeds the two-minute transcription limit.'],
@@ -16,8 +14,8 @@ export const errorCodes = {
   decoder_unavailable:[503,'The server audio decoder is unavailable. No audio was sent for transcription.'],
   audio_decode_failed:[422,'The video was found but its audio could not be decoded reliably. No audio was sent for transcription.'],
   no_audio:[422,'The clip has no usable audio in this interval.'],
-  timing_unavailable:[422,'Speech timing could not be verified. Check usage before trying again or supply timed captions.'],
-  transcription_unconfirmed:[503,'Transcription or its charge is unconfirmed. Check usage before making another request.'],
+  timing_unavailable:[422,'Speech timing could not be verified. No captions were staged by this call.'],
+  transcription_unconfirmed:[503,'The transcription outcome is unknown. A debit may have occurred.'],
   invalid_input: [400,'Invalid screen request.'], unauthorized:[401,'A verified user session is required.'],
   forbidden:[403,'Screen access is unavailable.'], not_found:[404,'The bound resource is unavailable.'],
   stale_selection:[409,'The selected object or revision has changed. Select it again.'],
@@ -28,7 +26,7 @@ export const errorCodes = {
   quota_exceeded:[422,'The request exceeds its quota.'], archived:[409,'The target is archived.'],
   preview_pending:[409,'No write was attempted. Wait for the pending Canvas preview or its diagnostic in the next model input. Review it before submitting the edit separately.'],
   asset_unavailable:[422,'A referenced asset is unavailable.'], invalid_binding:[422,'Cannot bind this source. Check marked layers for ambiguous HTML, unsupported markers, duplicate IDs or invalid clip timing.'],
-  asset_prepare_unconfirmed:[503,'Private asset preparation could not be confirmed. Check the Canvas library before retrying. No Canvas revision was requested by this operation.'],
+  asset_prepare_unconfirmed:[503,'Private copy unconfirmed. It may exist. Use a verified alternative or deliberately create a distinct copy with new_copy:true. No Canvas revision was requested.'],
   payload_too_large:[413,'The input is too large.'],
   insufficient_credits:[402,'Insufficient credits for this request.'], unavailable:[503,'Screen assistant is unavailable.'],
   inference_billing_unconfirmed:[503,'Inference billing could not be confirmed. Check usage and revision history before any new request. Do not replay this turn.'],
@@ -47,7 +45,6 @@ export function uncertainResourceEffect(code: Code) {
 }
 export function stopAfterResourceFailure(code: Code, write = false) {
   if (write && code !== 'invalid_input' && code !== 'unsupported_canvas_style' && code !== 'canvas_selection_required' && code !== 'preview_pending') return true;
-  return uncertainResourceEffect(code) || ['version_conflict','stale_selection','speech_retry_unverified','speech_retry_charged','speech_retry_pending','unavailable',
-          'operation_mismatch','forbidden','unauthorized','insufficient_credits','timing_unavailable',
-          'video_download_timeout','video_download_failed'].includes(code);
+  return (uncertainResourceEffect(code) && code !== 'transcription_unconfirmed') ||
+    ['version_conflict','stale_selection','unavailable','operation_mismatch','forbidden','unauthorized','insufficient_credits'].includes(code);
 }

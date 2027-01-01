@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isBusinessTool } from '@/lib/tools/business-policy';
 import { z } from 'zod';
 import { AssistantExecutionBoundaryError, type AssistantExecutionBoundary } from '@/lib/services/robot-instance/assistant-execution-boundary';
@@ -9,9 +9,11 @@ import type { RequirementRun } from '@/lib/harness/requirement-types';
 import type { ArtifactStore, HarnessSession, HarnessTool, Message, SessionStore, ToolCall, ToolContext, ToolResult } from '@/lib/harness/types';
 import { isCompletedLocalCommand, isRequirementDiagnosticRead, requirementOperationFingerprint, requirementOperationResult } from './requirement-operation';
 import { HISTORY_RECEIPT_BUDGET, historySchema, artifactSchema } from './requirement-history';
+import { readSegment } from './requirement-archive';
 import { compactRequirement, historyLength, historyStart, providerMessages, readSessionPage, type Summarize } from './requirement-memory';
 import { withRequirementChargeContext } from '@/lib/services/billing/requirement-charge-context';
 import { withSearchCharge } from '@/lib/services/billing/search-charge-context';
+import { toolCallKey } from '@/lib/services/tool-invocation';
 import { requirementRecoveryPolicy } from './requirement-recovery-policy';
 import { recordEvidence, verifyRecordUpdates } from './requirement-record-evidence';
 import { activityKind, recordProtocolResult, rememberSearch, searchKey } from './requirement-activity';
@@ -28,6 +30,8 @@ type AssistantSession = HarnessSession & { assistantAuditCursor?: number; assist
 
 const callSchema = z.object({ id: z.string().min(1).max(200), name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
   arguments: z.string().max(100000) });
+const replayObservation = () => ({ ok: false, executed: false, error: { code: 'TOOL_CALL_ALREADY_EXECUTED',
+  effectStarted: false, message: 'This call ID was already recorded. No new execution. Check the original receipt for its outcome.' } });
 const finishSchema = z.object({
   summary: z.string().max(24000).refine(text => text.trim().length > 0, 'A final answer is required.'),
   outcome: z.enum(['implemented', 'partial', 'unable']),
@@ -142,6 +146,42 @@ export function createRequirementExecutionBoundary(input: Input): {
     if (!sameJson(args, redactData(args, input.redact))) return fatal();
     return args;
   };
+  // Never append a second receipt under an existing ID: outstanding(), artifacts
+  // and completion recovery all rely on a one-to-one call/receipt relationship.
+  const admitCalls = async (calls: ToolCall[]) => {
+    const batch = new Set<string>();
+    for (const call of calls) {
+      if (batch.has(call.id) || !sameJson(call, redactData(call, input.redact))) return fatal();
+      batch.add(call.id);
+      argsFor(call);
+    }
+    if (!calls.length) return;
+    const prior = new Map<string, ToolCall>();
+    const collect = (rows: Message[]) => {
+      for (const row of rows) for (const original of row.toolCalls ?? []) {
+        if (batch.has(original.id)) prior.set(original.id, original);
+      }
+    };
+    collect(session.messages);
+    // Archived IDs alone cannot prove that the tool and arguments match.
+    const memory = session.requirementMemory;
+    if (memory) {
+      const archived = memory.callIds.filter(id => batch.has(id));
+      for (const segment of memory.segments) {
+        if (archived.every(id => prior.has(id))) break;
+        await active();
+        collect(await readSegment(input, session.id, segment));
+      }
+      if (archived.some(id => !prior.has(id))) return fatal();
+    }
+    for (const call of calls) {
+      const original = prior.get(call.id);
+      if (!original) continue;
+      if (original.name !== call.name || !sameJson(JSON.parse(original.arguments), JSON.parse(call.arguments))) return fatal();
+      call.replayOf = call.id;
+      call.id = `replay_${randomUUID()}`;
+    }
+  };
   const context = (operationId: string): ToolContext => ({ sessionId: session.id, operationId,
     signal: input.signal, assertActive: () => guard(active) });
   const checkpoint = async () => {
@@ -181,7 +221,9 @@ export function createRequirementExecutionBoundary(input: Input): {
     if (pending && !session.messages.some(message => message.toolCalls?.some(call => sameJson(call, pending.call)))) return fatal();
     if (pending?.effect === 'write') {
       const pendingArgs = argsFor(pending.call);
-      for (const identity of [pending.fingerprint, requirementOperationFingerprint(pending.call.name, pendingArgs), searchKey(pending.call.name, pendingArgs)]) {
+      const identities = searchKey(pending.call.name, pendingArgs) ? [toolCallKey(pending.call.id)]
+        : [pending.fingerprint, requirementOperationFingerprint(pending.call.name, pendingArgs)];
+      for (const identity of identities) {
         if (identity && !session.uncertainOperations.includes(identity)) session.uncertainOperations.push(identity);
       }
       await save(); // Fence survives even if artifact/log/receipt persistence fails.
@@ -189,7 +231,8 @@ export function createRequirementExecutionBoundary(input: Input): {
     for (const call of calls) {
       await active();
       const wasPending = pending?.call.id === call.id;
-      const result: ToolResult = { ok: false, error: wasPending
+      if (call.replayOf && wasPending) return fatal();
+      const result: ToolResult = call.replayOf ? replayObservation() : { ok: false, error: wasPending
         ? { code: 'OPERATION_OUTCOME_UNKNOWN', message: 'Execution was interrupted after its dispatch checkpoint. Outcome is unknown; no operation was replayed.',
           ...(pending.effect === 'write' ? { ambiguous: true } : {}) }
         : { code: 'OPERATION_NOT_EXECUTED', message: 'This call was interrupted before its dispatch checkpoint and was not executed. Choose a fresh call if still needed.', effectStarted: false } };
@@ -247,9 +290,8 @@ export function createRequirementExecutionBoundary(input: Input): {
       const oldIdentity = operationFingerprint(call.name, args);
       const identity = requirementOperationFingerprint(call.name, args);
       if (session.uncertainOperations.includes(oldIdentity) || session.uncertainOperations.includes(identity)) {
-        for (const value of [identity, searchKey(call.name, args)]) {
-          if (value && !session.uncertainOperations.includes(value)) { session.uncertainOperations.push(value); upgradedFence = true; }
-        }
+        const scoped = searchKey(call.name, args) ? toolCallKey(call.id) : identity;
+        if (scoped && !session.uncertainOperations.includes(scoped)) { session.uncertainOperations.push(scoped); upgradedFence = true; }
       }
     }
     if (upgradedFence && session.status === 'running') await save();
@@ -383,12 +425,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (!awaitingModel || outstanding().length || session.pending || raw?.role !== 'assistant' || serializedBytes(raw) > 200000) return fatal();
       const calls = z.array(callSchema).max(32).parse((raw.tool_calls || []).map((call: any) => ({
         id: call.id, name: call.function?.name, arguments: call.function?.arguments })));
-      const seen = new Set(session.requirementMemory?.callIds);
-      for (const message of session.messages) for (const call of message.toolCalls ?? []) seen.add(call.id);
-      for (const call of calls) {
-        if (seen.has(call.id) || !sameJson(call, redactData(call, input.redact))) return fatal();
-        seen.add(call.id); argsFor(call);
-      }
+      await admitCalls(calls);
       if (raw.reasoning_details && !sameJson(raw.reasoning_details, redactData(raw.reasoning_details, input.redact))) return fatal();
       const message: Message = { role: 'assistant', content: input.redact(typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content ?? '')),
         ...(calls.length ? { toolCalls: calls } : {}), ...(raw.reasoning_details ? { reasoningDetails: raw.reasoning_details } : {}) };
@@ -408,9 +445,22 @@ export function createRequirementExecutionBoundary(input: Input): {
       await ready();
       if (executing || session.pending) return fatal();
       const call = outstanding()[0];
-      if (!call || incoming.id !== call.id || incoming.name !== call.name || !sameJson(incoming.args, JSON.parse(call.arguments))) return fatal();
+      if (!call || incoming.id !== (call.replayOf ?? call.id) || incoming.name !== call.name || !sameJson(incoming.args, JSON.parse(call.arguments))) return fatal();
+      if (call.replayOf) {
+        // An observation never acquires a dispatch checkpoint or a billing permit.
+        const result = replayObservation();
+        const index = historyLength(session);
+        await log({ key: key('tool-replay', index, call.id), log_type: 'tool_result',
+          message: 'Repeated call ID; no dispatch.', tool_name: call.name, tool_call_id: call.id,
+          tool_result: result, is_error: true, details: { replay_of: call.replayOf } });
+        session.messages.push({ role: 'tool', toolCallId: call.id, content: JSON.stringify(result) });
+        session.assistantAuditCursor = historyLength(session);
+        await save();
+        return result;
+      }
       const args = argsFor(call);
-      const search = searchKey(call.name, args);
+      const query = searchKey(call.name, args);
+      const search = query && toolCallKey(call.id);
       // Private business receipts stay in the actor's checkpoint. The shared
       // timeline is not an additional destination for arguments or results.
       const target = call.name === 'tools' && typeof args.name === 'string' ? args.name : call.name;
@@ -420,7 +470,7 @@ export function createRequirementExecutionBoundary(input: Input): {
       const diagnosticRead = isRequirementDiagnosticRead(call.name, args);
       const policy = controlNames.has(call.name) ? 'read' : requirementRecoveryPolicy(call.name, args, tools);
       const effect: HarnessTool['effect'] = policy === 'read' ? 'read' : 'write';
-      const fingerprint = requirementOperationFingerprint(call.name, args);
+      const fingerprint = search || requirementOperationFingerprint(call.name, args);
       const pending = { call, fingerprint, effect };
       const inlineControl = controlNames.has(call.name);
       // Controls have bounded output and use snapshot capacity, never the artifact
@@ -440,13 +490,13 @@ export function createRequirementExecutionBoundary(input: Input): {
       if (call.name === 'reconcile_operation') {
         output = { ok: false, error: { code: 'TOOL_RETIRED', effectStarted: false,
           message: 'Reconciliation is retired. Inspect history/current state and continue under the operation recovery policy.' } };
-      } else if ((policy === 'verify_external' && session.uncertainOperations.includes(fingerprint)) ||
-          (search && session.uncertainOperations.includes(search))) {
+      } else if (search && (previousSearch || session.uncertainOperations.includes(search))) {
+        output = { ok:false, executed:false, error:{code:'TOOL_CALL_ALREADY_EXECUTED',effectStarted:false,
+          message:previousSearch ? `This call already returned at receipt ${previousSearch.receiptIndex}.`
+            : 'This call was already recorded. Its result is unknown.'} };
+      } else if (!search && policy === 'verify_external' && session.uncertainOperations.includes(fingerprint)) {
         output = { ok: false, error: { code: 'OPERATION_RETRY_UNSAFE', effectStarted: false,
           message: 'This external or unclassified write has an unknown outcome and no safe retry contract. Inspect provider/process state, continue independent work, and report unresolved effects. Do not change arguments to bypass duplicate-effect protection.' } };
-      } else if (previousSearch) {
-        output = { ok: false, error: { code: 'SEARCH_ALREADY_CONFIRMED', effectStarted: false,
-          message: `This exact search already returned at receipt ${previousSearch.receiptIndex} in this generation. No repeat debit. Reuse that evidence or investigate a different gap.` } };
       } else {
         executing = { call, args, adapterUsed: false };
         try {
@@ -455,8 +505,8 @@ export function createRequirementExecutionBoundary(input: Input): {
           let billingStop: AssistantExecutionBoundaryError | undefined;
           try {
             output = await withRequirementChargeContext({ ...input.run, operationId: call.id,
-              onBillingStop: error => { billingStop ??= error; } }, search && call.name === 'webSearch'
-                ? () => withSearchCharge({ ...input.run, generation }, search, execute) : execute);
+              onBillingStop: error => { billingStop ??= error; } }, query
+                ? () => withSearchCharge({ ...input.run, generation }, query, execute, call.id) : execute);
           } finally {
             // Native web search pays before dispatch. Only a denial from this
             // host's debit hook proves that nothing ran. For arbitrary adapters
@@ -495,7 +545,6 @@ export function createRequirementExecutionBoundary(input: Input): {
         result.error = { code: result.error?.code || 'TOOL_ERROR', message: result.error?.message || 'Tool reported failure; inspect its effects under the recovery policy.', ...result.error, ambiguous: true };
       }
       if (effect === 'write' && result.error?.ambiguous && !session.uncertainOperations.includes(fingerprint)) session.uncertainOperations.push(fingerprint);
-      if (search && result.error?.ambiguous && !session.uncertainOperations.includes(search)) session.uncertainOperations.push(search);
       const receipt: Message = inlineControl
         ? { role: 'tool', toolCallId: call.id, content: JSON.stringify(result),
           ...(call.name === 'finish_task' && result.ok ? { requirementGeneration: generation, finishProtocol: 2 as const } : {}) }

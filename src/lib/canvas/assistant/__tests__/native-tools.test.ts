@@ -2,6 +2,7 @@ import { createHash,randomBytes,randomUUID } from 'node:crypto';
 import { createNativeCanvasTools,nativeCanvasCatalog } from '../native';
 import { parseAskCanvasHint } from '../ask-hint';
 import { fail } from '../contract';
+import { withToolInvocation } from '@/lib/services/tool-invocation';
 import type { ScreenStore } from '../store';
 import { renderCanvasStage } from '../../../cloud-files/inspect-renderer';
 jest.mock('../../../cloud-files/inspect-renderer',()=>({renderCanvasStage:jest.fn()}));
@@ -226,7 +227,38 @@ it('exposes usable object schemas, requires exact changed spans, and returns onl
   expect(await t.execute(patch)).toEqual({ok:true,output:saved});expect(h.attest).toHaveBeenCalledTimes(1);expect(h.write).toHaveBeenCalledTimes(2);
   const emitted=h.rpc.mock.calls.filter(([n])=>n==='write_native_canvas').map(([,a])=>a);
   expect(emitted[0]).toEqual(emitted[1]);expect(emitted[0]).toMatchObject({p_site_id:site,p_instance_id:instance,p_action_id:action,p_command:patch,p_exact_title:null});
-  expect(await h.catalog.receipt()).toEqual(saved);expect(await h.names()).not.toContain('write_on_canvas');expect(await t.execute(patch)).toMatchObject({ok:false});
+  expect(await h.catalog.receipt()).toEqual(saved);expect(await h.names()).toContain('write_on_canvas');expect(await t.execute(patch)).toMatchObject({ok:false});
+});
+it('advances only the pinned revision, requires a fresh read and distinguishes corrections from replay',async()=>{
+  const h=open(hint());
+  const key=randomUUID();
+  await h.call('read_canvas',{canvas_id:id});
+  expect(await withToolInvocation(key,()=>h.call('write_on_canvas',patch))).toEqual({ok:true,output:saved});
+  expect(await h.call('read_screen_context')).toMatchObject({output:{resource:{id,version:2}}});
+  expect(await withToolInvocation(key,()=>h.call('write_on_canvas',patch))).toMatchObject({ok:false,error:{code:'tool_call_already_executed'}});
+  const correction={...patch,expected_version:2,changes:[{old_text:'Updated',new_text:'Edited again'}]};
+  expect(await withToolInvocation(randomUUID(),()=>h.call('write_on_canvas',correction))).toMatchObject({ok:false,error:{code:'stale_selection'}});
+  expect(await h.call('read_canvas',{canvas_id:other})).toMatchObject({ok:false});
+  expect(await h.call('read_canvas',{canvas_id:id})).toMatchObject({output:{version:2}});
+  const latest={...saved,version:3,editor_path:`/canvas/${id}?version=3`};
+  h.write.mockImplementationOnce(()=>{h.setHead(3);return latest;});h.journal.mockReturnValue(latest);
+  expect(await withToolInvocation(randomUUID(),()=>h.call('write_on_canvas',correction))).toMatchObject({ok:true,output:latest});
+  expect(await h.catalog.receipt()).toEqual(latest);
+  expect(await h.call('read_screen_context')).toMatchObject({output:{resource:{id,version:3}}});
+  const writes=h.rpc.mock.calls.filter(([name])=>name==='write_native_canvas');
+  expect(writes).toHaveLength(2);
+  expect(writes[0][1].p_call_key).not.toBe(writes[1][1].p_call_key);
+});
+it('can read and revise its own newly created item without guessing a title or selecting a different item',async()=>{
+  const h=open();
+  h.write.mockReturnValueOnce({...saved,version:1,editor_path:`/canvas/${id}?version=1`});
+  h.journal.mockReturnValueOnce({...saved,version:1,editor_path:`/canvas/${id}?version=1`});
+  const create={action:'create',title:'Deck',html};
+  expect(await withToolInvocation(randomUUID(),()=>h.call('write_on_canvas',create))).toMatchObject({ok:true,output:{canvas_id:id,version:1}});
+  expect(await h.call('read_canvas',{canvas_id:other})).toMatchObject({ok:false});
+  expect(await h.call('read_canvas',{canvas_id:id,version:1})).toMatchObject({ok:true});
+  expect(await withToolInvocation(randomUUID(),()=>h.call('write_on_canvas',patch))).toMatchObject({ok:true,output:saved});
+  expect(h.write).toHaveBeenCalledTimes(2);
 });
 it('read-only editor/history links never write; contradictory links, stale pins and retarget requests cannot silently change target',async()=>{
   for(const h of [open(hint(true)),open(undefined,`read /canvas/${id}?version=1`),open(hint(),`edit /canvas/${id}?version=1`)]){

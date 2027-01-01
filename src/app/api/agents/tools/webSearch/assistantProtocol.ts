@@ -1,5 +1,5 @@
 import { CreditService } from '@/lib/services/billing/CreditService';
-import { searchKey } from '@/lib/services/robot-instance/paid-search';
+import { priorSearch, searchKey } from '@/lib/services/robot-instance/paid-search';
 /**
  * Assistant Protocol Wrapper for Web Search Tool
  * Formats the tool for OpenAI/assistant compatibility
@@ -48,6 +48,7 @@ export function webSearchTool(site_id?: string, beforeCharge?: (operation: unkno
           if (beforeCharge) await beforeCharge({ site_id, query: args.query });
           const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant',
             { query_sha256: searchKey('webSearch', args), provider: 'azure_bing' });
+          if (deduction.alreadyDebited) return priorSearch('started');
           if (!deduction.success) throw new Error(deduction.error || 'Credit deduction failed');
         }
 
@@ -105,6 +106,7 @@ export function webSearchToolScrapybara(instance: UbuntuInstance, site_id?: stri
           }
           const deduction = await CreditService.deductCredits(site_id, requiredCredits, 'web_search', 'Web search via assistant',
             { query_sha256: searchKey('webSearch', args), provider: 'azure_bing' });
+          if (deduction.alreadyDebited) return priorSearch('started');
           if (!deduction.success) throw new Error(deduction.error || 'Credit deduction failed');
         }
 

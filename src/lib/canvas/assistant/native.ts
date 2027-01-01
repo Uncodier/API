@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
+import { toolCallKey } from '../../services/tool-invocation';
 import { renderGuidance } from './render-check';
 import { CanvasPreview, previewDescription, previewInput, compositionDescription, compositionInput, storyboardDescription, storyboardInput, type ReviewInput } from './preview';
 import { CanvasBrandKit, brandDescription, brandInput, prepareDescription, prepareInput } from './brand-kit';
 import { compileComponent, componentDescription, componentInput } from './components';
 import { z } from 'zod';
 import { captionWrite, speechInput, speechDescription, combinedSource, toolParameters, captionWriter, type StagedCaptions } from './caption-edit';
-import { retryFingerprint, verifySpeechRetry } from './speech-retry';
 import type { RoutedTool } from '@/app/api/agents/tools/router/assistantProtocol';
 import { resolveBindingChallenge } from '../media/binding-challenge';
 import { resolveCanvasSelection } from '../resolve-selection';
@@ -44,8 +44,11 @@ export async function createNativeCanvasTools(request:Request,scope:Scope) {
 export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSignal) {
   const {siteId:site,instanceId:instance,actorId:actor,actionId:action,ownerProof:proof}=scope;
   if(![site,instance,actor,action].every(v=>uuid.safeParse(v).success) || actor!==store.actor || !/^[0-9a-f]{64}$/.test(proof))fail('unauthorized');
-  const hex=createHash('sha256').update(`native-canvas-op:v1:${action.toLowerCase()}:${proof}`).digest('hex');
-  const operation=`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20,32)}`;
+  function invocation(){
+    const callKey=toolCallKey() ?? toolCallKey('direct-write')!;
+    const hex=createHash('sha256').update(`native-canvas-op:v2:${action.toLowerCase()}:${proof}:${callKey}`).digest('hex');
+    return {callKey,operation:`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20,32)}`};
+  }
   const args={p_site_id:site,p_instance_id:instance,p_action_id:action,p_owner:proof};
   let hint:AskCanvasContext['hint']|undefined;try {hint=scope.context && parseScreenContextHint(scope.context.hint);}catch{fail('invalid_input');}
   if(scope.context && (hint?.screen_key!=='canvases' || hint.resource.kind!=='canvas' || typeof scope.context.readOnly!=='boolean'))fail('invalid_input');
@@ -60,12 +63,12 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
   const brand=new CanvasBrandKit(store,site);
   const assetRefs=[...new Set(hint?.selection.flatMap(s=>s.kind==='asset'?[s.id]:[])??[])];
   const layers=hint?.selection.flatMap(s=>s.kind==='asset'?[]:[s.kind==='layer'?s.id:s.layer_id])??[];
-  let committed:Receipt|undefined,writeTried=false,dispatching=false,speechAttempted=false;
+  let committed:{operation:string;receipt:Receipt}|undefined,uncertain=false,dispatching=false;
+  const dispatched=new Set<string>();
   const live=scope.live;
-  let recheckSpeech:(()=>Promise<void>)|undefined;
+  const speechSources=new Map<string,()=>Promise<void>>();
   let captions:StagedCaptions|undefined;
   let speechTarget:{id:string;version:number}|undefined;
-  let retry:string|undefined, grantStarted=false, checkedTarget=false, retryRequested=false;
 
   async function authorize() {
     signal.throwIfAborted();await store.verify();
@@ -74,7 +77,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     if(assetRefs.length && !state.data.assets)fail('forbidden');
     const assets=assetRefs.length?await store.assets(site,assetRefs):[];
     const caps=await sources.caps();await sources.recheck();
-    const target=speechTarget??bound??sources.active??link;
+    const target=speechTarget??sources.active??bound??link;
     const row=target?await sources.row(target.id,target.version??null):undefined;
     let summary;
     if(hint && row)try{summary={...resolveCanvasSelection(hint,row.html,row.duration_ms),...(assets.length?{assets}:{})};}catch{fail('stale_selection');}
@@ -86,10 +89,10 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     const title=!bound && !link && row && state.data.assets && live && row.html.includes('data-workspace-video')
       ? await sources.selectedTitle(row.canvas_id) : undefined;
     const canProcess=state.data.assets && !!(bound || (sources.active && (link || title)));
-    if(recheckSpeech){
+    if(speechSources.size){
       if(!canProcess || !caps.update || !row?.permissions.update)fail('forbidden');
       if(!committed && row.head_version!==row.version)fail('version_conflict');
-      await recheckSpeech();
+      for(const check of speechSources.values())await check();
     }
     signal.throwIfAborted();return {row,summary,caps,media,canProcess,assetsAllowed:state.data.assets};
   }
@@ -102,12 +105,14 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     const title=await sources.authorize(c);
     if(Buffer.byteLength(JSON.stringify(c))>524288)fail('payload_too_large');return {c,title};
   }
-  async function write(raw:unknown) {
+  async function write(raw:unknown,key=invocation()) {
     if(preview.hasFrame())fail('preview_pending');
-    if(writeTried)fail('forbidden');
+    if(uncertain)fail('unknown_outcome');
+    const {callKey,operation}=key;
+    if(dispatched.has(callKey))fail('tool_call_already_executed');
     const {c,title}=await validateWrite(raw);
-    if(writeTried)fail('forbidden');writeTried=true;
-    const params={...args,p_command:c,p_asset_refs:assetRefs,p_exact_title:title};
+    dispatched.add(callKey);
+    const params={...args,p_command:c,p_asset_refs:assetRefs,p_exact_title:title,p_call_key:callKey};
     const dispatch=async()=>{signal.throwIfAborted();try{return await store.rpc('write_native_canvas',params);}catch(e){if(e instanceof ScreenError)throw e;fail('unknown_outcome');}};
     let result=await dispatch();
     let prepared;
@@ -120,61 +125,49 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     // persistence. Read the existing per-actor journal and match the exact save.
     try {const journal=await store.rpc('canvas_operation',{p_site_id:site,p_operation_id:operation});
       const verified=collectionReceipt(journal,c);if(JSON.stringify(r)!==JSON.stringify(verified))fail('unknown_outcome');
-      await sources.row(r.canvas_id,r.version);committed=r;
+      await sources.row(r.canvas_id,r.version);
+      sources.saved(r.canvas_id,r.version,c.action==='create'||c.action==='clone_version');
+      // Source offsets refer only to the previous bytes, not the new revision.
+      if(hint && r.changed)hint.selection=hint.selection.filter(ref=>!('source_range' in ref));
+      if(speechTarget)speechTarget={id:r.canvas_id,version:r.version};
+      committed={operation,receipt:r};
     }catch{fail('unknown_outcome');}
     return {...r};
   }
   type State=Awaited<ReturnType<typeof authorize>>;
   async function previewTarget(s:State,draft:boolean){
-    const row=committed?await sources.row(committed.canvas_id,committed.version):s.row;
-    const writable=!writeTried && !readOnly && !captions;
-    if(draft && row && !bound && !link && !(await sources.selectedTitle(row.canvas_id)))fail('canvas_selection_required');
+    const row=s.row;
+    const writable=!uncertain && !readOnly && !captions;
+    if(draft && row && !bound && !link && !await sources.selected(row.canvas_id))fail('canvas_selection_required');
     return {row,edit:writable && s.caps.update,create:writable && !bound && !link && s.caps.insert};
   }
   // Discovery is not permission to spend. An authorized standalone turn can
   // describe speech before selecting a clip; dispatch rechecks the live state.
   function speechState(s:State) {
     if(scope.context?.omitSelection || !live || live.routing.siteId!==site || assetRefs.length ||
-      readOnly || writeTried || !s.assetsAllowed || !s.caps.update)return;
+      readOnly || uncertain || committed || !s.assetsAllowed || !s.caps.update)return;
     if(s.row && (!s.row.permissions.update || s.row.head_version!==s.row.version))return;
     if(!bound && !sources.active)return link ? 'canvas_link_read_required' : 'canvas_read_required';
     if(!s.row?.html.includes('data-workspace-video'))return 'clip_unavailable';
     return s.canProcess ? 'ready' : 'canvas_read_required';
   }
   const canTranscribe=(s:State)=>speechState(s)==='ready';
-  async function transcribe({mode,layer_id,operation}:z.infer<typeof speechInput>,state:State) {
+  async function transcribe({mode,layer_id}:z.infer<typeof speechInput>,state:State) {
     const readiness=speechState(state);
-    if(!live || speechAttempted || !readiness)fail('forbidden');
-    // A premature retry is correctable, not permission to switch to new work.
-    if(operation==='retry')retryRequested=true;
-    else if(retryRequested){speechAttempted=true;retry=undefined;fail('speech_retry_unverified');}
+    if(!live || !readiness)fail('forbidden');
     if(readiness!=='ready')fail(readiness);
     if(!state.row)fail('forbidden');
     const hinted=scope.context?.videoLayer;
     if(hinted && layer_id && layer_id!==hinted)fail('clip_unavailable');
     const parsed=workspaceClip(state.row.html,hinted??layer_id,layers);
     const selected={id:state.row.canvas_id,version:state.row.version};
-    const target={site,instance,actor,action,...selected,layer:parsed.clip.id};
-    if(operation==='retry') {
-      // Fail closed for the rest of this turn, including later batch siblings.
-      speechAttempted=true;
-      retry=undefined;
-      const previous:unknown=await store.rpc('inspect_native_canvas_retry',args).catch(()=>undefined);
-      verifySpeechRetry(target,mode,previous);
-      await live.assertActive();
-      signal.throwIfAborted();
-    }
     if(mode!=='transcript' && (state.row.bytes>96000 || parsed.doc.layers.length>=512))fail('payload_too_large');
-    // A bad layer argument can be corrected. Once processing starts, neither
-    // re-discovery nor a retained tool reference may dispatch another request.
-    speechAttempted=true;
-    speechTarget=selected;
-    retry=retryFingerprint(target,mode);
     const {liveSpeech}=await import('./live-speech');
-    const speech=await liveSpeech(store,args,selected,parsed,{...live,beforeGrant:()=>{grantStarted=true;}},async()=>{
+    const speech=await liveSpeech(store,args,selected,parsed,live,async()=>{
       if(!canTranscribe(await authorize()))fail('transcription_disabled');
     },signal,mode);
-    recheckSpeech=speech.recheckSource;
+    speechTarget=selected;
+    speechSources.set(parsed.source.id,speech.recheckSource);
     if(speech.mode==='transcript')return {text:speech.text,saved:false};
     captions={lines:speech.lines,style:speech.mode,layer:parsed.clip.id};
     return speech.output;
@@ -185,28 +178,22 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
     // Validate a complete read of the original revision before combining the
     // agent's additional edits and server-escaped captions in one CAS write.
     await sources.authorize({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version});
-    const html=combinedSource(row,input,captions,layers,operation);
+    const key=invocation();
+    const html=combinedSource(row,input,captions,layers,key.operation);
     live.step?.('captions');
-    const receipt=await write({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version,html,summary:input.summary??'Add timed captions'});
+    const receipt=await write({action:'replace',canvas_id:input.canvas_id,expected_version:input.expected_version,html,summary:input.summary??'Add timed captions'},key);
     try {
       const saved=await sources.row(receipt.canvas_id,receipt.version);
       if(!receipt.changed || saved.html!==html)fail('unknown_outcome');
-      await live.assertActive();live.step?.('verified');return receipt;
+      await live.assertActive();captions=undefined;live.step?.('verified');return receipt;
     }catch{fail('unknown_outcome');}
   }
   async function inspect():Promise<RoutedTool[]> {
     const initial=await authorize();
     const speech=speechState(initial);
-    if(!checkedTarget && !speechAttempted && !retryRequested && initial.row && speech==='ready') {
-      checkedTarget=true;
-      try {
-        const {clip}=workspaceClip(initial.row.html,scope.context?.videoLayer,layers);
-        retry=retryFingerprint({site,instance,actor,action,id:initial.row.canvas_id,version:initial.row.version,layer:clip.id});
-      } catch {retry=undefined;} // Ambiguous or missing clips cannot authorize a retry.
-    }
     type Definition={name:string;description:string;schema:z.ZodTypeAny;allowed:(s:State)=>boolean;run:(a:any,s:State)=>Promise<unknown>|unknown};
     const pinned=!!(bound??link);
-    const writer=(s:State)=>!writeTried && !readOnly && (pinned?!!s.row?.permissions.update && s.caps.update && s.row.head_version===s.row.version:s.caps.insert||s.caps.update);
+    const writer=(s:State)=>!uncertain && !readOnly && (pinned?!!s.row?.permissions.update && s.caps.update && s.row.head_version===s.row.version:s.caps.insert||s.caps.update);
     const canReview=(s:State)=>!!(s.row || committed || (!pinned && s.caps.insert));
     const canPrepare=(s:State)=>brand.canPrepare && s.assetsAllowed && writer(s) && !captions &&
       (s.row? s.caps.update && s.row.permissions.update && s.row.head_version===s.row.version : !pinned && s.caps.insert);
@@ -239,7 +226,7 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         const check=async()=>{
           const current=await authorize();
           if(!canPrepare(current) || current.row?.canvas_id!==s.row?.canvas_id || current.row?.version!==s.row?.version)fail('forbidden');
-          if(current.row && !pinned && !(await sources.selectedTitle(current.row.canvas_id)))fail('canvas_selection_required');
+          if(current.row && !pinned && !await sources.selected(current.row.canvas_id))fail('canvas_selection_required');
         };
         return brand.prepare(a,check);
       }},
@@ -248,9 +235,9 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         if(!s.row || s.row.canvas_id!==a.canvas_id || s.row.version!==a.version)fail('stale_selection');return evidence.read(a,hint?.view.playhead_ms);
       }},
       {name:'transcribe_canvas_video',description:(speech && speech!=='ready' ? errorCodes[speech][1]+' ' : '')+speechDescription,
-        schema:speechInput,allowed:s=>!speechAttempted && !!speechState(s),run:transcribe},
-      {name:'write_on_canvas',description:'Save one requested edit. Use exact old text and expected version. Read the pinned, uniquely resolved or sole active Canvas first. After staging speech only apply_captions is allowed; read the complete source and include additional changes in that same save. Only explicit requests may create, clone or restore.'+renderGuidance,
-        schema:captions?captionWrite:canTranscribe(initial) && !speechAttempted?captionWriter:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,
+        schema:speechInput,allowed:s=>!!speechState(s),run:transcribe},
+      {name:'write_on_canvas',description:'Save a requested change. For corrections read the returned ID and version first, then use exact old text and expected version. After staging speech use apply_captions against the complete original. Only explicit requests may create, clone or restore.'+renderGuidance,
+        schema:captions?captionWrite:canTranscribe(initial)?captionWriter:pinned?writeInput:collectionWriterSchema(initial.caps),allowed:writer,
         run:(a,s)=>{
           if(preview.hasFrame())fail('preview_pending');
           if(a.action==='apply_captions')return saveCaptions(a,s);
@@ -264,17 +251,20 @@ export function nativeCanvasCatalog(store:ScreenStore,scope:Scope,signal:AbortSi
         try{
           const s=await authorize();if(!d.allowed(s))fail('forbidden');const input=d.schema.safeParse(raw);if(!input.success)fail('invalid_input');
           const output=await d.run(input.data,s);return {ok:true,output};
-        }catch(e){return privateError(e);}finally{dispatching=false;}
+        }catch(e){
+          if(e instanceof ScreenError && e.code==='unknown_outcome')uncertain=true;
+          return privateError(e);
+        }finally{dispatching=false;}
       }}));
   }
-  return {inspect,validateCompletion:()=>{if(captions && !committed)fail('captions_not_saved');},retryFingerprint:()=>!grantStarted && !writeTried ? retry : undefined,receipt:async()=>{
+  return {inspect,validateCompletion:()=>{if(captions)fail('captions_not_saved');},receipt:async()=>{
     if(!committed){await authorize();return;}
     // A write has already committed. Losing visibility of its clip, journal or
     // revision now forbids delivery; it cannot prove that the edit failed.
     try {
       await authorize();
-      const journal=savedReceipt(await store.rpc('canvas_operation',{p_site_id:site,p_operation_id:operation}),committed.canvas_id);
-      if(JSON.stringify(journal)!==JSON.stringify(committed))fail('unknown_outcome');
+      const journal=savedReceipt(await store.rpc('canvas_operation',{p_site_id:site,p_operation_id:committed.operation}),committed.receipt.canvas_id);
+      if(JSON.stringify(journal)!==JSON.stringify(committed.receipt))fail('unknown_outcome');
       await sources.row(journal.canvas_id,journal.version);return journal;
     } catch {fail('unknown_outcome');}
   },previewTrace:()=>preview.trace(),hasPreview:()=>preview.hasFrame(),hasMediaSample:()=>preview.hasFrame() || evidence.hasFrame(),discardPreview:()=>preview.clear(),mediaSample:async()=>{

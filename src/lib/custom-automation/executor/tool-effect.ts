@@ -1,6 +1,7 @@
 import { observedToolName } from '@/lib/connectors/connector-observation';
 import type { Tool, ToolCall, ActOptions } from './types';
 import { runBoundaryHook } from './boundary';
+import { withToolInvocation } from '@/lib/services/tool-invocation';
 
 /** One invocation, including unhosted tools. Only the owner of an operation
  * can prove that a retry is pre-dispatch or idempotent. */
@@ -42,13 +43,14 @@ export async function invokeTool(tool: Tool, toolCall: ToolCall,
       }
     }
 
+    const execute = () => withToolInvocation(toolCall.toolCallId, () => tool.execute(toolCall.args));
     if (executionBoundary) {
       let execution: Promise<any> | undefined;
       result = await runBoundaryHook(() => executionBoundary.executeTool({
         id: toolCall.toolCallId, name: toolCall.toolName, args: toolCall.args,
-      }, () => execution ??= Promise.resolve().then(() => tool.execute(toolCall.args))));
+      }, () => execution ??= Promise.resolve().then(execute)));
     } else {
-      result = await tool.execute(toolCall.args);
+      result = await execute();
     }
 
     if (result === undefined || result === null) {

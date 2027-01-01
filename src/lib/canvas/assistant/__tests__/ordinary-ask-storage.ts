@@ -17,6 +17,7 @@ export function askStorage(siteId: string, instanceId: string) {
   const auth = {getUser: jest.fn(async (bearer: string) => ({data:{user:bearer === token ? {id:actor,role:'authenticated',is_anonymous:false} : null},error:null}))};
   const state = {actionId:'', ownerHash:'', requestId:'', digest:'', status:'running', media:true, journalAvailable:true, revokeAfterCommit:false, owner:false, canCreate:false, blockedScreens:[] as string[]};
   const saved = {saved:true,changed:true,canvas_id:canvas,version:2,editor_path:`/canvas/${canvas}?version=2`};
+  const journal=new Map<string,typeof saved>();
   const published = jest.fn(async (_record: unknown) => ({error:null}));
   const insertAction = jest.fn(async (row: any) => {
     if (state.actionId === row.actionId) throw Object.assign(Error('Duplicate'),{code:'23505'});
@@ -51,7 +52,7 @@ export function askStorage(siteId: string, instanceId: string) {
       case 'instance_logs': {
         const q=query({id:state.actionId,request_id:state.requestId,digest:state.digest,status:state.status});
         q.insert=published;q.in=q.order=()=>q;
-        q.limit=async()=>({data:history.map((message,index)=>({id:randomUUID(),created_at:new Date(1000*index).toISOString(),
+        q.limit=async()=>({data:history.map((message,index)=>({id:index===history.length-1?state.actionId:randomUUID(),created_at:new Date(1000*index).toISOString(),
           user_id:actor,trusted_user_action:true,log_type:'user_action',message,details:{}})).reverse(),error:null});
         return q;
       }
@@ -97,17 +98,23 @@ export function askStorage(siteId: string, instanceId: string) {
         ? ok({status:'ready',coverage:[{from_ms:800,to_ms:2300}],items:[{...excerpt,private_locator:locator}],next_cursor:null}) : denied;
       case 'write_native_canvas': {
         const command = args.p_command, change = command.changes?.[0];
+        const key=digest(`native-canvas-op:v2:${args.p_action_id}:${args.p_owner}:${args.p_call_key}`).slice(0,32);
+        const commit=()=>{
+          const receipt={...saved,version:versions.length,editor_path:`/canvas/${canvas}?version=${versions.length}`};
+          journal.set(key,receipt);return ok(receipt);
+        };
         if(clip && args.p_exact_title===null && command.action==='replace' && command.canvas_id===canvas && command.expected_version===versions.length){
-          versions.push(command.html);return ok(saved);
+          versions.push(command.html);return commit();
         }
         if (args.p_exact_title!==title || command.canvas_id!==canvas || command.expected_version!==versions.length ||
             command.action!=='patch' || !change || !versions.at(-1)!.includes(change.old_text)) return denied;
         versions.push(versions.at(-1)!.replace(change.old_text,change.new_text));
-        return ok(saved);
+        return commit();
       }
       case 'canvas_operation': {
         if (state.revokeAfterCommit) state.media = false;
-        return versions.length===2 && state.journalAvailable ? ok(saved) : denied;
+        const receipt=journal.get(args.p_operation_id.replaceAll('-',''));
+        return receipt && state.journalAvailable ? ok(receipt) : denied;
       }
       default: throw Error(`Unexpected private RPC: ${name}`);
     }

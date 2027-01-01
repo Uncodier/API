@@ -8,6 +8,7 @@ import type { AssistantExecutionMode } from './execution-mode';
 export interface AssistantContext {
   desktop?: import('./desktop/protocol').DesktopSession;
   askReview?: 'v1' | 'v2';
+  priorAskRequests?: string[];
   /** Pinned to the agent whose background was included in this prepared prompt. */
   connectorAgentId?: string;
   /** Server route admission or protected recovery snapshot only; absent denies connectors. */

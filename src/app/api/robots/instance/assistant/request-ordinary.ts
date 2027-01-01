@@ -68,6 +68,6 @@ export async function runOrdinaryRequest(turn:Omit<RequestTurn,'messages'>,prote
     },
   });
   if(result.creditExhausted || result.recoveryUnavailable || result.interrupted)throw Error('Turn unavailable');
-  return {text:result.text as string,receipt:answer?.receipt,released:answer?.released,planId:result.requestedPlanId as string|undefined,
+  return {text:result.text as string,objectiveOutcome:answer?.objectiveOutcome,receipt:answer?.receipt,released:answer?.released,planId:result.requestedPlanId as string|undefined,
     enrolledPlanIds:result.enrolledPlanIds as string[]|undefined,logged};
 }

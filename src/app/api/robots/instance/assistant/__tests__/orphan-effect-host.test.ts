@@ -67,31 +67,29 @@ it.each([{action:'create',title:'No category'}, {action:'create',category_id:row
   expect(f.gate).toHaveBeenCalledTimes(1); expect(insert).toHaveBeenCalledTimes(1); f.host.assertHistory([msg], []);
 });
 
-it.each(['record','webSearch'] as const)('reuses only a confirmed exact %s outcome on contextual retry, with fresh admission', async name => {
+it('reuses only a confirmed exact record outcome on contextual retry, with fresh admission', async () => {
   const f = fixture();
-  const args = name === 'record' ? {action:'update',record_id:row,status:'active'} : {query:'Example'};
+  const name = 'record';
+  const args = {action:'update',record_id:row,status:'active'};
   const {request,msg} = await f.call(name, args); f.host.assertHistory([request,msg], []);
   const retry = fixture(jest.fn(ok), [request,msg], true);
-  if (name === 'record') {
-    permitted = false; await expect(retry.call(name, args)).rejects.toThrow(); permitted = true;
-    await expect(retry.call(name, {...args,user_id:randomUUID()})).rejects.toThrow();
-  }
+  permitted = false; await expect(retry.call(name, args)).rejects.toThrow(); permitted = true;
+  await expect(retry.call(name, {...args,user_id:randomUUID()})).rejects.toThrow();
   const reused = await retry.call(name, args);
   expect((reused.reply.result?.orphan_effect_receipt ?? reused.reply.orphan_effect_receipt).reused).toBe(true);
   retry.host.assertHistory([msg,reused.msg], [msg]); expect(retry.gate).not.toHaveBeenCalled();
-  const dispatch = name === 'record' ? update : credit.deductCredits;
-  expect(dispatch).toHaveBeenCalledTimes(1);
-  await retry.call(name, name === 'record' ? {...args,status:'draft'} : {query:'Different'});
-  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(update).toHaveBeenCalledTimes(1);
+  await retry.call(name, {...args,status:'draft'});
+  expect(update).toHaveBeenCalledTimes(2);
 });
 
-it('reuses a confirmed search on a healthy continuation, not just during recovery', async () => {
+it.each([false,true])('a new search ID can refresh the same query (recovery: %s)', async retry => {
   const first = await fixture().call('webSearch', { query: 'Example' });
-  const next = fixture(jest.fn(ok), [first.request, first.msg]);
+  const next = fixture(jest.fn(ok), [first.request, first.msg],retry);
   const {reply} = await next.call('webSearch', {query: ' Example '});
-  expect(reply.orphan_effect_receipt.reused).toBe(true);
-  expect(credit.deductCredits).toHaveBeenCalledTimes(1);
-  expect(search).toHaveBeenCalledTimes(1);
+  expect(reply.orphan_effect_receipt.reused).toBeUndefined();
+  expect(credit.deductCredits).toHaveBeenCalledTimes(2);
+  expect(search).toHaveBeenCalledTimes(2);
 });
 
 it('executes the last A transition after B on the same orphan row; a later A/A is a historical observation', async () => {
@@ -114,6 +112,16 @@ it('does not invent a matching operation for a legacy receipt or cross the gate 
   const {reply} = await f.call('record',args);
   expect(reply.result).toMatchObject({success:false,executed:false,effectStarted:false,code:'RECORD_RECONCILIATION_REQUIRED'});
   expect(f.gate).not.toHaveBeenCalled(); expect(insert).toHaveBeenCalledTimes(1);
+});
+
+it('returns an exact ledger replay as a tool observation without dispatch or a session stop',async()=>{
+  const f=fixture();
+  credit.deductCredits.mockResolvedValueOnce({success:false,alreadyDebited:true});
+  const {reply}=await f.call('webSearch',{query:'Topic'});
+  expect(reply).toMatchObject({code:'TOOL_CALL_ALREADY_EXECUTED',executed:false,previous_outcome:'unknown'});
+  expect(search).not.toHaveBeenCalled();
+  expect((await f.call('webSearch',{query:'Topic'})).reply.success).toBe(true);
+  expect(search).toHaveBeenCalledTimes(1);
 });
 
 it.each(['debit-response-lost','search-response-lost','gate-ack-lost'])('leaves paid search fenced after %s', async loss => {

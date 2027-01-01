@@ -13,6 +13,7 @@ import * as geminiMessages from '../gemini-message-sanitize';
 import * as toolArguments from '../coerce-tool-args';
 import * as connectorObservation from '@/lib/connectors/connector-observation';
 import * as toolResults from '@/lib/services/tool-operation-result';
+import { withToolInvocation } from '@/lib/services/tool-invocation';
 import * as documentImages from '@/lib/agentbase/services/command/document-image-content';
 import * as documentReferences from '@/lib/services/robot-instance/document-vision-references';
 import * as visionImages from '@/lib/services/robot-instance/vision-message-images';
@@ -38,6 +39,7 @@ export function loadExecutorRuntime(budget?: typeof import('@/lib/services/robot
     '../coerce-tool-args': toolArguments,
     '@/lib/connectors/connector-observation': connectorObservation,
     '@/lib/services/tool-operation-result': toolResults,
+    '@/lib/services/tool-invocation': { withToolInvocation },
     '@/lib/agentbase/services/command/document-image-content': documentImages,
     '@/lib/services/robot-instance/document-vision-references': documentReferences,
     '@/lib/services/robot-instance/vision-message-images': visionImages,
